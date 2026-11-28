@@ -20,6 +20,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
+const http = require('node:http');
 
 const {
   synthesize, resolveTtsProvider, oggOpusDurationSec, encodeOggOpus, isTtsErrorCode, PROVIDERS,
@@ -130,6 +131,7 @@ describe('synthesize: success', () => {
     assert.deepEqual(body, { text: 'Привет, это ответ.', voice: 'v1' });
     assert.equal(fetchCalls[0].init.headers['x-api-key'], KEY);
     assert.ok(!fetchCalls[0].url.includes(KEY));
+    assert.equal(fetchCalls[0].init.redirect, 'error');
 
     // Fixed argv, no shell, stdin closed, stderr piped.
     const { cmd, args, opts } = calls[0];
@@ -284,6 +286,52 @@ describe('synthesize: closed error codes', () => {
     }
     assert.ok(!isTtsErrorCode('ECONNRESET'));
     assert.ok(!isTtsErrorCode('http-abc'));
+  });
+});
+
+describe('the key and redirects', () => {
+  // A provider answering 3xx to another origin must not receive the key
+  // there: fetch forwards custom headers such as x-api-key across origins.
+  // Two local servers on different ports are two origins; real fetch, no
+  // network beyond 127.0.0.1.
+  function listen(handler) {
+    return new Promise((resolve) => {
+      const server = http.createServer(handler);
+      server.listen(0, '127.0.0.1', () => resolve(server));
+    });
+  }
+
+  test('a cross-origin redirect is refused before the key reaches the other origin', async (t) => {
+    const seenByOther = [];
+    const other = await listen((req, res) => {
+      seenByOther.push(req.headers);
+      res.writeHead(200, { 'content-type': 'audio/mpeg' });
+      res.end('ID3fake');
+    });
+    const otherUrl = `http://127.0.0.1:${other.address().port}/audio`;
+    const origin = await listen((req, res) => {
+      res.writeHead(302, { location: otherUrl });
+      res.end();
+    });
+    t.after(() => { other.close(); origin.close(); });
+
+    const provider = stubProvider(async (text, cfg, { request }) => {
+      const res = await request(`http://127.0.0.1:${origin.address().port}/v1/speech`, {
+        body: JSON.stringify({ text }),
+        auth: { header: 'x-api-key' },
+      });
+      return { audio: Buffer.from(await res.arrayBuffer()), format: 'mp3' };
+    });
+    const err = await synthesize('Hello.', {
+      provider,
+      config: { apiKeyFile: keyFile(t) },
+      dir: tmpDir(t),
+      fetchImpl: globalThis.fetch,
+      spawnImpl: fakeSpawn().spawnImpl,
+    }).catch((e) => e);
+    assert.ok(!seenByOther.some((h) => h['x-api-key'] === KEY), 'the key reached the redirect target');
+    assert.equal(seenByOther.length, 0);
+    assert.equal(err?.code, 'network');
   });
 });
 
