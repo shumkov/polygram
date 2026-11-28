@@ -47,7 +47,7 @@ ElevenLabs rejects a field, it prints ElevenLabs' explanation; adjust
 In `config.json`, under the bot (`bots.shumabit`, not the top-level `bot`):
 
 ```json
-"voiceCall": {
+"voiceCallApp": {
   "appName": "talk",
   "tokenKeyFile": "/home/shumabit/.config/polygram/voice-call.key"
 },

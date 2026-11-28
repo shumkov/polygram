@@ -28,7 +28,7 @@ function harness(t, { voiceCalls: withService = true, botOverrides = {} } = {}) 
   const config = {
     bot: {
       token: '1:t', operatorUserId: OPERATOR, externalJobs: { enabled: true },
-      voiceCall: { appName: 'talk', tokenKeyFile: keyFile }, ...botOverrides,
+      voiceCallApp: { appName: 'talk', tokenKeyFile: keyFile }, ...botOverrides,
     },
     chats: {
       [DM]: { name: 'Ivan DM', pm: 'cli', voiceCall: true },

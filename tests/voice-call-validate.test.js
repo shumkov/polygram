@@ -35,7 +35,7 @@ function baseConfig(keyFile, overrides = {}) {
       token: BOT_TOKEN,
       operatorUserId: OPERATOR,
       externalJobs: { enabled: true },
-      voiceCall: { appName: 'talk', tokenKeyFile: keyFile },
+      voiceCallApp: { appName: 'talk', tokenKeyFile: keyFile },
       ...overrides,
     },
     chats: {
@@ -246,7 +246,7 @@ describe('/talk start link', () => {
     assert.ok(m, url);
     assert.equal(label, 'Shumabit@HOME · Music');
     assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: FORUM, threadId: '24', expiresAt });
-    assert.equal(fs.statSync(f.config.bot.voiceCall.tokenKeyFile).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(f.config.bot.voiceCallApp.tokenKeyFile).mode & 0o777, 0o600);
   });
 
   test('the link from /talk opens a call for its chat', (t) => {
@@ -261,9 +261,9 @@ describe('/talk start link', () => {
     const f = fixture(t);
     refusedWith(() => f.service.createStartLink({ chatId: DM, userId: 43 }), 'VOICE_CALL_NOT_OPERATOR');
     refusedWith(() => f.service.createStartLink({ chatId: SDK_CHAT, userId: OPERATOR }), 'VOICE_CALL_UNAVAILABLE');
-    const g = fixture(t, { configOverrides: { voiceCall: { tokenKeyFile: f.config.bot.voiceCall.tokenKeyFile } } });
+    const g = fixture(t, { configOverrides: { voiceCallApp: { tokenKeyFile: f.config.bot.voiceCallApp.tokenKeyFile } } });
     refusedWith(() => g.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
-    const h = fixture(t, { configOverrides: { voiceCall: { appName: 'talk' } } });
+    const h = fixture(t, { configOverrides: { voiceCallApp: { appName: 'talk' } } });
     refusedWith(() => h.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
     const unknown = createVoiceCallService({
       config: f.config, db: f.db, getSessionKey,
@@ -271,6 +271,18 @@ describe('/talk start link', () => {
       getBotUsername: () => null,
     });
     refusedWith(() => unknown.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_UNAVAILABLE');
+  });
+
+  test('app settings live in voiceCallApp, apart from the voiceCall flag', (t) => {
+    // The override walk reads `voiceCall` at bot level too; settings under
+    // the same name would be one key with two meanings.
+    const f = fixture(t);
+    const keyFile = f.config.bot.voiceCallApp.tokenKeyFile;
+    const asFlagName = fixture(t, { configOverrides: { voiceCallApp: undefined, voiceCall: { appName: 'talk', tokenKeyFile: keyFile } } });
+    refusedWith(() => asFlagName.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
+    const botWide = fixture(t, { configOverrides: { voiceCall: true } });
+    assert.equal(botWide.service.isEnabled(OFF_CHAT), true);
+    assert.match(botWide.service.createStartLink({ chatId: DM, userId: OPERATOR }).url, /^https:\/\/t\.me\/shumobot\/talk\?startapp=/);
   });
 
   test('isEnabled follows the topic → chat override walk and is off by default', (t) => {
