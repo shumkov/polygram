@@ -103,6 +103,14 @@ describe('page files', () => {
     assert.doesNotMatch(app, /fetch\('\//);
   });
 
+  test('Telegram events reach the page on new and older clients', () => {
+    // Newer clients call Telegram.WebView.receiveEvent; older ones call the
+    // game proxy names. All must be the same receiver.
+    assert.match(app, /window\.Telegram\.WebView = \{\n\s+receiveEvent\(/);
+    assert.match(app, /window\.TelegramGameProxy = \{ receiveEvent: window\.Telegram\.WebView\.receiveEvent \};/);
+    assert.match(app, /window\.TelegramGameProxy_receiveEvent = window\.Telegram\.WebView\.receiveEvent;/);
+  });
+
   test('the page sends no cookies and keeps no storage', () => {
     assert.ok(app.includes("credentials: 'omit'"));
     assert.doesNotMatch(app, /document\.cookie|localStorage|sessionStorage|indexedDB/);

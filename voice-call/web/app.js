@@ -42,6 +42,9 @@
     window.Telegram.WebView = {
       receiveEvent(eventType, eventData) { for (const fn of listeners) fn(eventType, eventData); },
     };
+    // Older clients deliver them through the game proxy's names.
+    window.TelegramGameProxy = { receiveEvent: window.Telegram.WebView.receiveEvent };
+    window.TelegramGameProxy_receiveEvent = window.Telegram.WebView.receiveEvent;
     window.addEventListener('message', (event) => {
       if (event.origin !== 'https://web.telegram.org') return;
       try {
