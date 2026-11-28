@@ -77,6 +77,7 @@ describe('voice reply wiring in handleMessage', () => {
     const start = def.indexOf('voiceReplies?.finishTurn(voiceState, {');
     assert.ok(finalize >= 0 && start > finalize);
     assert.ok(!/await voiceReplies/.test(def), 'the turn never waits for TTS');
+    assert.match(def, /try \{\s*voiceReplies\?\.finishTurn\(/, 'a voice fault cannot fail a delivered turn');
     assert.match(def, /delivered: deliveryComplete === true\s*&& outcome\?\.disposition === 'delivered'\s*&& !result\.error/);
     assert.equal(HM.split('voiceReplies?.finishTurn(').length - 1, 1, 'one start point');
   });

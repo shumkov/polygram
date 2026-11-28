@@ -2520,12 +2520,18 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // succeeded and delivered in full, and without the turn waiting for it.
     const finalizeResultDelivery = async (deliveryComplete = true) => {
       const outcome = await deliveryFinalizer.finalize(deliveryComplete);
-      voiceReplies?.finishTurn(voiceState, {
-        bot,
-        delivered: deliveryComplete === true
-          && outcome?.disposition === 'delivered'
-          && !result.error,
-      });
+      // The turn is delivered by now; a voice-reply fault must not turn it
+      // into an error exit.
+      try {
+        voiceReplies?.finishTurn(voiceState, {
+          bot,
+          delivered: deliveryComplete === true
+            && outcome?.disposition === 'delivered'
+            && !result.error,
+        });
+      } catch (voiceErr) {
+        console.error(`[${label}] voice reply not started: ${voiceErr.message}`);
+      }
       return outcome;
     };
     const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
