@@ -1,0 +1,20 @@
+{
+  "tool_config": {
+    "type": "client",
+    "name": "ask_agent",
+    "description": "Hand a task to the real Shumabit agent, which has Ivan's memory, tools and chats. Use it for the current state of anything, any action, and anything that needs memory. The call does not wait: keep talking; the result arrives later in this call as a ⟦result:<id>⟧ message.",
+    "expects_response": false,
+    "parameters": {
+      "type": "object",
+      "required": [
+        "task"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "The task, self-contained, with every detail Ivan gave."
+        }
+      }
+    }
+  }
+}

@@ -26,6 +26,7 @@
     "scripts/talk-agent-apply.js",
     "voice-call/web/",
     "voice-call/agent.json",
+    "voice-call/ask-agent-tool.json",
     "skills/",
     "commands/",
     ".claude-plugin/",

@@ -1,11 +1,12 @@
 'use strict';
 
-// voice-call/agent.json is the ElevenLabs agent the call talks to. Each
-// setting pinned here is a decision of the voice call spec (§5): a private
-// agent, no audio kept, nothing the page could override except the callId
-// it sends to the custom LLM, a one-hour cap, Russian and English with
-// detection, and an ask_agent tool that does not hold the conversation.
-// The apply script is tested against a fake ElevenLabs API; nothing is sent.
+// voice-call/agent.json is the ElevenLabs agent the call talks to and
+// voice-call/ask-agent-tool.json its ask_agent tool. Each setting pinned
+// here is a decision of the voice call spec (§5): a private agent, no audio
+// kept, nothing the page could override except the callId it sends to the
+// custom LLM, a one-hour cap, Russian and English with detection, and an
+// ask_agent tool that does not hold the conversation. The apply script is
+// tested against an in-memory fake of the ElevenLabs API; nothing is sent.
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -16,7 +17,9 @@ const path = require('node:path');
 const { applyAgent, createClient, main } = require('../scripts/talk-agent-apply');
 
 const AGENT_JSON = path.join(__dirname, '..', 'voice-call', 'agent.json');
+const TOOL_JSON = path.join(__dirname, '..', 'voice-call', 'ask-agent-tool.json');
 const agent = JSON.parse(fs.readFileSync(AGENT_JSON, 'utf8'));
+const tool = JSON.parse(fs.readFileSync(TOOL_JSON, 'utf8'));
 const KEY = 'sk_synthetic_agents_key';
 
 describe('voice-call/agent.json', () => {
@@ -38,13 +41,18 @@ describe('voice-call/agent.json', () => {
   });
 
   test('ask_agent is a client tool that does not wait for the page, with one required task string', () => {
-    assert.equal(cc.agent.prompt.tools.length, 1);
-    const [tool] = cc.agent.prompt.tools;
-    assert.equal(tool.type, 'client');
-    assert.equal(tool.name, 'ask_agent');
-    assert.equal(tool.expects_response, false);
-    assert.deepEqual(tool.parameters.required, ['task']);
-    assert.equal(tool.parameters.properties.task.type, 'string');
+    const cfg = tool.tool_config;
+    assert.deepEqual(Object.keys(tool), ['tool_config']);
+    assert.equal(cfg.type, 'client');
+    assert.equal(cfg.name, 'ask_agent');
+    assert.equal(cfg.expects_response, false);
+    assert.deepEqual(cfg.parameters.required, ['task']);
+    assert.equal(cfg.parameters.properties.task.type, 'string');
+  });
+
+  test('the agent lists no inline tools: the apply script attaches ask_agent by tool id', () => {
+    assert.equal(cc.agent.prompt.tools, undefined);
+    assert.equal(cc.agent.prompt.tool_ids, undefined);
   });
 
   test('the talker is told what the result marker is', () => {
@@ -73,61 +81,152 @@ describe('voice-call/agent.json', () => {
   });
 });
 
-function fakeApi({ clientEvents = ['audio', 'interruption', 'user_transcript', 'agent_response', 'agent_response_correction'], fail = null } = {}) {
-  const calls = [];
-  const stored = { agent_id: 'agent_new0000000001', name: agent.name, conversation_config: { ...agent.conversation_config, conversation: { max_duration_seconds: 3600, client_events: clientEvents } }, platform_settings: agent.platform_settings };
-  const fetchImpl = async (url, init) => {
-    calls.push({ url, method: init.method, headers: init.headers, redirect: init.redirect, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    if (fail) return new Response(fail.body, { status: fail.status });
-    if (init.method === 'POST') return new Response(JSON.stringify({ agent_id: stored.agent_id }), { status: 200 });
-    if (init.method === 'PATCH') {
-      const events = JSON.parse(init.body).conversation_config?.conversation?.client_events;
-      if (events) stored.conversation_config.conversation.client_events = events;
-      return new Response(JSON.stringify({ agent_id: stored.agent_id }), { status: 200 });
-    }
-    return new Response(JSON.stringify(stored), { status: 200 });
-  };
-  return { calls, fetchImpl };
+const DEFAULT_EVENTS = ['audio', 'interruption', 'user_transcript', 'agent_response', 'agent_response_correction'];
+const isObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
+function merge(into, patch) {
+  for (const [k, v] of Object.entries(patch)) into[k] = isObject(v) && isObject(into[k]) ? merge(into[k], v) : structuredClone(v);
+  return into;
 }
 
+// An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
+// stores agents without their tool ids (a silently ignored field);
+// `storedExpects` overrides what the stored tool says about waiting.
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, storedExpects, agents: seedAgents = {}, tools: seedTools = {} } = {}) {
+  const calls = [];
+  const tools = new Map(Object.entries(structuredClone(seedTools)));
+  const agents = new Map(Object.entries(structuredClone(seedAgents)));
+  let nextTool = 1;
+  const reply = (status, obj) => new Response(JSON.stringify(obj), { status });
+  const store = (id, body, existing) => {
+    const next = merge(existing || { agent_id: id, conversation_config: { conversation: { client_events: [...clientEvents] } } }, body);
+    if (dropToolIds) delete next.conversation_config?.agent?.prompt?.tool_ids;
+    agents.set(id, next);
+  };
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    const body = init.body === undefined ? undefined : JSON.parse(init.body);
+    calls.push({ method: init.method, path: u.pathname, url: String(url), headers: init.headers, redirect: init.redirect, body });
+    const toolMatch = /^\/v1\/convai\/tools\/([^/]+)$/.exec(u.pathname);
+    const agentMatch = /^\/v1\/convai\/agents\/([^/]+)$/.exec(u.pathname);
+    if (init.method === 'POST' && u.pathname === '/v1/convai/tools') {
+      const id = `tool_ask${String(nextTool++).padStart(6, '0')}`;
+      const cfg = { ...body.tool_config, ...(storedExpects === undefined ? {} : { expects_response: storedExpects }) };
+      tools.set(id, { id, tool_config: cfg });
+      return reply(200, tools.get(id));
+    }
+    if (toolMatch) {
+      const found = tools.get(toolMatch[1]);
+      if (!found) return reply(404, { detail: 'tool not found' });
+      if (init.method === 'PATCH') found.tool_config = { ...body.tool_config };
+      return reply(200, found);
+    }
+    if (init.method === 'POST' && u.pathname === '/v1/convai/agents/create') {
+      store('agent_new0000000001', body);
+      return reply(200, { agent_id: 'agent_new0000000001' });
+    }
+    if (agentMatch) {
+      const found = agents.get(agentMatch[1]);
+      if (!found) return reply(404, { detail: 'agent not found' });
+      if (init.method === 'PATCH') { store(agentMatch[1], body, found); return reply(200, { agent_id: agentMatch[1] }); }
+      return reply(200, found);
+    }
+    return reply(404, { detail: 'unknown path' });
+  };
+  return { calls, fetchImpl, tools, agents, steps: () => calls.map((c) => `${c.method} ${c.path}`) };
+}
+
+const run = (api, opts = {}) => applyAgent({ config: agent, tool, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }), ...opts });
+
 describe('talk-agent-apply', () => {
-  test('creates the agent from agent.json, then makes sure client_tool_call events reach the page', async () => {
+  test('creates the ask_agent tool, then the agent referencing it by id, and reads both back', async () => {
     const api = fakeApi();
-    const request = createClient({ apiKey: KEY, fetchImpl: api.fetchImpl });
-    const out = await applyAgent({ config: agent, request });
-    assert.equal(out.agentId, 'agent_new0000000001');
-    assert.equal(out.created, true);
-    assert.deepEqual(api.calls.map((c) => `${c.method} ${c.url}`), [
-      'POST https://api.elevenlabs.io/v1/convai/agents/create',
-      'GET https://api.elevenlabs.io/v1/convai/agents/agent_new0000000001',
-      'PATCH https://api.elevenlabs.io/v1/convai/agents/agent_new0000000001',
-      'GET https://api.elevenlabs.io/v1/convai/agents/agent_new0000000001',
+    const out = await run(api);
+    assert.deepEqual([out.agentId, out.toolId, out.created], ['agent_new0000000001', 'tool_ask000001', true]);
+    assert.deepEqual(api.steps(), [
+      'POST /v1/convai/tools',
+      'POST /v1/convai/agents/create',
+      'GET /v1/convai/agents/agent_new0000000001',
+      'PATCH /v1/convai/agents/agent_new0000000001',
+      'GET /v1/convai/agents/agent_new0000000001',
+      'GET /v1/convai/tools/tool_ask000001',
     ]);
-    assert.deepEqual(api.calls[0].body, agent);
+    assert.deepEqual(api.calls[0].body, tool);
+    const created = api.calls[1].body;
+    assert.deepEqual(created.conversation_config.agent.prompt.tool_ids, ['tool_ask000001']);
+    assert.equal(created.conversation_config.agent.prompt.tools, undefined);
+    // Apart from the tool reference, the agent is agent.json as written.
+    const rest = structuredClone(created);
+    delete rest.conversation_config.agent.prompt.tool_ids;
+    assert.deepEqual(rest, agent);
     // The server's other default events are kept.
-    assert.deepEqual(api.calls[2].body, { conversation_config: { conversation: { client_events: ['audio', 'interruption', 'user_transcript', 'agent_response', 'agent_response_correction', 'client_tool_call'] } } });
-    assert.ok(out.summary.client_events.includes('client_tool_call'));
+    assert.deepEqual(api.calls[3].body, { conversation_config: { conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } });
+    assert.deepEqual(out.summary.ask_agent_tool, { id: 'tool_ask000001', type: 'client', expects_response: false });
     assert.equal(out.summary.custom_llm_extra_body, true);
     for (const c of api.calls) {
       assert.equal(c.headers['xi-api-key'], KEY);
       assert.equal(c.redirect, 'error');
+      assert.equal(new URL(c.url).origin, 'https://api.elevenlabs.io');
       assert.ok(!c.url.includes(KEY));
     }
   });
 
-  test('updates an existing agent in place and leaves client events alone when they are right', async () => {
-    const api = fakeApi({ clientEvents: ['audio', 'client_tool_call'] });
-    const out = await applyAgent({ config: agent, agentId: 'agent_existing00001', request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }) });
-    assert.equal(out.created, false);
-    assert.deepEqual(api.calls.map((c) => c.method), ['PATCH', 'GET']);
-    assert.equal(api.calls[0].url, 'https://api.elevenlabs.io/v1/convai/agents/agent_existing00001');
+  test('an agent ElevenLabs stored without the ask_agent tool fails the apply', async () => {
+    // The request is accepted, but the tool reference is not kept: the call
+    // would run without ask_agent, so the apply must not report success.
+    await assert.rejects(run(fakeApi({ dropToolIds: true })), /did not keep the ask_agent tool on agent agent_new0000000001/);
   });
 
-  test('a rejected config shows ElevenLabs\' explanation without the key', async () => {
-    const api = fakeApi({ fail: { status: 422, body: `{"detail":"bad tool; key ${KEY}"}` } });
+  test('a stored tool that waits for a response fails the apply', async () => {
+    await assert.rejects(run(fakeApi({ storedExpects: true, clientEvents: ['client_tool_call'] })), /tool_ask000001 .* waits for a response/);
+  });
+
+  test('updating an agent updates its own ask_agent tool in place', async () => {
+    const api = fakeApi({
+      agents: { agent_existing00001: { agent_id: 'agent_existing00001', conversation_config: { agent: { prompt: { tool_ids: ['tool_other00001', 'tool_mine000001'] } }, conversation: { client_events: ['client_tool_call'] } } } },
+      tools: { tool_other00001: { id: 'tool_other00001', tool_config: { type: 'client', name: 'something_else' } }, tool_mine000001: { id: 'tool_mine000001', tool_config: { type: 'client', name: 'ask_agent', expects_response: true } } },
+    });
+    const out = await run(api, { agentId: 'agent_existing00001' });
+    assert.deepEqual([out.created, out.toolId], [false, 'tool_mine000001']);
+    assert.deepEqual(api.steps(), [
+      'GET /v1/convai/agents/agent_existing00001',
+      'GET /v1/convai/tools/tool_other00001',
+      'GET /v1/convai/tools/tool_mine000001',
+      'PATCH /v1/convai/tools/tool_mine000001',
+      'PATCH /v1/convai/agents/agent_existing00001',
+      'GET /v1/convai/agents/agent_existing00001',
+      'GET /v1/convai/tools/tool_mine000001',
+    ]);
+    assert.equal(api.tools.get('tool_mine000001').tool_config.expects_response, false);
+    assert.deepEqual(api.agents.get('agent_existing00001').conversation_config.agent.prompt.tool_ids, ['tool_mine000001']);
+  });
+
+  test('an agent without the tool gets a new one; --tool-id reuses a known tool', async () => {
+    const seed = { agents: { agent_existing00001: { agent_id: 'agent_existing00001', conversation_config: { conversation: { client_events: ['client_tool_call'] } } } } };
+    const fresh = fakeApi(seed);
+    assert.equal((await run(fresh, { agentId: 'agent_existing00001' })).toolId, 'tool_ask000001');
+    assert.ok(fresh.steps().includes('POST /v1/convai/tools'));
+    const reuse = fakeApi({ ...seed, tools: { tool_known000001: { id: 'tool_known000001', tool_config: { type: 'client', name: 'ask_agent' } } } });
+    const out = await run(reuse, { toolId: 'tool_known000001' });
+    assert.equal(out.toolId, 'tool_known000001');
+    assert.deepEqual(reuse.steps().slice(0, 2), ['PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/agents/create']);
+  });
+
+  test('inline tools in agent.json are refused before anything is sent', async () => {
+    const api = fakeApi();
+    const inline = structuredClone(agent);
+    inline.conversation_config.agent.prompt.tools = [tool.tool_config];
+    await assert.rejects(applyAgent({ config: inline, tool, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }) }), /must not list inline prompt\.tools/);
+    assert.equal(api.calls.length, 0);
+  });
+
+  test('a rejected agent shows ElevenLabs\' explanation without the key, and the tool id to reuse', async () => {
+    const api = fakeApi();
+    const fetchImpl = async (url, init) => (String(url).endsWith('/agents/create')
+      ? new Response(`{"detail":"bad field; key ${KEY}"}`, { status: 422 })
+      : api.fetchImpl(url, init));
     await assert.rejects(
-      applyAgent({ config: agent, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }) }),
-      (err) => err.status === 422 && /bad tool/.test(err.message) && !err.message.includes(KEY),
+      applyAgent({ config: agent, tool, request: createClient({ apiKey: KEY, fetchImpl }) }),
+      (err) => err.status === 422 && /bad field/.test(err.message) && !err.message.includes(KEY) && /--tool-id tool_ask000001/.test(err.message),
     );
   });
 
@@ -136,12 +235,14 @@ describe('talk-agent-apply', () => {
     let fetched = 0;
     await main(['--dry-run'], { fetchImpl: async () => { fetched += 1; }, log: (l) => lines.push(l) });
     assert.equal(fetched, 0);
-    assert.match(lines[0], /^Dry run, nothing sent\.\nPOST https:\/\/api\.elevenlabs\.io\/v1\/convai\/agents\/create/);
+    assert.match(lines[0], /^Dry run, nothing sent\.\nPOST https:\/\/api\.elevenlabs\.io\/v1\/convai\/tools\n/);
+    assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/convai\/agents\/create/);
+    assert.match(lines[0], /"tool_ids": \[\n\s+"<ask_agent tool id>"\n\s+\]/);
     await assert.rejects(main([], { fetchImpl: async () => { fetched += 1; } }), /--key-file is required/);
     assert.equal(fetched, 0);
   });
 
-  test('a run with a key file creates and prints the id to configure', async () => {
+  test('a run with a key file creates both and prints the agent id to configure', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-agent-'));
     try {
       const keyFile = path.join(dir, 'el.key');
@@ -150,6 +251,7 @@ describe('talk-agent-apply', () => {
       const lines = [];
       const out = await main(['--key-file', keyFile], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
       assert.equal(out.agentId, 'agent_new0000000001');
+      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with ask_agent tool tool_ask000001.'));
       assert.ok(lines.includes('Set POLYGRAM_TALK_AGENT_ID=agent_new0000000001 for polygram-talk.'));
       assert.ok(!lines.join('\n').includes(KEY));
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }

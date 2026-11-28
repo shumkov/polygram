@@ -1,17 +1,25 @@
 #!/usr/bin/env node
 /**
  * polygram-talk-agent — create or update the ElevenLabs agent behind the live
- * voice call from voice-call/agent.json.
+ * voice call from voice-call/agent.json and its ask_agent tool from
+ * voice-call/ask-agent-tool.json.
  *
- *   polygram-talk-agent --key-file <path> [--agent-id <id>]
- *        [--config voice-call/agent.json] [--dry-run]
+ *   polygram-talk-agent --key-file <path> [--agent-id <id>] [--tool-id <id>]
+ *        [--config voice-call/agent.json] [--tool voice-call/ask-agent-tool.json]
+ *        [--dry-run]
  *
- * Without --agent-id it creates the agent (POST /v1/convai/agents/create)
- * and prints the new id for POLYGRAM_TALK_AGENT_ID; with it, it updates
- * that agent (PATCH /v1/convai/agents/<id>). It then reads the agent back,
- * makes sure the client receives client_tool_call events (the page's
- * ask_agent needs them; the server's other default client events are kept
- * as they are), and prints what ElevenLabs stored.
+ * ElevenLabs keeps tools as workspace resources that an agent references by
+ * id (prompt.tool_ids; the inline prompt.tools list is deprecated). So:
+ *   1. the ask_agent tool is updated in place (PATCH /v1/convai/tools/<id>)
+ *      when it is known (--tool-id, or the agent's own tool of that name),
+ *      else created (POST /v1/convai/tools);
+ *   2. the agent is created (POST /v1/convai/agents/create, without
+ *      --agent-id; prints the id for POLYGRAM_TALK_AGENT_ID) or updated
+ *      (PATCH /v1/convai/agents/<id>) with prompt.tool_ids = [that tool];
+ *   3. the agent and the tool are read back. The run fails unless the agent
+ *      references the tool and the tool is the client tool ask_agent that
+ *      does not wait for a response. client_tool_call is added to the
+ *      client events when missing (the server's other defaults are kept).
  *
  * The key (ElevenAgents write) is read from the file and sent only in the
  * xi-api-key header; redirects are refused. --dry-run prints the requests
@@ -24,7 +32,7 @@ const fs = require('fs');
 const path = require('path');
 
 const API = 'https://api.elevenlabs.io';
-const AGENT_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const RESOURCE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const KEY_SHAPE = /^[\x21-\x7E]{8,512}$/;
 const TIMEOUT_MS = 30_000;
 const MAX_ERROR_BODY_CHARS = 2000;
@@ -59,7 +67,36 @@ function createClient({ apiKey, fetchImpl = globalThis.fetch }) {
   };
 }
 
-function summarize(agent) {
+const agentPath = (id) => `/v1/convai/agents/${encodeURIComponent(id)}`;
+const toolPath = (id) => `/v1/convai/tools/${encodeURIComponent(id)}`;
+
+function checkId(id, what) {
+  if (typeof id !== 'string' || !RESOURCE_ID.test(id)) throw new Error(`${what} is missing or malformed`);
+  return id;
+}
+
+/** Why a stored tool is not the ask_agent tool we sent, or null. */
+function toolMismatch(stored, sent) {
+  const cfg = stored?.tool_config;
+  if (!cfg) return 'it has no tool_config';
+  if (cfg.type !== 'client') return `its type is ${cfg.type}`;
+  if (cfg.name !== sent.tool_config.name) return `its name is ${cfg.name}`;
+  if (cfg.expects_response !== false) return 'it waits for a response';
+  return null;
+}
+
+// The agent's own tool with the tool's name, so a re-run updates it instead
+// of leaving a stale copy behind.
+async function findAgentTool(request, agentId, name) {
+  const current = await request('GET', agentPath(agentId));
+  for (const id of current?.conversation_config?.agent?.prompt?.tool_ids || []) {
+    const tool = await request('GET', toolPath(id));
+    if (tool?.tool_config?.name === name) return id;
+  }
+  return null;
+}
+
+function summarize(agent, tool) {
   const cc = agent?.conversation_config || {};
   const prompt = cc.agent?.prompt || {};
   const ps = agent?.platform_settings || {};
@@ -71,8 +108,8 @@ function summarize(agent) {
     language: cc.agent?.language,
     language_presets: Object.keys(cc.language_presets || {}),
     built_in_tools: Object.entries(prompt.built_in_tools || {}).filter(([, v]) => v).map(([k]) => k),
-    tools: (prompt.tools || []).map((t) => `${t.type}:${t.name}${t.expects_response === false ? ' (no wait)' : ''}`),
     tool_ids: prompt.tool_ids || [],
+    ask_agent_tool: tool ? { id: tool.id, type: tool.tool_config?.type, expects_response: tool.tool_config?.expects_response } : null,
     asr_provider: cc.asr?.provider,
     tts: `${cc.tts?.model_id} / ${cc.tts?.voice_id}`,
     max_duration_seconds: cc.conversation?.max_duration_seconds,
@@ -85,41 +122,80 @@ function summarize(agent) {
 }
 
 /**
- * @returns {Promise<{ agentId: string, created: boolean, summary: object, warnings: string[] }>}
+ * @param {object} opts
+ * @param {object} opts.config   agent.json
+ * @param {object} opts.tool     ask-agent-tool.json ({ tool_config })
+ * @param {?string} [opts.agentId]
+ * @param {?string} [opts.toolId]
+ * @param {Function} opts.request  createClient's request
+ * @returns {Promise<{ agentId, toolId, created, summary, warnings }>}
  */
-async function applyAgent({ config, agentId = null, request }) {
-  if (agentId !== null && !AGENT_ID.test(agentId)) throw new Error('--agent-id is malformed');
-  let id = agentId;
-  if (id) {
-    await request('PATCH', `/v1/convai/agents/${encodeURIComponent(id)}`, config);
-  } else {
-    const created = await request('POST', '/v1/convai/agents/create', config);
-    id = created?.agent_id;
-    if (typeof id !== 'string' || !AGENT_ID.test(id)) throw new Error('ElevenLabs did not return an agent_id');
+async function applyAgent({ config, tool, agentId = null, toolId = null, request }) {
+  if (config?.conversation_config?.agent?.prompt?.tools) {
+    throw new Error('agent.json must not list inline prompt.tools: the ask_agent tool comes from ask-agent-tool.json');
   }
-  const agentPath = `/v1/convai/agents/${encodeURIComponent(id)}`;
-  let stored = await request('GET', agentPath);
+  if (agentId !== null) checkId(agentId, '--agent-id');
+  if (toolId !== null) checkId(toolId, '--tool-id');
+
+  let id = toolId ?? (agentId ? await findAgentTool(request, agentId, tool.tool_config.name) : null);
+  if (id) {
+    await request('PATCH', toolPath(id), tool);
+  } else {
+    id = checkId((await request('POST', '/v1/convai/tools', tool))?.id, 'The created tool id');
+  }
+
+  const body = structuredClone(config);
+  body.conversation_config.agent.prompt.tool_ids = [id];
+  let agent;
+  try {
+    if (agentId) {
+      await request('PATCH', agentPath(agentId), body);
+      agent = agentId;
+    } else {
+      agent = checkId((await request('POST', '/v1/convai/agents/create', body))?.agent_id, 'The created agent id');
+    }
+  } catch (err) {
+    err.message += `\n(The ask_agent tool is ${id}; pass --tool-id ${id} to reuse it.)`;
+    throw err;
+  }
+
+  let stored = await request('GET', agentPath(agent));
   const warnings = [];
   const events = stored?.conversation_config?.conversation?.client_events;
   if (Array.isArray(events)) {
     if (!events.includes('client_tool_call')) {
-      await request('PATCH', agentPath, { conversation_config: { conversation: { client_events: [...events, 'client_tool_call'] } } });
-      stored = await request('GET', agentPath);
+      await request('PATCH', agentPath(agent), { conversation_config: { conversation: { client_events: [...events, 'client_tool_call'] } } });
+      stored = await request('GET', agentPath(agent));
     }
   } else {
     warnings.push('ElevenLabs did not report client_events; check in the dashboard that client_tool_call is sent to the client.');
   }
-  return { agentId: id, created: agentId === null, summary: summarize(stored), warnings };
+
+  const toolIds = stored?.conversation_config?.agent?.prompt?.tool_ids || [];
+  if (!toolIds.includes(id)) {
+    throw new Error(`ElevenLabs did not keep the ask_agent tool on agent ${agent}: its tool_ids are [${toolIds.join(', ')}], expected ${id}.`);
+  }
+  const storedTool = await request('GET', toolPath(id));
+  const mismatch = toolMismatch(storedTool, tool);
+  if (mismatch) throw new Error(`The ask_agent tool ${id} on agent ${agent} is not as sent: ${mismatch}.`);
+
+  return { agentId: agent, toolId: id, created: agentId === null, summary: summarize(stored, storedTool), warnings };
 }
 
 function parseArgs(argv) {
-  const args = { config: path.join(__dirname, '..', 'voice-call', 'agent.json'), agentId: null, keyFile: null, dryRun: false };
+  const root = path.join(__dirname, '..', 'voice-call');
+  const args = {
+    config: path.join(root, 'agent.json'), tool: path.join(root, 'ask-agent-tool.json'),
+    agentId: null, toolId: null, keyFile: null, dryRun: false,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
     else if (a === '--key-file') args.keyFile = argv[++i];
     else if (a === '--agent-id') args.agentId = argv[++i];
+    else if (a === '--tool-id') args.toolId = argv[++i];
     else if (a === '--config') args.config = argv[++i];
+    else if (a === '--tool') args.tool = argv[++i];
     else throw new Error(`Unknown argument: ${a}`);
   }
   return args;
@@ -128,15 +204,21 @@ function parseArgs(argv) {
 async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log } = {}) {
   const args = parseArgs(argv);
   const config = JSON.parse(fs.readFileSync(args.config, 'utf8'));
+  const tool = JSON.parse(fs.readFileSync(args.tool, 'utf8'));
   if (args.dryRun) {
-    const target = args.agentId ? `PATCH ${API}/v1/convai/agents/${args.agentId}` : `POST ${API}/v1/convai/agents/create`;
-    log(`Dry run, nothing sent.\n${target}\n${JSON.stringify(config, null, 2)}`);
+    const toolStep = args.toolId ? `PATCH ${API}${toolPath(args.toolId)}`
+      : args.agentId ? `PATCH ${API}/v1/convai/tools/<the agent's ask_agent tool>, or POST ${API}/v1/convai/tools if it has none`
+        : `POST ${API}/v1/convai/tools`;
+    const agentStep = args.agentId ? `PATCH ${API}${agentPath(args.agentId)}` : `POST ${API}/v1/convai/agents/create`;
+    const body = structuredClone(config);
+    body.conversation_config.agent.prompt.tool_ids = ['<ask_agent tool id>'];
+    log(`Dry run, nothing sent.\n${toolStep}\n${JSON.stringify(tool, null, 2)}\n${agentStep}\n${JSON.stringify(body, null, 2)}`);
     return null;
   }
   if (!args.keyFile) throw new Error('--key-file is required (an ElevenLabs key with ElevenAgents write)');
   const request = createClient({ apiKey: readKey(args.keyFile), fetchImpl });
-  const result = await applyAgent({ config, agentId: args.agentId, request });
-  log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId}. ElevenLabs now stores:`);
+  const result = await applyAgent({ config, tool, agentId: args.agentId, toolId: args.toolId, request });
+  log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with ask_agent tool ${result.toolId}. ElevenLabs now stores:`);
   log(JSON.stringify(result.summary, null, 2));
   for (const w of result.warnings) log(`Warning: ${w}`);
   if (result.created) log(`Set POLYGRAM_TALK_AGENT_ID=${result.agentId} for polygram-talk.`);

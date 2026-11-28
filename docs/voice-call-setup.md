@@ -29,18 +29,28 @@ tokens). Set a usage cap on the account and keep auto top-up off.
 ```sh
 # preview, sends nothing
 polygram-talk-agent --dry-run
-# create; prints the agent id
+# create the ask_agent tool and the agent; prints both ids
 polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key
-# later changes to voice-call/agent.json
+# later changes to voice-call/agent.json or ask-agent-tool.json
 polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key --agent-id <id>
 ```
 
-(From a checkout: `node scripts/talk-agent-apply.js …`.) The script reads the
-agent back and prints what ElevenLabs stored: check `auth: true`,
-`record_voice: false`, `custom_llm_extra_body: true`, `llm: claude-haiku-4-5`,
-`language_presets: ["ru"]`, `client_events` with `client_tool_call`. If
-ElevenLabs rejects a field, it prints ElevenLabs' explanation; adjust
-`voice-call/agent.json` and run again.
+(From a checkout: `node scripts/talk-agent-apply.js …`.) ElevenLabs keeps
+tools as workspace resources that an agent references by id, so the script
+first creates the `ask_agent` client tool from `voice-call/ask-agent-tool.json`
+(`POST /v1/convai/tools`; on a re-run with `--agent-id` it updates the
+agent's own `ask_agent` tool in place), then creates or updates the agent
+with `prompt.tool_ids` pointing at it.
+
+It then reads both back and fails unless the agent references the tool and
+the tool is the client tool `ask_agent` with `expects_response: false`. It
+prints what ElevenLabs stored: check `auth: true`, `record_voice: false`,
+`custom_llm_extra_body: true`, `llm: claude-haiku-4-5`,
+`language_presets: ["ru"]`, `ask_agent_tool`, `client_events` with
+`client_tool_call`. If ElevenLabs rejects a field, it prints ElevenLabs'
+explanation; adjust the JSON and run again. If the agent step fails after
+the tool was created, the message names the tool id: pass `--tool-id <id>`
+on the next run to reuse it.
 
 ## 3. polygram config
 

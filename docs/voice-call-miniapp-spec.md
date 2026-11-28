@@ -209,7 +209,10 @@ result capture, transcript delivery
   `custom_llm_extra_body`** (without it the session closes with 1008). Phase 0:
   built-in LLM; Phase 1: custom LLM `https://chat.umi.store/talk/llm/v1` with a
   secret. Client tool `ask_agent(task)` without wait-for-response.
-- Agent config as JSON in the repo, applied by a small script.
+- Agent config as JSON in the repo, applied by a small script. `ask_agent` is
+  a workspace tool (`/v1/convai/tools`) the agent references by `tool_ids`
+  (inline `prompt.tools` is deprecated); the script fails unless the stored
+  agent has it.
 - Key: add ElevenAgents read/write to the existing key or make a separate one.
   Account: usage cap set and auto top-up off.
 

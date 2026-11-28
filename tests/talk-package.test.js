@@ -31,6 +31,7 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'voice-call/web/vendor/elevenlabs-client/1.36.1/worklets/rawAudioProcessor.js',
     'voice-call/web/vendor/elevenlabs-client/1.36.1/worklets/audioConcatProcessor.js',
     'voice-call/agent.json',
+    'voice-call/ask-agent-tool.json',
     'scripts/talk-agent-apply.js',
   ]) {
     assert.ok(files.has(shipped), `${shipped} must be published`);
