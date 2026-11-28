@@ -21,8 +21,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const {
-  createVoiceReplies, resolveVoiceRepliesEnabled, hasVoiceRepliesOptIn, isVoiceTrigger, TEMP_PREFIX,
+  createVoiceReplies, resolveVoiceRepliesEnabled, hasVoiceRepliesOptIn, isVoiceTrigger,
+  isVoiceDeliveryComplete, TEMP_PREFIX,
 } = require('../lib/telegram/voice-reply');
+const { createTelegramDeliveryFinalizer } = require('../lib/codex/delivery-finalizer');
 const { createChannelsToolDispatcher } = require('../lib/process/channels-tool-dispatcher');
 const { parseResponse } = require('../lib/telegram/parse');
 const { sanitizeAssistantReply } = require('../lib/telegram/sanitize-reply');
@@ -172,6 +174,42 @@ describe('which turns answer by voice', () => {
     assert.equal(voiceSends(h).length, 0);
     assert.equal(h.synthCalls.length, 0);
     assert.equal(voiceEvents(h)[0].detail.skipped, 'delivery-incomplete');
+  });
+});
+
+describe('when a settled turn may answer by voice', () => {
+  const delivered = { disposition: 'delivered' };
+
+  test('a complete, successful delivery may', () => {
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: true, outcome: delivered, result: { text: 'x' } }), true);
+  });
+
+  test('an incomplete delivery may not', () => {
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: false, outcome: delivered, result: {} }), false);
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: undefined, outcome: delivered, result: {} }), false);
+  });
+
+  test('a turn that ended in an error may not, even with text delivered', () => {
+    // A Claude result settles as delivered regardless of result.error.
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: true, outcome: delivered, result: { error: 'boom', text: 'partial' } }), false);
+  });
+
+  test('a Codex turn whose settlement failed may not', async () => {
+    const result = { runtime: 'codex', text: 'answer' };
+    const finalizer = createTelegramDeliveryFinalizer({
+      controller: { settleTelegramDelivery: async () => {}, settleQueuedDispatch: () => {} },
+      sessionKey: SK,
+      result,
+      markHandlerStatus: async () => {},
+    });
+    const outcome = await finalizer.finalize(false);
+    assert.equal(outcome.disposition, 'failed');
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: false, outcome, result }), false);
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: true, outcome: { disposition: 'failed' }, result }), false);
+  });
+
+  test('a missing outcome may not', () => {
+    assert.equal(isVoiceDeliveryComplete({ deliveryComplete: true, outcome: null, result: {} }), false);
   });
 });
 

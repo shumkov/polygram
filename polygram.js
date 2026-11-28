@@ -164,7 +164,9 @@ const { sweepInbox } = require('./lib/db/inbox');
 const { parseBotArg, parseDbArg, filterConfigToBot, activeBotConfig } = require('./lib/config-scope');
 const { createStore: createPairingsStore, parseTtl: parsePairingTtl } = require('./lib/db/pairings');
 const { transcribe: transcribeVoice, isVoiceAttachment, OPENAI_DEFAULT_MODEL } = require('./lib/telegram/voice');
-const { createVoiceReplies, isVoiceTrigger, hasVoiceRepliesOptIn } = require('./lib/telegram/voice-reply');
+const {
+  createVoiceReplies, isVoiceTrigger, isVoiceDeliveryComplete, hasVoiceRepliesOptIn,
+} = require('./lib/telegram/voice-reply');
 const { synthesize: synthesizeSpeech, resolveTtsProvider } = require('./lib/telegram/tts');
 const { createStreamer, DEFAULT_THROTTLE_MS } = require('./lib/telegram/streamer');
 const {
@@ -2532,9 +2534,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       try {
         voiceReplies?.finishTurn(voiceState, {
           bot,
-          delivered: deliveryComplete === true
-            && outcome?.disposition === 'delivered'
-            && !result.error,
+          delivered: isVoiceDeliveryComplete({ deliveryComplete, outcome, result }),
         });
       } catch (voiceErr) {
         console.error(`[${label}] voice reply not started: ${voiceErr.message}`);
