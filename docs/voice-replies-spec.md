@@ -32,9 +32,13 @@ spec.
 - **Voice follow-ups while the bot works.** A voice note that is autosteered
   into the running turn (`polygram.js` early return after `steered.autosteered`)
   marks that turn as a voice turn too, and the voice reply then answers the
-  newest voice note. This is the walking/driving case: several voice notes in a
-  row. Messages consumed through the CLI `consumed_turn_ids` fold are not
-  covered.
+  newest voice note with what the turn says after it was folded in. This is
+  the walking/driving case: several voice notes in a row. The running turn is
+  the oldest live turn whose result has not arrived yet (an older one may
+  still be delivering). **Not on the CLI backend:** Orchestra answers a folded
+  message under a turn id it mints for it and does not hand back, so the
+  answer cannot be credited; the fold records `skipped: cli-autosteer` and the
+  host turn keeps its own voice decision (no audio beats wrong audio).
 - **What is sent.** The text reply is delivered exactly as today. After the turn
   has finished and its delivery is settled, polygram sends one `sendVoice`
   replying to the voice message, same chat/topic. While it synthesizes, it sends
@@ -139,9 +143,12 @@ Mirrors `lib/telegram/voice.js`:
 ### 4. Speech-form text `lib/telegram/speakable.js`
 
 Pure function, unit-tested. Order:
-1. **Secrets first:** `sanitizeForDurableWrite(text).text` (`lib/secret-detect.js`),
-   then drop the `‹redacted:…›` placeholders. Delivered text is only scrubbed on
-   DB write; TTS would otherwise send a pasted key to a third party.
+1. **Secrets first:** remove the literals the agent flagged with `[redact:…]`,
+   then `sanitizeForDurableWrite(text).text` (`lib/secret-detect.js`), then drop
+   the `‹redacted:…›` placeholders. Delivered text is only scrubbed on DB
+   write; TTS would otherwise send a pasted key to a third party. The same
+   masking runs again after step 4, because stripping markdown can join a key
+   that formatting had split.
 2. Drop fenced code blocks; keep inline code content without backticks.
 3. `![caption](path)` and `[label](url)` → caption/label; bare URLs removed.
 4. Strip Markdown emphasis, headings, blockquote markers, table rows, `<…>`
@@ -206,8 +213,8 @@ step.
 Every voice turn records one `voice-reply` event. Besides `ok:true` and
 `ok:false` with `error_code` (the TTS codes, or `synth-failed`,
 `send-failed`, `delivery-fenced`), a voice turn that sends nothing records
-`skipped`: `no-reply`, `no-final-text`, `no-speakable-text` or
-`delivery-incomplete`. A turn that ended with `result.error` gets no voice.
+`skipped`: `no-reply`, `no-final-text`, `no-speakable-text`,
+`delivery-incomplete` or `cli-autosteer`. A turn that ended with `result.error` gets no voice.
 
 ## Failure modes
 
