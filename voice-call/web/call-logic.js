@@ -1,0 +1,98 @@
+/*
+ * Pure logic of the voice call page, kept apart from the DOM so it can be
+ * unit tested in Node (tests/talk-page-logic.test.js). The page loads it as
+ * a plain script; it defines window.TalkLogic.
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.TalkLogic = api;
+}(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // The user message the page sends when a task result is ready. The talker
+  // is prompted that this is not Ivan speaking; it is never shown.
+  const MARKER = /⟦result:[^⟧]*⟧/g;
+  const QUIET_MS = 600;
+  const THINKING_TIMEOUT_MS = 4000;
+  const SPEECH_LEVEL = 0.06;
+
+  /**
+   * Telegram opens the page with initData in the hash (tgWebAppData) and the
+   * link's startapp value as tgWebAppStartParam in the query and as
+   * start_param inside initData.
+   */
+  function parseLaunch(hash, search) {
+    const hashParams = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+    const initData = hashParams.get('tgWebAppData') || '';
+    let startToken = '';
+    if (initData) {
+      try { startToken = new URLSearchParams(initData).get('start_param') || ''; } catch (e) { startToken = ''; }
+    }
+    if (!startToken) startToken = new URLSearchParams(String(search || '').replace(/^\?/, '')).get('tgWebAppStartParam') || '';
+    return { initData, startToken };
+  }
+
+  /** Caption text without result markers; '' when nothing is left to show. */
+  function captionText(text) {
+    return String(text || '').replace(MARKER, '').replace(/\s+/g, ' ').trim();
+  }
+
+  function resultMarker(taskId) {
+    return `⟦result:${taskId}⟧`;
+  }
+
+  /** The context the talker gets right before a result marker. */
+  function resultContext(item) {
+    if (item.state === 'done') {
+      return `Result of task ${item.taskId} ("${item.task}"): ${item.result}`;
+    }
+    return `Task ${item.taskId} ("${item.task}") failed: ${item.error || 'it could not be completed'}. Say so briefly; details are in the chat.`;
+  }
+
+  /**
+   * Whether a ready result may be handed to the talker now: the session is
+   * connected, the talker is listening (not speaking, not about to answer
+   * the user), and the user has been quiet for QUIET_MS.
+   */
+  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now }) {
+    if (!connected || mode !== 'listening') return false;
+    if (thinkingSince != null && now - thinkingSince < THINKING_TIMEOUT_MS) return false;
+    return now - lastUserSoundAt >= QUIET_MS;
+  }
+
+  function isSpeech(level) {
+    return typeof level === 'number' && level > SPEECH_LEVEL;
+  }
+
+  const START_ERRORS = {
+    expired: 'This link has expired. Send /talk in the chat again.',
+    invalid: 'Open the call from the /talk link in Telegram.',
+    'not-allowed': 'Voice calls are only for the bot owner.',
+    unavailable: 'Voice calls are not available in this chat.',
+    'voice-unavailable': 'The voice service is unavailable right now. Try again later.',
+    'daemon-unavailable': 'Shumabit is restarting. Try again in a moment.',
+    busy: 'Too many attempts. Wait a minute and try again.',
+  };
+
+  function startErrorMessage(code) {
+    return START_ERRORS[code] || 'Could not reach the call service. Check the connection and try again.';
+  }
+
+  /** The status line under the orb. */
+  function stateLabel({ phase, mode, thinking, muted, pendingTasks }) {
+    if (phase === 'idle') return 'Tap to talk';
+    if (phase === 'connecting') return 'Connecting…';
+    if (phase === 'ended') return 'Call ended · tap to call again';
+    let base;
+    if (mode === 'speaking') base = 'Speaking';
+    else if (thinking) base = 'Thinking…';
+    else base = muted ? 'Muted' : 'Listening';
+    return pendingTasks > 0 ? `${base} · working on it` : base;
+  }
+
+  return {
+    parseLaunch, captionText, resultMarker, resultContext, canDeliver, isSpeech,
+    startErrorMessage, stateLabel, QUIET_MS, THINKING_TIMEOUT_MS,
+  };
+}));

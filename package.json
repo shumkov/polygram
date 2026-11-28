@@ -22,6 +22,7 @@
     "scripts/build-codex-hook-bundle.js",
     "scripts/codex-hook-artifacts.js",
     "scripts/polygram-talk.js",
+    "voice-call/web/",
     "skills/",
     "commands/",
     ".claude-plugin/",
