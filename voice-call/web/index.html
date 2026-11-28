@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Talk to Shumabit</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="call">
+  <header class="head">
+    <div class="title">Shumabit</div>
+    <div class="sub" id="chat">voice call</div>
+  </header>
+  <button class="orb" id="orbButton" type="button" aria-label="Start call">
+    <canvas id="orb" width="640" height="560"></canvas>
+  </button>
+  <div class="state" id="state" role="status" aria-live="polite">Tap to talk</div>
+  <div class="task" id="task" hidden><span class="spin" aria-hidden="true"></span><span id="taskText"></span></div>
+  <div class="notice" id="notice" role="alert" hidden></div>
+  <div class="caps" id="caps" aria-live="polite"></div>
+  <nav class="bar">
+    <button class="btn" id="mute" type="button" aria-label="Mute" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    </button>
+    <button class="btn" id="captions" type="button" aria-label="Captions" aria-pressed="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 12h4M13 12h4M7 15h7"/></svg>
+    </button>
+    <button class="btn end" id="end" type="button" aria-label="End call" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </nav>
+</main>
+<script src="vendor/elevenlabs-client/1.36.1/lib.iife.js"></script>
+<script src="call-logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

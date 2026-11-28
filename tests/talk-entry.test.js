@@ -1,0 +1,69 @@
+'use strict';
+
+// polygram-talk runs under systemd: a misconfiguration must stop it at start
+// with a reason in the journal, not leave a service that refuses every call.
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
+
+const SCRIPT = path.join(__dirname, '..', 'scripts', 'polygram-talk.js');
+
+function run(env) {
+  return spawnSync(process.execPath, [SCRIPT], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8', timeout: 10_000 });
+}
+
+const VALID = {
+  POLYGRAM_TALK_BOT: 'shumabit',
+  POLYGRAM_TALK_AGENT_ID: 'agent_3701k3ttaq12ewp8b7qv5rfyszkz',
+  POLYGRAM_TALK_ELEVENLABS_KEY_FILE: '/home/shumabit/.config/polygram/elevenlabs.key',
+};
+
+test('polygram-talk refuses to start without a valid bot, key file path, agent id or port', () => {
+  const cases = [
+    [{ ...VALID, POLYGRAM_TALK_BOT: '' }, /POLYGRAM_TALK_BOT/],
+    [{ ...VALID, POLYGRAM_TALK_BOT: '../x' }, /POLYGRAM_TALK_BOT/],
+    [{ ...VALID, POLYGRAM_TALK_ELEVENLABS_KEY_FILE: 'relative.key' }, /POLYGRAM_TALK_ELEVENLABS_KEY_FILE/],
+    [{ ...VALID, POLYGRAM_TALK_AGENT_ID: '' }, /agent id/],
+    [{ ...VALID, POLYGRAM_TALK_PORT: '70000' }, /POLYGRAM_TALK_PORT/],
+    // Listening on every interface would bypass Caddy, whose X-Forwarded-For
+    // the rate limit trusts.
+    [{ ...VALID, POLYGRAM_TALK_HOST: '0.0.0.0' }, /POLYGRAM_TALK_HOST/],
+    [{ ...VALID, POLYGRAM_TALK_HOST: '::' }, /POLYGRAM_TALK_HOST/],
+    [{ ...VALID, POLYGRAM_TALK_HOST: 'talk.example' }, /POLYGRAM_TALK_HOST/],
+  ];
+  for (const [env, reason] of cases) {
+    const out = run(env);
+    assert.equal(out.status, 2, out.stderr);
+    assert.match(out.stderr, reason);
+  }
+});
+
+test('polygram-talk listens on POLYGRAM_TALK_HOST, 127.0.0.1 by default', async () => {
+  const { spawn } = require('node:child_process');
+  const net = require('node:net');
+  const freePort = () => new Promise((resolve) => {
+    const probe = net.createServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+  });
+  for (const host of [undefined, '127.0.0.1']) {
+    const port = await freePort();
+    const env = { PATH: process.env.PATH, ...VALID, POLYGRAM_TALK_PORT: String(port), ...(host ? { POLYGRAM_TALK_HOST: host } : {}) };
+    const child = spawn(process.execPath, [SCRIPT], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no listening line: ${out}`)), 10_000);
+      child.stdout.on('data', (chunk) => {
+        out += chunk;
+        if (out.includes('listening')) { clearTimeout(timer); resolve(); }
+      });
+      child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`exited ${code}: ${out}`)); });
+    });
+    assert.match(out, new RegExp(`listening on http://127\\.0\\.0\\.1:${port} `));
+    const health = await fetch(`http://127.0.0.1:${port}/healthz`);
+    assert.equal(await health.text(), 'ok');
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGTERM');
+    assert.equal(await exited, 0);
+  }
+});
