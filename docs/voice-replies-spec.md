@@ -110,9 +110,15 @@ voice lost to a restart is acceptable, the text was delivered).
 ### 3. TTS module `lib/telegram/tts.js`
 
 Mirrors `lib/telegram/voice.js`:
-- `synthesize(text, { dir, fetchImpl, spawnImpl }) → { oggPath, durationSec }`.
-- One provider (chosen in §5), no provider switch. Backend functions are
-  injectable parameters for tests.
+- `synthesize(text, { provider, config, dir, fetchImpl, spawnImpl }) →
+  { oggPath, durationSec }`.
+- One provider (chosen in §5), no provider switch. A provider module exports
+  `synthesizeRaw(text, cfg, { request, signal }) → { audio, format: 'pcm' |
+  'ogg' | 'mp3', sampleRate? }` and is registered by name in `PROVIDERS`
+  (`voice.reply.provider` selects it). It never sees the key: `request()`
+  adds it to the header the provider names and refuses a URL containing it.
+  The registry ships empty; with no provider, voice replies are off and
+  boot logs why. Backend functions are injectable parameters for tests.
 - API key from `apiKeyFile`, read and shape-checked per call, no environment
   fallback. The key goes **only in a request header**, never in the URL, so
   undici network errors cannot echo it.
@@ -187,7 +193,7 @@ a PR number. The implementation ships the one provider Ivan picks.
 "bots": { "shumabit": {
   "voice": {
     "enabled": true, "provider": "openai", "openai": { "apiKeyFile": "…" },
-    "reply": { "apiKeyFile": "…", "voiceId": "…", "model": "…" }
+    "reply": { "provider": "…", "apiKeyFile": "…", "voiceId": "…", "model": "…" }
   }
 }},
 "chats": { "<ivan-dm>": { "voiceReplies": true } }
@@ -196,6 +202,12 @@ a PR number. The implementation ships the one provider Ivan picks.
 Limits (1500 chars, 60 s timeout, ffmpeg from PATH) are constants. No boot
 check: a missing ffmpeg shows up as `encode-failed`. No `/config` button in this
 step.
+
+Every voice turn records one `voice-reply` event. Besides `ok:true` and
+`ok:false` with `error_code` (the TTS codes, or `synth-failed`,
+`send-failed`, `delivery-fenced`), a voice turn that sends nothing records
+`skipped`: `no-reply`, `no-final-text`, `no-speakable-text` or
+`delivery-incomplete`. A turn that ended with `result.error` gets no voice.
 
 ## Failure modes
 
