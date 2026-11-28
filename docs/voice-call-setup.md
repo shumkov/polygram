@@ -82,13 +82,22 @@ off, `/talk` is ordinary text for the agent.
 
 It must run as the daemon's user with the daemon's working directory (or the
 same `POLYGRAM_IPC_DIR`), because it talks to the daemon over the daemon's
-IPC socket and reads its secret file. It listens on 127.0.0.1 only and holds
-no Telegram token.
+IPC socket and reads its secret file. It holds no Telegram token.
+
+It listens on one address, `POLYGRAM_TALK_HOST`, and must be reachable only
+from Caddy: its per-client rate limit trusts the last `X-Forwarded-For` hop,
+which Caddy sets. On the VPS, Caddy runs in a Docker container, so the
+service binds the Docker bridge gateway `172.18.0.1`, and a UFW rule admits
+only the Caddy container's IP to that port: the pattern the Chatwoot bridge
+(`172.18.0.1:3218`) and the agent-org webhook (`172.18.0.1:3219`) use. The
+examples below take the next free port, 3220. A wildcard (`0.0.0.0`, `::`)
+is refused at start.
 
 | Environment | Value |
 |---|---|
 | `POLYGRAM_TALK_BOT` | `shumabit` (required) |
-| `POLYGRAM_TALK_PORT` | `8790` (default) |
+| `POLYGRAM_TALK_HOST` | `127.0.0.1` (default); on the VPS `172.18.0.1` |
+| `POLYGRAM_TALK_PORT` | `8790` (default); on the VPS `3220` |
 | `POLYGRAM_TALK_AGENT_ID` | the id from step 2 (required) |
 | `POLYGRAM_TALK_ELEVENLABS_KEY_FILE` | `/home/shumabit/.config/polygram/elevenlabs.key` (required, absolute) |
 | `POLYGRAM_TALK_STUB_TASKS` | `1` in Phase 0 (canned task results); unset, the task endpoints answer 501 |
@@ -101,7 +110,8 @@ Unit sketch, next to `polygram-shumabit.service`:
 ```ini
 [Unit]
 Description=polygram-talk (live voice call page and API)
-After=network-online.target polygram-shumabit.service
+# The gateway address exists once Docker has set up its bridge network.
+After=network-online.target docker.service polygram-shumabit.service
 
 [Service]
 User=shumabit
@@ -109,7 +119,8 @@ User=shumabit
 WorkingDirectory=/home/shumabit/.polygram
 Environment=NODE_ENV=production
 Environment=POLYGRAM_TALK_BOT=shumabit
-Environment=POLYGRAM_TALK_PORT=8790
+Environment=POLYGRAM_TALK_HOST=172.18.0.1
+Environment=POLYGRAM_TALK_PORT=3220
 Environment=POLYGRAM_TALK_AGENT_ID=<agent id>
 Environment=POLYGRAM_TALK_ELEVENLABS_KEY_FILE=/home/shumabit/.config/polygram/elevenlabs.key
 Environment=POLYGRAM_TALK_STUB_TASKS=1
@@ -125,20 +136,22 @@ WantedBy=multi-user.target
 
 It is not `PartOf` the bot's unit: a bot deploy leaves a call running, and
 the service follows the daemon's new IPC secret by itself. Restart it after
-`npm i -g polygram` so it serves the new page. Health: `GET /healthz` → `ok`.
+`npm i -g polygram` so it serves the new page. Health: `GET /healthz` → `ok`
+(from the host: `curl http://172.18.0.1:3220/healthz`).
 Logs (`journalctl -u polygram-talk`) carry codes, timings and a 6-character
 call reference; never initData, tokens, keys or task text.
 
 ## 5. Caddy route
 
 No new hostname: the existing `chat.umi.store` site (Chatwoot) gets a path
-route in the `caddy_config` role, ahead of the Chatwoot proxy:
+route in the `caddy_config` role, ahead of the Chatwoot proxy, to the
+service on the Docker gateway:
 
 ```caddy
 chat.umi.store {
 	redir /talk /talk/ 308
 	handle_path /talk/* {
-		reverse_proxy 127.0.0.1:8790
+		reverse_proxy 172.18.0.1:3220
 	}
 	handle {
 		# the existing Chatwoot reverse_proxy
@@ -148,6 +161,13 @@ chat.umi.store {
 
 - `handle_path` strips `/talk`; the service sees `/`, `/app.js`,
   `/api/call/start`. Phase 1 adds `/talk/llm/v1/*` through the same route.
+- UFW: allow only the Caddy container's IP to `172.18.0.1:3220/tcp`, re-read
+  on each `--tags caddy` run as for the agent-org webhook rule. Nothing else
+  may reach the port: a client that can talk to the service directly can
+  set its own `X-Forwarded-For`.
+- Caddy replaces an untrusted client's `X-Forwarded-For` with the client's
+  address. If another proxy ever sits in front of Caddy, configure it as a
+  trusted proxy there, or every client shares that proxy's limit.
 - The service sets its own CSP (`script-src 'self'`, `frame-ancestors
   https://web.telegram.org`), `nosniff` and `Referrer-Policy`; site-wide
   `header` directives must not add a second CSP or `X-Frame-Options` to

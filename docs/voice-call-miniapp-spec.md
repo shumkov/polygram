@@ -54,7 +54,7 @@ Telegram Mini App (https://chat.umi.store/talk/, static page)
   │           custom LLM ──► talk service /llm/v1/chat/completions
   └─ page ⇄ talk service: start call, ask_agent, task status
 
-talk service (Node, `polygram-talk`, VPS, 127.0.0.1, behind Caddy)
+talk service (Node, `polygram-talk`, VPS, private address, behind Caddy)
   ├─ POST /api/call/start     initData + start token → ElevenLabs conversation token
   ├─ POST /llm/v1/chat/completions  thin pass-through to CLIProxy /v1/chat/completions
   ├─ POST /api/task           ask_agent → polygram IPC call_submit
@@ -147,7 +147,8 @@ result capture, transcript delivery
 - Node, `scripts/polygram-talk.js` (added to `package.json` `files`), systemd
   unit from `umi-vps-infra`, user `shumabit`, same IPC dir as the daemon (no
   `POLYGRAM_IPC_SECRET` env; re-reads the secret file after an auth error),
-  binds `127.0.0.1:<port>`.
+  binds one private address (`POLYGRAM_TALK_HOST`, default 127.0.0.1; on the
+  VPS the Docker gateway `172.18.0.1` with a UFW rule admitting only Caddy).
 - `POST /api/call/start` `{ initData, startToken }` → `call_validate` → mint an
   ElevenLabs conversation token (`GET /v1/convai/conversation/token?agent_id=…`
   with a key that has ElevenAgents read) → `{ conversationToken, callId }`. One
@@ -216,7 +217,7 @@ result capture, transcript delivery
 
 - No new hostname (Ivan, 2026-11-29: a new subdomain is hard to add through the
   registrar): the existing `chat.umi.store` Caddy site gets a path route
-  `/talk/*` → `127.0.0.1:<port>` (prefix stripped) in the `caddy_config` role.
+  `/talk/*` → `172.18.0.1:<port>` (prefix stripped) in the `caddy_config` role.
   The page, `/talk/api/*` and `/talk/llm/v1/*` all live under that prefix. The
   page shares an origin with Chatwoot, so it loads no third-party scripts at
   runtime and sets no cookies.
