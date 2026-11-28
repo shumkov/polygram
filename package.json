@@ -9,7 +9,8 @@
     "polygram-ipc": "scripts/ipc-smoke.js",
     "polygram-doctor": "scripts/doctor.js",
     "polygram-codex-hook-artifacts": "scripts/codex-hook-artifacts.js",
-    "polygram-build-codex-hook-bundle": "scripts/build-codex-hook-bundle.js"
+    "polygram-build-codex-hook-bundle": "scripts/build-codex-hook-bundle.js",
+    "polygram-talk": "scripts/polygram-talk.js"
   },
   "files": [
     "polygram.js",
@@ -20,6 +21,7 @@
     "scripts/doctor.js",
     "scripts/build-codex-hook-bundle.js",
     "scripts/codex-hook-artifacts.js",
+    "scripts/polygram-talk.js",
     "skills/",
     "commands/",
     ".claude-plugin/",
