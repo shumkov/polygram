@@ -85,6 +85,8 @@ describe('talk page', () => {
     const csp = res.headers.get('content-security-policy');
     assert.match(csp, /(^|; )script-src 'self'(;|$)/);
     assert.match(csp, /object-src 'none'/);
+    // The page shares an origin with Chatwoot: only Telegram Web may frame it.
+    assert.match(csp, /(^|; )frame-ancestors https:\/\/web\.telegram\.org(;|$)/);
     assert.doesNotMatch(csp.match(/script-src[^;]*/)[0], /https?:|\*|blob:|data:|unsafe/);
     assert.equal(res.headers.get('set-cookie'), null);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');

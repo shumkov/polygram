@@ -148,10 +148,10 @@ chat.umi.store {
 
 - `handle_path` strips `/talk`; the service sees `/`, `/app.js`,
   `/api/call/start`. Phase 1 adds `/talk/llm/v1/*` through the same route.
-- The service sets its own CSP (`script-src 'self'`), `nosniff` and
-  `Referrer-Policy`; site-wide `header` directives must not add a second
-  CSP or `X-Frame-Options` to `/talk/*` (Telegram Web shows Mini Apps in an
-  iframe).
+- The service sets its own CSP (`script-src 'self'`, `frame-ancestors
+  https://web.telegram.org`), `nosniff` and `Referrer-Policy`; site-wide
+  `header` directives must not add a second CSP or `X-Frame-Options` to
+  `/talk/*` (Telegram Web shows Mini Apps in an iframe).
 - WebRTC audio goes from the phone straight to ElevenLabs, not through Caddy.
 
 ## 6. Phone test (spec verification 1)
