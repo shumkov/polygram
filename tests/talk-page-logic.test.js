@@ -17,19 +17,18 @@ const WEB = path.join(__dirname, '..', 'voice-call', 'web');
 describe('Mini App launch parameters', () => {
   test('initData comes from tgWebAppData in the hash, the token from its start_param', () => {
     const initData = 'query_id=AA&user=%7B%22id%22%3A42%7D&auth_date=1&start_param=TOKEN_A&hash=ab';
-    const out = L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppVersion=8.0&tgWebAppPlatform=ios`, '?tgWebAppStartParam=TOKEN_B');
+    const out = L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppVersion=8.0&tgWebAppPlatform=ios`);
     assert.equal(out.initData, initData);
     assert.equal(out.startToken, 'TOKEN_A');
   });
 
-  test('without start_param in initData the query tgWebAppStartParam is the token', () => {
+  test('without start_param in initData there is no token: the daemon would refuse the call', () => {
     const initData = 'user=%7B%22id%22%3A42%7D&auth_date=1&hash=ab';
-    const out = L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}`, '?tgWebAppStartParam=TOKEN_B');
-    assert.deepEqual(out, { initData, startToken: 'TOKEN_B' });
+    assert.deepEqual(L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}`), { initData, startToken: '' });
   });
 
   test('outside Telegram there is no initData', () => {
-    assert.deepEqual(L.parseLaunch('', ''), { initData: '', startToken: '' });
+    assert.deepEqual(L.parseLaunch(''), { initData: '', startToken: '' });
   });
 });
 

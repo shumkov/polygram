@@ -112,7 +112,8 @@ result capture, transcript delivery
     `createHmac('sha256','WebAppData').update(botToken)`; data-check string =
     all fields except `hash` (keep `signature`), sorted `k=v` joined by `\n`;
     hex compare in constant time; `auth_date` ≤ 1 h. Then the start token (HMAC,
-    expiry); if initData has `start_param`, it must equal the token. Then the
+    expiry); initData must carry `start_param` (a direct link always sets it)
+    and it must equal the token. Then the
     operator check and the chat requirements. Returns `{ callId, chatLabel,
     context }`, where `context` is the last ~30 messages of that chat/topic
     (text, secrets masked), fixed for the call.
@@ -261,7 +262,7 @@ result capture, transcript delivery
    barge-in on speaker, swipe/lock behaviour, RU⇄EN switching mid-call, a stub
    task result spoken at a pause.
 2. polygram unit tests: initData (valid, tampered, expired, wrong user,
-   `start_param` mismatch, missing `start_param` with a valid token), start
+   `start_param` mismatch, missing `start_param` refused), start
    token HMAC/expiry, chat requirements, `call_submit` requestId and route,
    result capture for Codex and Claude CLI job turns, `call_end` transcript as
    document + silent job within 32 KB, call rows surviving a restart.

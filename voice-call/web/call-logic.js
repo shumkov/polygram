@@ -18,18 +18,18 @@
   const SPEECH_LEVEL = 0.06;
 
   /**
-   * Telegram opens the page with initData in the hash (tgWebAppData) and the
-   * link's startapp value as tgWebAppStartParam in the query and as
-   * start_param inside initData.
+   * Telegram opens the page with initData in the hash (tgWebAppData); the
+   * link's startapp value is start_param inside it. The daemon accepts a
+   * call only when that start_param is the start token, so the token is
+   * read from initData and nowhere else.
    */
-  function parseLaunch(hash, search) {
+  function parseLaunch(hash) {
     const hashParams = new URLSearchParams(String(hash || '').replace(/^#/, ''));
     const initData = hashParams.get('tgWebAppData') || '';
     let startToken = '';
     if (initData) {
       try { startToken = new URLSearchParams(initData).get('start_param') || ''; } catch (e) { startToken = ''; }
     }
-    if (!startToken) startToken = new URLSearchParams(String(search || '').replace(/^\?/, '')).get('tgWebAppStartParam') || '';
     return { initData, startToken };
   }
 

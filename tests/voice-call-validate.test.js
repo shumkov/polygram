@@ -143,10 +143,12 @@ describe('call_validate', () => {
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: signedFor }), startToken: other }), 'VOICE_CALL_START_PARAM_MISMATCH');
   });
 
-  test('initData without start_param is accepted with a valid start token', (t) => {
+  test('initData without start_param is refused even with a valid start token', (t) => {
+    // A direct Mini App link always puts its startapp value into initData,
+    // so a session without one was not opened from /talk's link.
     const f = fixture(t);
-    const out = f.service.validate({ initData: f.initData(), startToken: f.token(DM) });
-    assert.equal(f.db.getVoiceCall(out.callId).chat_id, DM);
+    refusedWith(() => f.service.validate({ initData: f.initData(), startToken: f.token(DM) }), 'VOICE_CALL_START_PARAM_MISMATCH');
+    assert.equal(f.rowCount(), 0);
   });
 
   test('an expired or forged start token is refused', (t) => {

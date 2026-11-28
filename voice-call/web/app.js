@@ -71,7 +71,7 @@
     mute: $('mute'), captions: $('captions'), end: $('end'),
   };
 
-  const launch = L.parseLaunch(location.hash, location.search);
+  const launch = L.parseLaunch(location.hash);
   const s = {
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
