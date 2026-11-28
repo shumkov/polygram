@@ -164,6 +164,8 @@ const { sweepInbox } = require('./lib/db/inbox');
 const { parseBotArg, parseDbArg, filterConfigToBot, activeBotConfig } = require('./lib/config-scope');
 const { createStore: createPairingsStore, parseTtl: parsePairingTtl } = require('./lib/db/pairings');
 const { transcribe: transcribeVoice, isVoiceAttachment, OPENAI_DEFAULT_MODEL } = require('./lib/telegram/voice');
+const { createVoiceReplies, isVoiceTrigger, hasVoiceRepliesOptIn } = require('./lib/telegram/voice-reply');
+const { synthesize: synthesizeSpeech, resolveTtsProvider } = require('./lib/telegram/tts');
 const { createStreamer, DEFAULT_THROTTLE_MS } = require('./lib/telegram/streamer');
 const {
   createStreamerRegistry, createDeliverTextFactory, createTurnSettler,
@@ -557,6 +559,10 @@ const { createPollLoop } = require('./lib/handlers/poll');
 // Wired in main() once db + tg + config are available.
 let transcribeVoiceAttachments = null;
 
+// Voice-note replies (lib/telegram/voice-reply.js). Wired in main(); stays
+// inert when no TTS provider is available.
+let voiceReplies = null;
+
 // downloadAttachments extracted to lib/handlers/download.js. Wired
 // in main() once config + db + dbWrite + INBOX_DIR are available.
 let downloadAttachments = null;
@@ -576,7 +582,7 @@ function resolveReplyTo(msg) {
   return { replyToId };
 }
 
-function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null } = {}) {
+function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, voiceReply = false } = {}) {
   const chatId = msg.chat.id.toString();
   const threadId = msg.message_thread_id?.toString() || '';
   const chatConfig = config.chats[chatId];
@@ -631,6 +637,7 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null } =
     // Only advertise stickers this bot actually has — empty for a bot with no
     // sticker set, so its prompt never mentions stickers.
     stickerEmojis: Object.keys(emojiToSticker),
+    voiceReply,
   });
 }
 
@@ -1564,7 +1571,11 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     chatId, msgId: msg.message_id, label, botApi: bot, threadId,
   }) || { ackEmitted: false };
 
-  const prompt = formatPrompt(msg, sessionCtx, downloaded, { sessionKey });
+  // Voice-note replies are decided before the prompt is built: a voice turn's
+  // prompt tells the agent its answer will also be read aloud.
+  const voiceRepliesOn = voiceReplies?.enabledFor(chatId, threadIdStr) === true;
+  const voiceTurn = voiceRepliesOn && isVoiceTrigger(msg, rawAtts);
+  const prompt = formatPrompt(msg, sessionCtx, downloaded, { sessionKey, voiceReply: voiceTurn });
   const stopTyping = startTyping({
     bot, chatId, threadId,
     logger: { error: (m) => console.error(`[${label}] ${m}`) },
@@ -1606,6 +1617,10 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   // because the streamer's own instrumentation — created before the dispatch —
   // needs to name the turn a snapshot belonged to.
   let dispatchedTurnId = null;
+  // This turn's voice-reply state (opted-in chats only), created when the turn
+  // is dispatched as a primary: a message folded into a running turn has no
+  // turn of its own and marks the running one instead.
+  let voiceState = null;
   // Streaming is unconditional as of 0.4.0 — matches OpenClaw's model and
   // eliminates the "stuck at 15min typing" complaint from the non-streaming
   // code path. For short responses the streamer stays idle and we fall
@@ -2343,6 +2358,11 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
           getTurnId: () => dispatchedTurnId,
         });
       }
+      if (voiceRepliesOn) {
+        voiceState = voiceReplies.beginTurn({
+          sessionKey, chatId, threadId: threadId ?? null, voice: voiceTurn, target: msg.message_id,
+        });
+      }
       try {
         await new Promise((dispatched) => {
           sendPromise = sendToProcess(sessionKey, prompt, {
@@ -2355,7 +2375,11 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
             // 0.7.4 (item B): fire THINKING when Claude actually starts
             // emitting — not the moment we wrote stdin.
             onFirstStream: () => reactor.setState('THINKING'),
-            onTurnId: (id) => { dispatchedTurnId = id; },
+            onTurnId: (id) => {
+              dispatchedTurnId = id;
+              // CLI replies name their turn; this is how they find this state.
+              voiceReplies?.bindTurnId(voiceState, id);
+            },
           }, {
             expectedProcess: cleanReplayDispatch?.expectedProcess ?? null,
             onDispatched: () => {
@@ -2371,6 +2395,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
         // strand a 'live' entry, inflating liveCount for every other topic in
         // the chat for the life of the process.
         releaseStreamerRegistration();
+        voiceReplies?.endTurn(voiceState);
         throw err;
       }
     }
@@ -2448,6 +2473,8 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     return;
   }
   if (steered.autosteered) {
+    // The running turn now also answers this voice note, by voice.
+    if (voiceTurn) voiceReplies.noteAutosteer(sessionKey, msg.message_id);
     stopTyping();
     // This turn's streamer was built before the steer decision and never
     // dispatched, so there is normally nothing to settle — but the exit runs
@@ -2488,9 +2515,19 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
         : null,
       markHandlerStatus,
     });
-    const finalizeResultDelivery = (deliveryComplete = true) => (
-      deliveryFinalizer.finalize(deliveryComplete)
-    );
+    // Every success exit settles through here, so this is also the one place
+    // a voice reply starts: after delivery is settled, only for a turn that
+    // succeeded and delivered in full, and without the turn waiting for it.
+    const finalizeResultDelivery = async (deliveryComplete = true) => {
+      const outcome = await deliveryFinalizer.finalize(deliveryComplete);
+      voiceReplies?.finishTurn(voiceState, {
+        bot,
+        delivered: deliveryComplete === true
+          && outcome?.disposition === 'delivered'
+          && !result.error,
+      });
+      return outcome;
+    };
     const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
 
     // 0.7.6 (item F): persist per-turn telemetry. Stream-json result
@@ -2674,6 +2711,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       // preview is deleted rather than delivered — the one case where an
       // undelivered draft is thrown away on purpose.
       await finishStreamer('no-reply');
+      voiceReplies?.skip(voiceState, 'no-reply');
       await finalizeResultDelivery();
       return;
     }
@@ -2824,9 +2862,11 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // See lib/telegram/sanitize-reply.js for the (narrow) allowlist
     // and rationale — the rc.37 prompt-side hint mitigation proved
     // insufficient, so this is the polygram-layer safety net.
+    let cannedReplyReplaced = false;
     if (parsed.text) {
       const sanitized = sanitizeAssistantReply(parsed.text);
       if (sanitized.replaced) {
+        cannedReplyReplaced = true;
         logEvent('canned-reply-suppressed', {
           chat_id: chatId,
           msg_id: msg.message_id,
@@ -2837,6 +2877,10 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
         parsed.text = sanitized.text;
       }
     }
+    // Every branch below that has parsed.text delivers it, and a failed
+    // delivery is caught at finalizeResultDelivery, so the text a voice reply
+    // speaks is recorded once, here. A substituted notice is never spoken.
+    if (parsed.text && !cannedReplyReplaced) voiceReplies?.recordFinalText(voiceState, parsed.text);
     const outMeta = { ...outMetaBase, sessionId: result.sessionId, costUsd: result.cost };
 
     // 0.8.0-rc.39: send any inline stickers Claude embedded with
@@ -3204,6 +3248,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // session can't find this turn's dead streamer. Removes only OUR entry —
     // a newer turn that already took the slot keeps it.
     releaseStreamerRegistration();
+    voiceReplies?.endTurn(voiceState);
     // rc.38: defensive clear-on-exit for ✍ reactions. Pre-rc.38 only
     // the success path (line ~2622), the abort path (line ~2858), and
     // the tool-only-completion path (line ~2681) cleared
@@ -4205,6 +4250,32 @@ async function main() {
       const model = provider === 'openai' ? `/${voiceCfg.openai?.model || OPENAI_DEFAULT_MODEL}` : '';
       console.log(`[polygram] voice: ${provider}${model} enabled`);
     }
+    // Voice-note replies need a TTS provider (voice.reply.provider naming a
+    // registered one) and a per-chat voiceReplies opt-in. Without a provider
+    // the feature is off and text replies are unaffected.
+    const replyCfg = voiceCfg?.reply || null;
+    const ttsProvider = resolveTtsProvider(replyCfg);
+    voiceReplies = createVoiceReplies({
+      getConfig: () => config,
+      synthesize: ttsProvider
+        ? (text, { dir }) => synthesizeSpeech(text, { provider: ttsProvider, config: replyCfg, dir })
+        : null,
+      tg,
+      sendChatAction: (b, chatId, threadId) => b.api.sendChatAction(
+        chatId, 'record_voice', threadId != null ? { message_thread_id: Number(threadId) } : {},
+      ),
+      logEvent,
+      logger: console,
+      botName: BOT_NAME,
+    });
+    if (ttsProvider) {
+      console.log(`[polygram] voice replies: ${ttsProvider.name} available (per-chat voiceReplies opt-in)`);
+    } else if (replyCfg || hasVoiceRepliesOptIn(config)) {
+      const why = replyCfg?.provider
+        ? `TTS provider "${String(replyCfg.provider).slice(0, 40)}" is not available`
+        : 'no TTS provider configured (voice.reply.provider)';
+      console.log(`[polygram] voice replies: disabled, ${why}`);
+    }
   }
   downloadAttachments = createDownloadAttachments({
     config, db, dbWrite, inboxDir: INBOX_DIR, logger: console,
@@ -4385,6 +4456,8 @@ async function main() {
     // transcript kept whatever the original send captured — a checklist would
     // be stored unticked forever. Same helper the streamer finalizes with.
     persistEditedText: persistBubbleText,
+    // A delivered final reply, for the turn's voice reply to read aloud.
+    onFinalReplyDelivered: (info) => voiceReplies?.onFinalReplyDelivered(info),
     logEvent,
     logger: console,
   });

@@ -60,7 +60,7 @@ describe('polygram append-only guard wiring', () => {
   });
 
   test('the dispatch still publishes the turn id onto that binding', () => {
-    assert.match(source, /onTurnId: \(id\) => \{ dispatchedTurnId = id; \}/);
+    assert.match(source, /onTurnId: \(id\) => \{\s*dispatchedTurnId = id;/);
     assert.match(source, /getTurnId: \(\) => dispatchedTurnId/,
       'the reply-attribution path reads the same binding');
   });
