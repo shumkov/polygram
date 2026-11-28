@@ -91,6 +91,48 @@ describe('voice call start-token key file', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('a failed write while creating the key leaves no key file, so the next start creates one', (t) => {
+    // A crash or a full disk between creating the file and writing the key
+    // must not leave an empty key file that every later start refuses.
+    const dir = tmp();
+    try {
+      const file = path.join(dir, 'voice-call.key');
+      const original = fs.writeFileSync;
+      let failures = 1;
+      t.mock.method(fs, 'writeFileSync', function (...args) {
+        if (failures > 0) { failures -= 1; throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }); }
+        return original.apply(this, args);
+      });
+      rejectsWith(() => loadOrCreateKey(file), 'VOICE_CALL_KEY_UNAVAILABLE');
+      assert.equal(fs.existsSync(file), false);
+      assert.deepEqual(fs.readdirSync(dir), []);
+      const key = loadOrCreateKey(file);
+      assert.ok(key.length >= 32);
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      assert.deepEqual(fs.readdirSync(dir), ['voice-call.key']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('when two starts race, both use the key that was linked first', () => {
+    const dir = tmp();
+    try {
+      const file = path.join(dir, 'voice-call.key');
+      const theirs = `${Buffer.alloc(32, 3).toString('base64url')}\n`;
+      const originalLink = fs.linkSync;
+      // The other process links its key between our write and our link.
+      const restore = () => { fs.linkSync = originalLink; };
+      fs.linkSync = (src, dst) => {
+        restore();
+        fs.writeFileSync(dst, theirs, { mode: 0o600, flag: 'wx' });
+        return originalLink(src, dst);
+      };
+      try {
+        assert.deepEqual(loadOrCreateKey(file), Buffer.alloc(32, 3));
+      } finally { restore(); }
+      assert.deepEqual(fs.readdirSync(dir), ['voice-call.key']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('a key file readable by group or others is refused, not silently repaired', () => {
     const dir = tmp();
     try {
