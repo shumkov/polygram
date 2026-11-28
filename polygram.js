@@ -4848,6 +4848,7 @@ async function main() {
     resolveRuntimeView: resolveSessionRuntimeView,
     botName: BOT_NAME, logEvent, logger: console,
     retireQuestionSession: (sessionKey) => questionHandlers?.retireSession(sessionKey),
+    voiceCalls: voiceCallService,
   });
   console.log('[polygram] using SDK ProcessManager');
 
