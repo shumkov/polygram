@@ -287,6 +287,32 @@ describe('several turns and follow-ups', () => {
     assert.equal(running.target, 45);
   });
 
+  test('only text recorded after the voice note was folded in is spoken', async (t) => {
+    const h = harness(t);
+    const running = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, voice: false, target: 46 });
+    h.vr.recordFinalText(running, 'An answer to the earlier text message.');
+    h.vr.noteAutosteer(SK, 47, { chatId: CHAT, backend: 'sdk' });
+    h.vr.recordFinalText(running, 'The answer to the voice note.');
+    const job = h.vr.finishTurn(running, { bot: {}, delivered: true });
+    h.vr.endTurn(running);
+    await job;
+    assert.equal(h.synthCalls.length, 1);
+    assert.equal(h.synthCalls[0].text, 'The answer to the voice note.');
+    assert.equal(voiceSends(h)[0].params.reply_parameters.message_id, 47);
+  });
+
+  test('a fold with no text after it says nothing and is recorded as no-final-text', async (t) => {
+    const h = harness(t);
+    const running = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, voice: false, target: 48 });
+    h.vr.recordFinalText(running, 'Answer to the text message.');
+    h.vr.noteAutosteer(SK, 49, { chatId: CHAT, backend: 'sdk' });
+    const job = h.vr.finishTurn(running, { bot: {}, delivered: true });
+    h.vr.endTurn(running);
+    await job;
+    assert.equal(voiceSends(h).length, 0);
+    assert.equal(voiceEvents(h)[0].detail.skipped, 'no-final-text');
+  });
+
   test('autosteer into a session with no live turn changes nothing', (t) => {
     const h = harness(t);
     assert.equal(h.vr.noteAutosteer(SK, 50), false);
@@ -327,6 +353,27 @@ describe('CLI replies through the channels dispatcher', () => {
     await job;
     assert.equal(voiceSends(h).length, 1);
     assert.equal(h.synthCalls[0].text, 'The order shipped.\nTracking is in the email.');
+  });
+
+  test('a voice note folded into a running CLI turn gets no voice, recorded as skipped', async (t) => {
+    // The CLI names a folded message's reply with the turn id the engine
+    // minted for that message, which polygram never learns, so the answer to
+    // the voice note cannot be told apart. The host turn must not speak its
+    // own answer in reply to the voice note instead: no audio beats wrong audio.
+    const h = cliHarness(t);
+    const host = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, threadId: '5', voice: false, target: 30 });
+    h.vr.bindTurnId(host, 'turn-host');
+    assert.equal(h.vr.noteAutosteer(SK, 31, { chatId: CHAT, backend: 'cli' }), false);
+    await h.reply('Answer to the first message.', { turnId: 'turn-host' });
+    await h.reply('Answer to the voice note.', { turnId: 'turn-injected-31' });
+    const job = h.vr.finishTurn(host, { bot: {}, delivered: true });
+    h.vr.endTurn(host);
+    await job;
+    assert.equal(voiceSends(h).length, 0);
+    assert.equal(h.synthCalls.length, 0);
+    assert.deepEqual(voiceEvents(h).map((e) => e.detail), [
+      { chat_id: CHAT, msg_id: 31, ok: false, skipped: 'cli-autosteer' },
+    ]);
   });
 
   test('a CLI interim-rescue turn gets exactly one voice', async (t) => {

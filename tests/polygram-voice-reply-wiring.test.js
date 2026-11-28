@@ -66,7 +66,9 @@ describe('voice reply wiring in handleMessage', () => {
 
   test('an autosteered voice note marks the running turn before the early return', () => {
     const branch = at('if (steered.autosteered) {');
-    const note = at('if (voiceTurn) voiceReplies.noteAutosteer(sessionKey, msg.message_id);', branch);
+    const note = at('voiceReplies.noteAutosteer(sessionKey, msg.message_id, {', branch);
+    assert.match(HM.slice(note, note + 200), /chatId, backend: pm\?\.getBackend\?\.\(sessionKey\) \?\? null,/,
+      'the live process backend decides whether a fold can be credited');
     const ret = at('return;', branch);
     assert.ok(note < ret);
   });

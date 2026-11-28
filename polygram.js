@@ -2474,7 +2474,11 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   }
   if (steered.autosteered) {
     // The running turn now also answers this voice note, by voice.
-    if (voiceTurn) voiceReplies.noteAutosteer(sessionKey, msg.message_id);
+    if (voiceTurn) {
+      voiceReplies.noteAutosteer(sessionKey, msg.message_id, {
+        chatId, backend: pm?.getBackend?.(sessionKey) ?? null,
+      });
+    }
     stopTyping();
     // This turn's streamer was built before the steer decision and never
     // dispatched, so there is normally nothing to settle — but the exit runs
