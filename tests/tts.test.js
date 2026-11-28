@@ -198,6 +198,14 @@ describe('synthesize: closed error codes', () => {
     await assert.rejects(run(t, { fetchImpl, timeoutMs: 20 }), { code: 'timeout' });
   });
 
+  test('timeout: a provider that ignores the signal is still bounded', { timeout: 3000 }, async (t) => {
+    // A hung provider would otherwise block that session's voice chain forever.
+    const hung = stubProvider(() => new Promise(() => {}));
+    const started = Date.now();
+    await assert.rejects(run(t, { provider: hung, timeoutMs: 30 }), { code: 'timeout' });
+    assert.ok(Date.now() - started < 1000);
+  });
+
   test('network: the error never carries the key, even when the cause does', async (t) => {
     const fetchImpl = async () => {
       throw new TypeError('fetch failed', { cause: Object.assign(new Error(`connect failed for ${KEY}`), { code: 'ECONNRESET' }) });
