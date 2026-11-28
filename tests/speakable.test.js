@@ -137,6 +137,21 @@ describe('toSpeakable', () => {
     assert.ok(!/wor$/.test(r.text.split('\n')[0]));
   });
 
+  test('a cut with no sentence or word boundary, plus the trailer, stays within the cap', () => {
+    const r = toSpeakable('a'.repeat(2000));
+    assert.equal(r.cut, true);
+    assert.ok(r.text.length <= MAX_SPEECH_CHARS, `length ${r.text.length}`);
+  });
+
+  test('a cut never splits a surrogate pair', () => {
+    for (const text of ['𝔸'.repeat(1000), `x${'𝔸'.repeat(1000)}`]) {
+      const r = toSpeakable(text);
+      assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(r.text), 'lone high surrogate');
+      assert.ok(!/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(r.text), 'lone low surrogate');
+      assert.ok(r.text.length <= MAX_SPEECH_CHARS);
+    }
+  });
+
   test('an sk- key inside inline code never reaches the speech text', () => {
     const key = 'sk-proj-AbCdEf1234567890abcdefGHIJKL1234567890';
     const r = toSpeakable(`Use \`${key}\` for the call.`);
