@@ -1,7 +1,7 @@
 # Voice-note replies — spec
 
 Status: reviewed (feasibility, simplicity/UX, failure-modes/security), must-fixes
-folded in. Provider choice waits on the listening test (§5).
+folded in. Provider chosen after the listening test: ElevenLabs (§5).
 
 ## Problem
 
@@ -160,7 +160,19 @@ Pure function, unit-tested. Order:
 Numbers, dates and currency are left to the TTS model: rule-based Russian
 spelling gets case agreement wrong. They are a listening-test criterion instead.
 
-### 5. Provider choice (blocked on a listening test)
+### 5. Provider choice
+
+**Chosen (#161): ElevenLabs**, voice "George" (`JBFqnCBsd6RMkjVDRZzb`), model
+`eleven_flash_v2_5` by default (`voice.reply.voiceId` / `.model` override
+them). `lib/telegram/tts-elevenlabs.js`: `POST /v1/text-to-speech/{voiceId}
+?output_format=mp3_44100_64` with `{ text, model_id }`, key in `xi-api-key`.
+No `language_code`: replies mix Russian and English, and the model detects
+the language from the text. Errors map from the provider's error code field
+only: `quota_exceeded` / `insufficient_credits` / `insufficient_quota` →
+`quota-exhausted`; everything else → `http-<status>` (a revoked key is
+`http-401`, rate limiting `http-429`, `voice_not_found` `http-404`).
+
+The candidates as weighed before the test:
 
 Hard constraints: Russian and English in the same sentence (Shopify, Notion,
 PR names), numbers/dates/currency read correctly, natural voice, REST API,
@@ -235,9 +247,9 @@ Every voice turn records one `voice-reply` event. Besides `ok:true` and
   Initially only Ivan's own chats with Shumabit; customer-facing chats stay off.
 - A dedicated provider key with a spending limit on the provider side, like the
   STT key. That limit is the cost bound until a per-day cap exists.
-- The chosen provider's retention and training terms are recorded here once it
-  is chosen (ElevenLabs keeps generation history by default; Gemini must be a
-  paid project).
+- ElevenLabs is the provider. It keeps generation history by default; its
+  retention and training terms for the account still need to be read and
+  recorded here.
 
 ## Alternatives rejected
 

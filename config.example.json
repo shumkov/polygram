@@ -89,12 +89,12 @@
         "language": "auto",
         "maxDurationSec": 600,
         "ackReaction": "👂",
-        "_comment_reply": "Voice-note replies. In a chat or topic with `voiceReplies: true`, a turn started by a voice note delivers its text reply as usual and then the same answer read aloud as a voice note. `provider` names a registered TTS provider; none ships yet, so voice replies stay off (boot logs why) until one does. apiKeyFile: a dedicated key with a provider-side spending limit, mode 0600, no environment fallback. Requires ffmpeg with libopus on PATH. The reply text of those turns is sent to the provider.",
+        "_comment_reply": "Voice-note replies. In a chat or topic with `voiceReplies: true`, a turn started by a voice note delivers its text reply as usual and then the same answer read aloud as a voice note. `provider`: \"elevenlabs\" (the one shipped provider; any other name leaves voice replies off and boot logs why). apiKeyFile: a dedicated ElevenLabs key with a spending limit on the ElevenLabs side, mode 0600, no environment fallback. voiceId and model are optional: voice \"George\" (JBFqnCBsd6RMkjVDRZzb) and eleven_flash_v2_5 by default. No language is set: replies mix Russian and English and the model detects it. Requires ffmpeg with libopus on PATH. The reply text of those turns is sent to the provider.",
         "reply": {
-          "provider": "REPLACE_WITH_TTS_PROVIDER",
-          "apiKeyFile": "/Users/you/.config/polygram/tts.key",
-          "voiceId": "REPLACE_WITH_VOICE_ID",
-          "model": "REPLACE_WITH_TTS_MODEL"
+          "provider": "elevenlabs",
+          "apiKeyFile": "/Users/you/.config/polygram/elevenlabs.key",
+          "voiceId": "JBFqnCBsd6RMkjVDRZzb",
+          "model": "eleven_flash_v2_5"
         }
       }
     },
