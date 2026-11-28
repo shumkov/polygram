@@ -344,9 +344,11 @@ describe('the key and redirects', () => {
 });
 
 describe('provider registry', () => {
-  test('no provider ships yet, so any configured name resolves to none', () => {
-    assert.deepEqual(Object.keys(PROVIDERS), []);
-    assert.equal(resolveTtsProvider({ provider: 'elevenlabs' }), null);
+  test('ElevenLabs is the one shipped provider; any other name resolves to none', () => {
+    assert.deepEqual(Object.keys(PROVIDERS), ['elevenlabs']);
+    assert.equal(resolveTtsProvider({ provider: 'elevenlabs' }).name, 'elevenlabs');
+    assert.equal(resolveTtsProvider({ provider: 'openai' }), null);
+    assert.equal(resolveTtsProvider({}), null);
     assert.equal(resolveTtsProvider(null), null);
     assert.equal(resolveTtsProvider({ provider: 'toString' }), null);
   });
