@@ -92,10 +92,13 @@ describe('voice reply wiring in handleMessage', () => {
   });
 
   test('every turn-completion exit goes through finalizeResultDelivery', () => {
-    // The exits that settle a delivered turn; a new exit that bypasses the
-    // finalizer would also bypass the voice reply.
+    // The exits that settle a delivered turn: NO_REPLY, preview-answered,
+    // tool-only, empty-response fallback, channels-delivered, streamed final,
+    // streamed redeliver, and the normal tail. A changed count means an exit
+    // was added or removed; check that it still settles (and so can start a
+    // voice reply) before updating the number.
     const exits = HM.match(/await finalizeResultDelivery\(/g) || [];
-    assert.ok(exits.length >= 8, `found ${exits.length}`);
+    assert.equal(exits.length, 8);
     assert.ok(!/deliveryFinalizer\.finalize\(/.test(HM.replace('await deliveryFinalizer.finalize(deliveryComplete)', '')),
       'nothing calls the finalizer around the closure');
   });
@@ -112,6 +115,12 @@ describe('voice reply wiring in handleMessage', () => {
     const flag = at('cannedReplyReplaced = true;', sanitize);
     const record = at('if (parsed.text && !cannedReplyReplaced) {\n      voiceReplies?.recordFinalText(voiceState, parsed.text, { redactions: parsed.redactions });', flag);
     assert.ok(record < at('await streamer.finalize(parsed.text)'));
+    // After the channels short-circuit: a CLI turn whose replies were already
+    // delivered (and reported by the dispatcher) must not record its
+    // cumulative text a second time.
+    const channelsBranch = at('if (result.alreadyDelivered) {');
+    const channelsReturn = at('return;', channelsBranch);
+    assert.ok(channelsReturn < record, 'recorded only on the path the handler delivers itself');
     assert.equal(HM.split('voiceReplies?.recordFinalText(').length - 1, 1);
   });
 

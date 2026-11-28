@@ -317,6 +317,31 @@ describe('several turns and follow-ups', () => {
     assert.deepEqual(voiceSends(h).map((v) => v.params.reply_parameters.message_id), [20, 21]);
   });
 
+  test("a queued turn's failed voice send does not stop the next turn's voice", async (t) => {
+    const sent = [];
+    const h = harness(t, {
+      tg: async (bot, method, params) => {
+        if (params.reply_parameters.message_id === 22) throw new Error('400 Bad Request');
+        sent.push(params.reply_parameters.message_id);
+        return { message_id: 1 };
+      },
+    });
+    const a = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, voice: true, target: 22 });
+    const b = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, voice: true, target: 23 });
+    h.vr.recordFinalText(a, 'First answer.');
+    const jobA = h.vr.finishTurn(a, { bot: {}, delivered: true });
+    h.vr.endTurn(a);
+    h.vr.recordFinalText(b, 'Second answer.');
+    const jobB = h.vr.finishTurn(b, { bot: {}, delivered: true });
+    h.vr.endTurn(b);
+    await Promise.all([jobA, jobB]);
+    assert.deepEqual(sent, [23]);
+    assert.deepEqual(voiceEvents(h).map((e) => [e.detail.msg_id, e.detail.ok, e.detail.error_code]), [
+      [22, false, 'send-failed'],
+      [23, true, undefined],
+    ]);
+  });
+
   test('a voice note autosteered into a running text turn gets one voice replying to it', async (t) => {
     const h = harness(t);
     const running = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, threadId: '5', voice: false, target: 30 });
