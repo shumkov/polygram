@@ -2893,7 +2893,9 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // Every branch below that has parsed.text delivers it, and a failed
     // delivery is caught at finalizeResultDelivery, so the text a voice reply
     // speaks is recorded once, here. A substituted notice is never spoken.
-    if (parsed.text && !cannedReplyReplaced) voiceReplies?.recordFinalText(voiceState, parsed.text);
+    if (parsed.text && !cannedReplyReplaced) {
+      voiceReplies?.recordFinalText(voiceState, parsed.text, { redactions: parsed.redactions });
+    }
     const outMeta = { ...outMetaBase, sessionId: result.sessionId, costUsd: result.cost };
 
     // 0.8.0-rc.39: send any inline stickers Claude embedded with

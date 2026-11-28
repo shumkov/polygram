@@ -110,7 +110,7 @@ describe('voice reply wiring in handleMessage', () => {
   test('the normal branch records parsed.text once, after the sanitizer, never a substituted notice', () => {
     const sanitize = at('const sanitized = sanitizeAssistantReply(parsed.text);');
     const flag = at('cannedReplyReplaced = true;', sanitize);
-    const record = at('if (parsed.text && !cannedReplyReplaced) voiceReplies?.recordFinalText(voiceState, parsed.text);', flag);
+    const record = at('if (parsed.text && !cannedReplyReplaced) {\n      voiceReplies?.recordFinalText(voiceState, parsed.text, { redactions: parsed.redactions });', flag);
     assert.ok(record < at('await streamer.finalize(parsed.text)'));
     assert.equal(HM.split('voiceReplies?.recordFinalText(').length - 1, 1);
   });

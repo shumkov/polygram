@@ -219,6 +219,23 @@ describe('failures never touch the turn', () => {
     assert.deepEqual(fs.readdirSync(h.tmpRoot), []);
   });
 
+  test('secrets the agent flagged are not spoken, on the handler and the CLI path', async (t) => {
+    const h = harness(t);
+    const state = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, threadId: '5', voice: true, target: 13 });
+    h.vr.bindTurnId(state, 'turn-s');
+    h.vr.recordFinalText(state, 'Stored hunter2-xyz-SECRET for you.', { redactions: ['hunter2-xyz-SECRET'] });
+    h.vr.onFinalReplyDelivered({
+      sessionKey: SK, turnId: 'turn-s', text: 'Also pin-9988-PRIVATE is set.', redactions: ['pin-9988-PRIVATE'],
+    });
+    const job = h.vr.finishTurn(state, { bot: {}, delivered: true });
+    h.vr.endTurn(state);
+    await job;
+    const spoken = h.synthCalls[0].text;
+    assert.ok(!spoken.includes('hunter2'), spoken);
+    assert.ok(!spoken.includes('pin-9988'), spoken);
+    assert.ok(spoken.includes('Stored'));
+  });
+
   test('the event never carries the spoken text', async (t) => {
     const h = harness(t);
     await sdkTurn(h, { msgId: 12, voice: true, text: 'Very private answer.' });

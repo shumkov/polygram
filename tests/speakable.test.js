@@ -146,6 +146,28 @@ describe('toSpeakable', () => {
     assert.ok(r.text.includes('Use'));
   });
 
+  test('a secret the agent flagged with [redact:] is not spoken where the reply repeats it', () => {
+    // Worded so the detector alone does not catch it: only the agent's flag does.
+    const text = 'Saved it. The door code is tulip-garden-42, keep it safe.';
+    assert.ok(toSpeakable(text).text.includes('tulip-garden-42'));
+    const r = toSpeakable(text, { redactions: ['tulip-garden-42'] });
+    assert.ok(!r.text.includes('tulip'));
+    assert.ok(r.text.includes('keep it safe'));
+  });
+
+  test('a key that only becomes whole once markdown is stripped is masked too', () => {
+    for (const text of [
+      'Key: sk-proj-**AbCdEf1234567890abcdefGHIJKL1234567890** ok',
+      'Key: sk-ant-api03-abcdefghij`klmnopqrstuvwxyz0123456789ABCDEFGH` ok',
+      'Key: s*k-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH* ok',
+    ]) {
+      const r = toSpeakable(text);
+      assert.ok(!/sk-(proj|ant)/.test(r.text), `leaked: ${r.text}`);
+      assert.ok(!r.text.includes('redacted'), r.text);
+      assert.ok(r.text.startsWith('Key:'));
+    }
+  });
+
   test('an Anthropic key in prose is removed too', () => {
     const r = toSpeakable('Key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH is set.');
     assert.ok(!r.text.includes('sk-ant'));

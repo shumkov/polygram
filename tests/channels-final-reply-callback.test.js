@@ -45,13 +45,21 @@ test('a delivered final reply is reported with its parsed, sanitized body and tu
   const h = harness();
   const ack = await h.call({ text: 'Done, order shipped. [react:👍]', turnId: 't-1' });
   assert.equal(ack.ok, true);
-  assert.deepEqual(h.reported, [{ sessionKey: '-100:5', turnId: 't-1', text: 'Done, order shipped.' }]);
+  assert.deepEqual(h.reported, [{ sessionKey: '-100:5', turnId: 't-1', text: 'Done, order shipped.', redactions: [] }]);
 });
 
 test('a reply without a turn id is reported with turnId null', async () => {
   const h = harness();
   await h.call({ text: 'Answer.' });
-  assert.deepEqual(h.reported, [{ sessionKey: '-100:5', turnId: null, text: 'Answer.' }]);
+  assert.equal(h.reported.length, 1);
+  assert.equal(h.reported[0].turnId, null);
+  assert.equal(h.reported[0].text, 'Answer.');
+});
+
+test('secrets the agent flagged with [redact:] travel with the reported text', async () => {
+  const h = harness();
+  await h.call({ text: 'Saved [redact:hunter2-xyz-SECRET] it, hunter2-xyz-SECRET is stored.', turnId: 't-1' });
+  assert.deepEqual(h.reported[0].redactions, ['hunter2-xyz-SECRET']);
 });
 
 test('an interim status reply is not reported', async () => {
