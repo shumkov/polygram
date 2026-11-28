@@ -2498,11 +2498,11 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   let deliveryFinalizer = null;
   try {
     const result = await sendPromise;
+    // The turn is over: a person's assistant can no longer act on its grants.
+    mailboxService?.noteTurnEnd(sessionKey, mailboxHumanTurn(chatId, msg.message_id));
     // From here on, a voice note folded into this session lands in its next
     // turn, not this one.
     voiceReplies?.noteResult(voiceState);
-    // The turn is over: a person's assistant can no longer act on its grants.
-    mailboxService?.noteTurnEnd(sessionKey, mailboxHumanTurn(chatId, msg.message_id));
     // sendToProcess failures are captured (not thrown) so the latch
     // always releases; re-throw here into the existing handler.
     if (result && result.__sendError) throw result.__sendError;
