@@ -364,6 +364,16 @@ describe('oggOpusDurationSec', () => {
     assert.ok(Math.abs(oggOpusDurationSec(fakeOgg(42.25)) - 42.25) < 0.001);
   });
 
+  test('rejects an OpusHead packet too short to hold its pre-skip', () => {
+    // Without the bound the pre-skip would be read from the next page's bytes.
+    const shortHead = Buffer.concat([Buffer.from('OpusHead', 'latin1'), Buffer.from([1])]);
+    const buf = Buffer.concat([
+      oggPage(0, shortHead, { headerType: 2 }),
+      oggPage(48000 * 3, Buffer.alloc(40, 7), { headerType: 4 }),
+    ]);
+    assert.equal(oggOpusDurationSec(buf), null);
+  });
+
   test('rejects what is not OGG/Opus', () => {
     assert.equal(oggOpusDurationSec(Buffer.from('ID3 not an ogg file at all, just some bytes padding padding')), null);
     assert.equal(oggOpusDurationSec(fakeOgg(1).subarray(0, 60)), null);
