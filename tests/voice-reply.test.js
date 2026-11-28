@@ -33,7 +33,7 @@ const quiet = { warn: () => {}, error: () => {}, log: () => {}, debug: () => {} 
 const SK = '-100:5';
 const CHAT = '-100';
 
-function harness(t, { synthesize, config, tg: tgOverride } = {}) {
+function harness(t, { synthesize, config, tg: tgOverride, logEvent: logEventOverride } = {}) {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-voice-reply-'));
   t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
   const log = [];          // every Telegram call, in order
@@ -61,7 +61,9 @@ function harness(t, { synthesize, config, tg: tgOverride } = {}) {
       : synthesize,
     tg,
     sendChatAction: async (bot, chatId, threadId) => { log.push({ method: 'sendChatAction', chatId, threadId, action: 'record_voice' }); },
-    logEvent: (kind, detail) => events.push({ kind, detail }),
+    logEvent: logEventOverride
+      ? (kind, detail) => { events.push({ kind, detail }); logEventOverride(kind, detail); }
+      : (kind, detail) => events.push({ kind, detail }),
     logger: quiet,
     botName: 'testbot',
     tmpRoot,
@@ -209,6 +211,15 @@ describe('failures never touch the turn', () => {
     const broken = harness(t, { tg: async () => { throw new Error('400 Bad Request: VOICE_MESSAGES_FORBIDDEN'); } });
     await sdkTurn(broken, { msgId: 10, voice: true, text: 'Answer.' });
     assert.equal(voiceEvents(broken)[0].detail.error_code, 'send-failed');
+  });
+
+  test('a failing event write after a delivered voice is not reported as a failed send', async (t) => {
+    const h = harness(t, {
+      logEvent: (kind, detail) => { if (detail.ok === true) throw new Error('db is locked'); },
+    });
+    await sdkTurn(h, { msgId: 14, voice: true, text: 'Answer.' });
+    assert.equal(voiceSends(h).length, 1);
+    assert.ok(!voiceEvents(h).some((e) => e.detail.error_code), JSON.stringify(h.events));
   });
 
   test('the temp dir is removed after the send settles', async (t) => {
