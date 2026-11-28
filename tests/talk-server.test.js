@@ -68,7 +68,10 @@ async function harness(t, { validateCall, mint, stub = true, now } = {}) {
     method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body),
   });
   const json = async (res) => ({ status: res.status, body: await res.json(), headers: res.headers });
-  const start = () => post('/api/call/start', { initData: INIT_DATA, startToken: START_TOKEN }).then(json);
+  // Caddy sets X-Forwarded-For to the client's address.
+  const start = (ip) => post('/api/call/start', { initData: INIT_DATA, startToken: START_TOKEN }, {
+    'content-type': 'application/json', ...(ip ? { 'x-forwarded-for': ip } : {}),
+  }).then(json);
   const runTimers = () => { for (const timer of timers.splice(0)) if (!timer.cleared) timer.fn(); };
   return { base, post, json, start, calls, timers, runTimers, logs };
 }
@@ -165,14 +168,42 @@ describe('POST /api/call/start', () => {
     assert.equal(h.calls.validate.length, 0);
   });
 
-  test('call starts are rate limited per minute', async (t) => {
+  test('junk starts from one client do not lock the operator out', async (t) => {
+    // The endpoint is public: anyone can post garbage to it. Their garbage
+    // must be limited per client, not spend a budget the operator shares.
+    let clock = 1_000_000;
+    const h = await harness(t, {
+      validateCall: ({ initData }) => {
+        if (initData !== INIT_DATA) throw Object.assign(new Error('x'), { code: 'VOICE_CALL_INIT_DATA_INVALID' });
+        return { callId: CALL_ID, chatLabel: 'Ivan DM' };
+      },
+      now: () => clock,
+    });
+    const junk = () => h.post('/api/call/start', { initData: 'junk', startToken: 'junk' }, { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9' }).then(h.json);
+    for (let i = 0; i < 25; i += 1) await junk();
+    assert.deepEqual(await junk().then((r) => [r.status, r.body]), [429, { error: 'busy' }]);
+    assert.equal((await h.start('198.51.100.7')).status, 200);
+    clock += 60_000;
+    assert.equal((await junk()).status, 403);
+  });
+
+  test('the client is the address Caddy appended last, so a forged X-Forwarded-For does not dodge the limit', async (t) => {
+    const h = await harness(t, { validateCall: () => { throw Object.assign(new Error('x'), { code: 'VOICE_CALL_TOKEN_INVALID' }); } });
+    for (let i = 0; i < 10; i += 1) assert.equal((await h.start(`10.0.0.${i}, 203.0.113.9`)).status, 403);
+    assert.equal((await h.start('10.0.0.99, 203.0.113.9')).status, 429);
+    assert.equal((await h.start('203.0.113.10')).status, 403);
+  });
+
+  test('a per-client limit of 10 a minute and a global limit of 120 a minute', async (t) => {
     let clock = 1_000_000;
     const h = await harness(t, { validateCall: () => { throw Object.assign(new Error('x'), { code: 'VOICE_CALL_TOKEN_INVALID' }); }, now: () => clock });
-    for (let i = 0; i < 20; i += 1) assert.equal((await h.start()).status, 403);
-    assert.deepEqual(await h.start().then((r) => [r.status, r.body]), [429, { error: 'busy' }]);
-    assert.equal(h.calls.validate.length, 20);
+    for (let i = 0; i < 10; i += 1) assert.equal((await h.start('192.0.2.1')).status, 403);
+    assert.equal((await h.start('192.0.2.1')).status, 429);
+    for (let i = 0; i < 110; i += 1) assert.equal((await h.start(`192.0.2.${100 + (i % 100)}, 198.18.${Math.floor(i / 10)}.${i % 10}`)).status, 403, `request ${i}`);
+    assert.equal((await h.start('198.51.100.200')).status, 429);
+    assert.equal(h.calls.validate.length, 120);
     clock += 60_000;
-    assert.equal((await h.start()).status, 403);
+    assert.equal((await h.start('192.0.2.1')).status, 403);
   });
 
   test('logs carry codes and a short call reference, never initData, tokens or task text', async (t) => {
