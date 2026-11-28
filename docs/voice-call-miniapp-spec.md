@@ -47,7 +47,7 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
 ## Architecture
 
 ```
-Telegram Mini App (talk.umi.store, static page)
+Telegram Mini App (https://chat.umi.store/talk/, static page)
   ├─ @elevenlabs/client (WebRTC): mic, VAD, turns, barge-in, echo, playback
   │     └─ private agent "Shumabit talker" (ElevenLabs)
   │           ASR Scribe realtime · TTS Flash v2.5 George · language_detection
@@ -205,7 +205,7 @@ result capture, transcript delivery
   additional language with `language_detection`, `max_duration_seconds` 3600,
   audio saving off, minimal retention. Overrides off **except
   `custom_llm_extra_body`** (without it the session closes with 1008). Phase 0:
-  built-in LLM; Phase 1: custom LLM `https://talk.umi.store/llm/v1` with a
+  built-in LLM; Phase 1: custom LLM `https://chat.umi.store/talk/llm/v1` with a
   secret. Client tool `ask_agent(task)` without wait-for-response.
 - Agent config as JSON in the repo, applied by a small script.
 - Key: add ElevenAgents read/write to the existing key or make a separate one.
@@ -213,8 +213,12 @@ result capture, transcript delivery
 
 ### 6. Infra (umi-vps-infra)
 
-- `talk.umi.store`: DNS record and a Caddy site → `127.0.0.1:<port>`, following
-  the `photoroom.umi.store` pattern in the `caddy_config` role.
+- No new hostname (Ivan, 2026-11-29: a new subdomain is hard to add through the
+  registrar): the existing `chat.umi.store` Caddy site gets a path route
+  `/talk/*` → `127.0.0.1:<port>` (prefix stripped) in the `caddy_config` role.
+  The page, `/talk/api/*` and `/talk/llm/v1/*` all live under that prefix. The
+  page shares an origin with Chatwoot, so it loads no third-party scripts at
+  runtime and sets no cookies.
 - systemd unit for `polygram-talk`; its own CLIProxy client key if the proxy
   config supports several (so it can be revoked and counted separately).
 - Mini App registered in BotFather for the shumabit bot.
