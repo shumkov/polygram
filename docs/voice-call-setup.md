@@ -46,11 +46,20 @@ It then reads both back and fails unless the agent references the tool and
 the tool is the client tool `ask_agent` with `expects_response: false`. It
 prints what ElevenLabs stored: check `auth: true`, `record_voice: false`,
 `custom_llm_extra_body: true`, `llm: claude-haiku-4-5`,
-`language_presets: ["ru"]`, `ask_agent_tool`, `client_events` with
-`client_tool_call`. If ElevenLabs rejects a field, it prints ElevenLabs'
-explanation; adjust the JSON and run again. If the agent step fails after
-the tool was created, the message names the tool id: pass `--tool-id <id>`
-on the next run to reuse it.
+`language: ru`, `language_presets: ["en"]`, `ask_agent_tool`,
+`client_events` with `client_tool_call`. If ElevenLabs rejects a field, it
+prints ElevenLabs' explanation; adjust the JSON and run again. If the agent
+step fails after the tool was created, the message names the tool id: pass
+`--tool-id <id>` on the next run to reuse it.
+
+Language rule: an agent whose primary language is English must use an
+English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the
+multilingual `eleven_flash_v2_5` ElevenLabs refuses it with HTTP 400
+"English Agents must use turbo or flash v2". Russian needs the multilingual
+model, so the agent's primary language is Russian (greeting "Привет, Иван,
+слушаю.") and English is a language preset with its own greeting;
+`language_detection` switches between them mid-call. Keep it that way when
+editing `agent.json`.
 
 ## 3. polygram config
 

@@ -33,11 +33,23 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.asr.provider, 'scribe_realtime');
   });
 
-  test('English by default, Russian as an additional language, switched by language_detection', () => {
-    assert.equal(cc.agent.language, 'en');
-    assert.deepEqual(Object.keys(cc.language_presets), ['ru']);
-    assert.equal(cc.language_presets.ru.overrides.agent.language, 'ru');
+  test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {
+    assert.equal(cc.agent.language, 'ru');
+    assert.deepEqual(Object.keys(cc.language_presets), ['en']);
+    assert.equal(cc.language_presets.en.overrides.agent.language, 'en');
+    assert.match(cc.language_presets.en.overrides.agent.first_message, /^Hi Ivan/);
     assert.equal(cc.agent.prompt.built_in_tools.language_detection.params.system_tool_type, 'language_detection');
+  });
+
+  test('an English primary language would need an English-only TTS model', () => {
+    // ElevenLabs refuses an agent whose primary language is English with a
+    // multilingual TTS model (HTTP 400 "English Agents must use turbo or
+    // flash v2", seen on the first real apply, 2026-11-29). Russian needs the
+    // multilingual Flash v2.5, so English can only be a preset.
+    const englishOnly = ['eleven_turbo_v2', 'eleven_flash_v2'];
+    if (cc.agent.language === 'en') assert.ok(englishOnly.includes(cc.tts.model_id), cc.tts.model_id);
+    assert.equal(cc.tts.model_id, 'eleven_flash_v2_5');
+    assert.notEqual(cc.agent.language, 'en');
   });
 
   test('ask_agent is a client tool that does not wait for the page, with one required task string', () => {

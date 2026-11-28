@@ -203,8 +203,10 @@ result capture, transcript delivery
 
 ### 5. ElevenLabs setup
 
-- Private agent (auth on), TTS Flash v2.5 George, English default + Russian
-  additional language with `language_detection`, `max_duration_seconds` 3600,
+- Private agent (auth on), TTS Flash v2.5 George, Russian primary + English
+  preset with `language_detection` (an English primary language would need an
+  English-only TTS model: ElevenLabs answers 400 "English Agents must use
+  turbo or flash v2"), `max_duration_seconds` 3600,
   audio saving off, minimal retention. Overrides off **except
   `custom_llm_extra_body`** (without it the session closes with 1008). Phase 0:
   built-in LLM; Phase 1: custom LLM `https://chat.umi.store/talk/llm/v1` with a
