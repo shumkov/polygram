@@ -274,6 +274,19 @@ describe('several turns and follow-ups', () => {
     assert.equal(queued.voice, false);
   });
 
+  test('autosteer skips a turn whose result already arrived and marks the one now running', async (t) => {
+    // Turn A's result is in and it is still delivering; turn B is what the
+    // process is running, so a voice note folded now belongs to B.
+    const h = harness(t);
+    const delivering = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, voice: false, target: 43 });
+    const running = h.vr.beginTurn({ sessionKey: SK, chatId: CHAT, voice: false, target: 44 });
+    h.vr.noteResult(delivering);
+    assert.equal(h.vr.noteAutosteer(SK, 45), true);
+    assert.equal(delivering.voice, false);
+    assert.equal(running.voice, true);
+    assert.equal(running.target, 45);
+  });
+
   test('autosteer into a session with no live turn changes nothing', (t) => {
     const h = harness(t);
     assert.equal(h.vr.noteAutosteer(SK, 50), false);

@@ -71,6 +71,13 @@ describe('voice reply wiring in handleMessage', () => {
     assert.ok(note < ret);
   });
 
+  test('the turn is marked resulted as soon as its result arrives, before any delivery', () => {
+    const awaitResult = at('const result = await sendPromise;');
+    const mark = at('voiceReplies?.noteResult(voiceState);', awaitResult);
+    assert.ok(mark < at('createTelegramDeliveryFinalizer({', awaitResult));
+    assert.ok(mark < at('if (result && result.__sendError) throw result.__sendError;', awaitResult));
+  });
+
   test('the voice starts after the finalizer settles, only for a complete, successful delivery, not awaited', () => {
     const def = HM.slice(at('const finalizeResultDelivery = async'), at('const elapsed = ((Date.now() - t0) / 1000)'));
     const finalize = def.indexOf('await deliveryFinalizer.finalize(deliveryComplete)');
