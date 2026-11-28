@@ -88,7 +88,14 @@
         },
         "language": "auto",
         "maxDurationSec": 600,
-        "ackReaction": "👂"
+        "ackReaction": "👂",
+        "_comment_reply": "Voice-note replies. In a chat or topic with `voiceReplies: true`, a turn started by a voice note delivers its text reply as usual and then the same answer read aloud as a voice note. `provider`: \"elevenlabs\" (the one shipped provider; any other name leaves voice replies off and boot logs why). apiKeyFile: a dedicated ElevenLabs key with a spending limit on the ElevenLabs side, mode 0600, no environment fallback. voiceId and model are optional: voice \"George\" (JBFqnCBsd6RMkjVDRZzb) and eleven_flash_v2_5 by default. No language is set: replies mix Russian and English and the model detects it. Requires ffmpeg with libopus on PATH. The reply text of those turns is sent to the provider.",
+        "reply": {
+          "provider": "elevenlabs",
+          "apiKeyFile": "/Users/you/.config/polygram/elevenlabs.key",
+          "voiceId": "JBFqnCBsd6RMkjVDRZzb",
+          "model": "eleven_flash_v2_5"
+        }
       }
     },
 
@@ -143,7 +150,9 @@
       "timeout": 600,
       "_comment_maxFileBytes": "OPTIONAL per-chat (or per-topic; topic wins) file-size cap in BYTES. There is NO fixed default — the default is backend-derived: cloud Telegram = 50MB send / 20MB receive; with a local Bot API server (bot.apiRoot set) = 2GB both ways. This key only LOWERS that ceiling for this chat (Telegram rejects anything above the backend limit regardless); omit it to use the full backend default. To set one, add e.g. \"maxFileBytes\": 104857600 (=100MB) — only meaningful when apiRoot is set, since cloud already clamps to 50/20MB.",
       "_comment_compactionWarnings": "OPTIONAL per-chat (or per-topic; topic wins). CLI/channels backend (pm:'cli') only. Default OFF. When ON, polygram warns the chat as Claude's context fills so you can /compact on your terms BEFORE an auto-compaction interrupts a turn (auto-compaction detaches the channels MCP bridge mid-turn — see docs/0.12.0-compaction-warnings.md). Two forms: `true` (enable at the 75% default threshold) or `{ \"enabled\": true, \"thresholdPct\": 80 }` (custom 1-99 threshold). Proactive: at the threshold it posts 'context ~N% full, run /compact or /new at a break'. Reactive backstop: when claude auto-compacts anyway it posts 'compacting now, resend if quiet'. Manual /compact never warns. Requires the bot to allow /compact + /new commands.",
-      "compactionWarnings": true
+      "compactionWarnings": true,
+      "_comment_voiceReplies": "OPTIONAL per-chat (or per-topic; topic wins). Default OFF. Answer a voice note with a voice note too (after the text reply). Needs the bot's voice.reply provider. Avoid setting it at bot level: that enables every chat of the bot, including partner groups.",
+      "voiceReplies": true
     },
 
     "987654321": {

@@ -55,6 +55,10 @@ ergonomics while running on top of `claude` CLI.
   `whisper.cpp`, selectable per bot. Transcriptions land in
   `messages.text` so FTS finds them; a failed one reaches the agent as
   `<voice-transcription-failed reason="…">` with a closed reason code.
+- **Voice-note replies** (opt-in per chat). A turn started by a voice note
+  gets its text reply as usual, then the same answer read aloud as a voice
+  note (code, tables and links are left to the text). Spoken by
+  ElevenLabs; needs a dedicated ElevenLabs key.
 - **Per-attachment table** (`attachments`, since 0.6.0) with download
   lifecycle (`pending` → `downloaded` | `failed`), per-attachment
   transcription, and `chat_id`/`kind`/`status` indexes for ops queries.
@@ -291,6 +295,13 @@ Per-bot flags:
   environment (CLI-backed sessions inherit that environment). For the
   OpenAI provider `timeoutMs` defaults to 120000 and `maxFileBytes` to
   OpenAI's 25 MB upload limit.
+- `voice.reply: { provider: "elevenlabs", apiKeyFile, voiceId, model }`
+  with `voiceReplies: true` per chat or topic (topic > chat > bot >
+  defaults) — voice-note replies. `voiceId` defaults to "George"
+  (`JBFqnCBsd6RMkjVDRZzb`) and `model` to `eleven_flash_v2_5`; no language
+  is sent, so Russian and English are detected from the text. The key file
+  has no environment fallback. ffmpeg with libopus must be on PATH. Every voice turn records one `voice-reply` event (no text); the
+  outbound row reads `[voice reply, N s]`.
 - `approvals: { adminChatId, timeoutMs, gatedTools, ... }` — which tool
   calls require an inline-keyboard approval and where to post the card.
 - `attachmentConcurrency` (default 6) — parallel Telegram file

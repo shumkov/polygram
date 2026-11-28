@@ -138,6 +138,26 @@ describe('send — success path', () => {
     const row = db.raw.prepare('SELECT text FROM messages').get();
     assert.equal(row.text, '[sticker:unknown]');
   });
+
+  // A voice reply repeats the text reply aloud. Its row carries a label, not
+  // the spoken text: history preload would otherwise show the answer twice.
+  test('sendVoice with voiceLabel meta is recorded as the label, replying to the voice note', async () => {
+    const bot = makeFakeBot({ result: { message_id: 13, date: 1 } });
+    await send({
+      bot, method: 'sendVoice',
+      params: {
+        chat_id: '1', voice: Buffer.from('OggS'), duration: 42,
+        reply_parameters: { message_id: 77, allow_sending_without_reply: true },
+      },
+      db, logger: silentLogger(),
+      meta: { source: 'voice-reply', voiceLabel: '[voice reply, 42 s]' },
+    });
+    const row = db.raw.prepare('SELECT text, source, reply_to_id, status FROM messages').get();
+    assert.equal(row.text, '[voice reply, 42 s]');
+    assert.equal(row.source, 'voice-reply');
+    assert.equal(row.reply_to_id, 77);
+    assert.equal(row.status, 'sent');
+  });
 });
 
 describe('send — failure path', () => {

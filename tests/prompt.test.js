@@ -476,6 +476,30 @@ describe('buildPrompt — full integration', () => {
     assert.ok(p.endsWith('</channel>'));
   });
 
+  // A voice turn's answer is also read aloud. The agent is told so by a
+  // polygram line, never inside <voice>: that tag is declared untrusted user
+  // data, so an instruction there would be one the agent must ignore.
+  test('a voice-reply turn tells the agent its reply is read aloud, outside the voice tag', () => {
+    const voiceMsg = { ...basicMsg, text: undefined, voice: { file_id: 'f' } };
+    const attachments = [{
+      kind: 'voice', file_unique_id: 'u1', transcription: { text: 'привет', language: 'ru' },
+    }];
+    const p = buildPrompt({ msg: voiceMsg, attachments, voiceReply: true });
+    const hint = 'Your final reply will also be read aloud: open with a 1–3 sentence plain-prose summary; details, code and links may follow.';
+    assert.ok(p.includes(hint));
+    const info = p.slice(p.indexOf('<polygram-info>'), p.indexOf('</polygram-info>'));
+    assert.ok(info.includes(hint), 'the hint is part of polygram-info');
+    const voiceTag = p.slice(p.indexOf('<voice '), p.indexOf('</voice>'));
+    assert.ok(voiceTag.includes('привет'));
+    assert.ok(!voiceTag.includes('read aloud'));
+    assert.doesNotMatch(p, /short reply|keep it short/i);
+  });
+
+  test('a turn without voice replies carries no read-aloud hint', () => {
+    assert.ok(!buildPrompt({ msg: basicMsg }).includes('read aloud'));
+    assert.ok(!buildPrompt({ msg: basicMsg, voiceReply: false }).includes('read aloud'));
+  });
+
   test('SDK prompt keeps inline text as the delivery path', () => {
     const p = buildPrompt({ msg: basicMsg, backend: 'sdk' });
     assert.match(p, /Just reply with text — polygram delivers your response automatically/);

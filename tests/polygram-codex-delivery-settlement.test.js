@@ -35,7 +35,7 @@ describe('Codex Telegram delivery settlement', () => {
   test('result exits delegate complete and incomplete outcomes to the finalizer', () => {
     assert.match(
       source,
-      /deliveryFinalizer = createTelegramDeliveryFinalizer\(\{[\s\S]*?controller: codexRuntimeController,[\s\S]*?result,[\s\S]*?markHandlerStatus,[\s\S]*?\}\);[\s\S]*?const finalizeResultDelivery = \(deliveryComplete = true\) => \(\s*deliveryFinalizer\.finalize\(deliveryComplete\)\s*\);/,
+      /deliveryFinalizer = createTelegramDeliveryFinalizer\(\{[\s\S]*?controller: codexRuntimeController,[\s\S]*?result,[\s\S]*?markHandlerStatus,[\s\S]*?\}\);[\s\S]*?const finalizeResultDelivery = async \(deliveryComplete = true\) => \{\s*const outcome = await deliveryFinalizer\.finalize\(deliveryComplete\);[\s\S]*?return outcome;\s*\};/,
       'all result exits must use the behaviorally tested delivery finalizer',
     );
 
