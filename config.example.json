@@ -70,6 +70,11 @@
       "resumeInterruptedCodexTurns": false,
       "_comment_chrome": "Opt-in to Claude Code's Chrome-extension browser-automation integration. Default false. Requires the 'Claude in Chrome' extension installed in the daemon-user's Chrome browser AND a live GUI session (Chrome must be running). See https://code.claude.com/docs/en/chrome. Per-chat override via `config.chats.<id>.chrome`.",
       "chrome": false,
+      "_comment_voiceCall": "Live voice calls through a Telegram Mini App (docs/voice-call-setup.md). appName is the Mini App short name registered in BotFather (/newapp); /talk replies with https://t.me/<bot username>/<appName>?startapp=<start token>. tokenKeyFile: absolute path of the start-token HMAC key, created mode 0600 when missing and kept across restarts (a symlinked or group/other-readable file is refused). Calls are enabled per chat or topic with `voiceCall: true`, need externalJobs.enabled, the Claude CLI or Codex backend, and isolateTopics for a topic; only the operator (operatorUserId, else a private adminChatId) can call.",
+      "voiceCall": {
+        "appName": "talk",
+        "tokenKeyFile": "/Users/you/.config/polygram/voice-call.key"
+      },
       "_comment_pairedChatDefaults": "When a user sends /pair <CODE> from a private chat that isn't in config.chats yet, polygram auto-creates a chat entry using these defaults (merged over top-level `defaults`). Leave out `cwd` at your peril — without it, auto-onboarded DMs have no working directory and pairing will fail.",
       "pairedChatDefaults": {
         "agent": "admin",
@@ -163,6 +168,8 @@
       "pm": "codex",
       "codexModel": "gpt-5.6-sol",
       "codexEffort": "xhigh",
+      "_comment_voiceCall": "OPTIONAL per-chat (or per-topic; topic wins). Default OFF. Lets the operator start a live voice call here with /talk. Needs the bot's voiceCall block, externalJobs.enabled and a Claude CLI or Codex backend; in a forum, set it on an isolated topic. Avoid setting it in defaults: that enables every chat.",
+      "voiceCall": true,
       "cwd": "/Users/you/codex-workspace",
       "timeout": 600
     },

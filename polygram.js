@@ -152,6 +152,7 @@ const { createExternalJobDispatch } = require('./lib/external-jobs/dispatch');
 const { createJobPresence } = require('./lib/external-jobs/presence');
 const { createMailboxService, humanTurn: mailboxHumanTurn } = require('./lib/mailbox/service');
 const { createHistoryService } = require('./lib/history-scope');
+const { createVoiceCallService } = require('./lib/voice-call/service');
 const { formatContextReply, maybeContextFullHint } = require('./lib/context-format');
 // appendDisplayHint moved with buildSdkOptions extraction (commit 18) —
 // only consumer of that import is now lib/sdk/build-options.js itself.
@@ -1126,6 +1127,7 @@ let externalJobService = null;
 let notificationService = null;
 let mailboxService = null;
 let historyService = null;
+let voiceCallService = null;
 let attemptAutoResume = null;
 let errorReplyText = null;
 let queueWarnThreshold = null;
@@ -4774,6 +4776,14 @@ async function main() {
   historyService = createHistoryService({ config, db, botName: BOT_NAME, ipcDir: ipcRuntimeDir,
     canReadTopic: (sessionKey, place) => mailboxService?.canReadRoleTopic(sessionKey, place) ?? false,
     readsRoleTopics: (sessionKey) => mailboxService?.isAssistant(sessionKey) ?? false });
+  // Live voice calls (/talk and IPC call_validate). grammy's botInfo throws
+  // until getMe has run, so the username reads as unknown until then.
+  voiceCallService = createVoiceCallService({
+    config, db, getSessionKey,
+    resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
+    getBotUsername: () => { try { return bot?.botInfo?.username ?? null; } catch { return null; } },
+    logEvent,
+  });
   // 0.12.0 post-turn edit re-delivery: constructed AFTER dispatchHandleMessage is assigned (above).
   // Claude keeps its same-message fold behavior. Codex defers edits to the
   // exact live generation's idle boundary and then re-dispatches them as
@@ -5217,6 +5227,7 @@ async function main() {
         notifications: notificationService,
         mailbox: mailboxService,
         history: historyService,
+        voiceCalls: voiceCallService,
         botName: BOT_NAME,
         daemonIdentity,
         getInFlightHandlers: () => inFlightHandlers,
