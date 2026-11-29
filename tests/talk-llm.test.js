@@ -359,6 +359,13 @@ describe('custom LLM: the stream back', () => {
     assert.ok(h.logs.some((l) => /code=UPSTREAM_ERROR_EVENT$/.test(l)));
   });
 
+  test('a clean end without [DONE] gets one: ElevenLabs reads the stream to its [DONE]', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Да.' }), chunk({}, 'stop')]));
+    const h = await harness(t, { proxy });
+    const out = await (await h.llm(h.request(asked('Да?')))).text();
+    assert.equal(out, `${chunk({ content: 'Да.' })}${chunk({}, 'stop')}data: [DONE]\n\n`);
+  });
+
   test('after [DONE] nothing more is added, whatever happens to the connection', async (t) => {
     const parts = [chunk({ content: 'Да.' }), 'data: [DONE]\n\n'];
     const proxy = await fakeProxy(t, (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(parts.join('')); setTimeout(() => res.destroy(), 30); });
