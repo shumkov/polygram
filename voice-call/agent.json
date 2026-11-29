@@ -33,7 +33,8 @@
             "params": {
               "system_tool_type": "skip_turn"
             }
-          }
+          },
+          "end_call": null
         }
       }
     },

@@ -43,9 +43,12 @@ describe('voice-call/agent.json', () => {
     assert.deepEqual(cc.agent.prompt.backup_llm_config, { preference: 'disabled' });
   });
 
-  test('the system tools: language detection and skip turn', () => {
-    assert.deepEqual(Object.keys(cc.agent.prompt.built_in_tools).sort(), ['language_detection', 'skip_turn']);
-    for (const [name, value] of Object.entries(cc.agent.prompt.built_in_tools)) assert.equal(value.params.system_tool_type, name);
+  test('the system tools: language detection and skip turn; end_call explicitly cleared', () => {
+    const tools = Object.entries(cc.agent.prompt.built_in_tools).filter(([, value]) => value !== null);
+    assert.deepEqual(tools.map(([name]) => name).sort(), ['language_detection', 'skip_turn']);
+    for (const [name, value] of tools) assert.equal(value.params.system_tool_type, name);
+    // A PATCH merges: an absent end_call would stay on the live agent.
+    assert.equal(cc.agent.prompt.built_in_tools.end_call, null);
   });
 
   test('a result is spoken as its substance, never as only "it is in the chat"', () => {
@@ -63,8 +66,8 @@ describe('voice-call/agent.json', () => {
     // Ivan, 2026-11-29: the talker wished him luck after a task and hung up.
     // A call ends on his End button, on leaving the app, or on the talk
     // service's own limits; never because the model decided so.
-    assert.equal(cc.agent.prompt.built_in_tools.end_call, undefined);
-    assert.doesNotMatch(JSON.stringify(agent).replace('silence_end_call_timeout', ''), /end_call/);
+    assert.equal(cc.agent.prompt.built_in_tools.end_call, null);
+    assert.doesNotMatch(JSON.stringify(agent).replace('silence_end_call_timeout', '').replace('"end_call":null', ''), /end_call/);
     assert.equal(cc.turn.silence_end_call_timeout, -1);
     const prompt = cc.agent.prompt.prompt;
     assert.doesNotMatch(prompt, /\band end the call\b|\bend the call\.|hang up\b(?! yourself)/i);
@@ -366,6 +369,25 @@ describe('talk-agent-apply', () => {
       : api.fetchImpl(url, init));
     await assert.rejects(applyAgent({ config: agent, tools, llmSecret: 'rotated-secret-value-0123456789', request: createClient({ apiKey: KEY, fetchImpl }) }), /tool refused/);
     assert.equal(api.secrets.get('secret_old000001').value, 'rotated-secret-value-0123456789');
+  });
+
+  test('the live agent\'s Phase 0 end_call is cleared by the apply, and an agent that keeps it fails it', async () => {
+    const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
+    const seed = () => ({ agents: { [live]: { agent_id: live, conversation_config: { agent: { prompt: { built_in_tools: { end_call: { type: 'system', name: 'end_call', params: { system_tool_type: 'end_call' } } } } }, conversation: { client_events: ['client_tool_call'] } } } } });
+    const api = fakeApi(seed());
+    await run(api, { agentId: live });
+    assert.equal(api.agents.get(live).conversation_config.agent.prompt.built_in_tools.end_call, null);
+    // ElevenLabs ignoring the null would leave the hang-up tool in place.
+    const keeps = fakeApi(seed());
+    const fetchImpl = async (url, init) => {
+      if (init.method === 'PATCH' && init.body && new URL(url).pathname.startsWith('/v1/convai/agents/')) {
+        const body = JSON.parse(init.body);
+        if (body.conversation_config?.agent?.prompt?.built_in_tools) delete body.conversation_config.agent.prompt.built_in_tools.end_call;
+        return keeps.fetchImpl(url, { ...init, body: JSON.stringify(body) });
+      }
+      return keeps.fetchImpl(url, init);
+    };
+    await assert.rejects(applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, agentId: live, request: createClient({ apiKey: KEY, fetchImpl }) }), /kept the end_call tool on agent agent_2501m8j0xgpbfnybz201zy9f9kys: only the caller ends a call/);
   });
 
   test('an agent stored without the custom LLM secret fails the apply: its calls would be refused', async () => {

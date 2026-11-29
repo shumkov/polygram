@@ -279,6 +279,12 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
     warnings.push('ElevenLabs did not report client_events; check in the dashboard that client_tool_call is sent to the client.');
   }
 
+  // Only the caller ends a call. agent.json clears end_call with null (a
+  // PATCH merges, so leaving it out would keep an agent's earlier one).
+  if (stored?.conversation_config?.agent?.prompt?.built_in_tools?.end_call) {
+    throw new Error(`ElevenLabs kept the end_call tool on agent ${agent}: only the caller ends a call. Remove it in the dashboard and run again.`);
+  }
+
   const storedIds = stored?.conversation_config?.agent?.prompt?.tool_ids || [];
   const storedTools = [];
   for (const tool of tools) {
