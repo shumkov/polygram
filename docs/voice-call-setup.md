@@ -216,6 +216,34 @@ The page says what went wrong: `expired`/`invalid` → send `/talk` again;
 `ELEVENLABS_HTTP_<status>`); "Shumabit is restarting" → the daemon is down
 or the IPC directory does not match (`cause=` in the log).
 
+## 7. Persona (optional)
+
+The call screen can show the bot's character in a round portal instead of
+the orb. The artwork stays with the bot: build a persona directory from its
+stickers and point the service at it.
+
+```sh
+# as the bot's user; needs only Node (the PNG codec is built in)
+polygram-talk-persona --name Shumabit \
+  --avatar /home/shumabit/shumabit-claude/avatar-512.png \
+  --stickers /home/shumabit/shumabit-claude/stickers \
+  --out /home/shumabit/.config/polygram/talk-persona
+```
+
+- It reads `happy.png`, `laughing.png`, `shocked.png` and `working.png` from
+  `--stickers` (any of them can be given on its own, e.g. `--working
+  …/working-coffee.png`; `neutral.png` is optional and falls back to happy),
+  scales them to 512 px tall (`--height`) and the avatar to 96 px
+  (`--avatar-size`), keeps transparency, writes PNGs and `persona.json`, and
+  checks the result as the service will. Inputs must be 8-bit,
+  non-interlaced PNGs.
+- Then set `POLYGRAM_TALK_PERSONA_DIR=/home/shumabit/.config/polygram/talk-persona`
+  on the `polygram-talk` unit and restart it; the start line ends with
+  `persona=Shumabit`. A bad directory stops the service with the reason.
+- After rebuilding, restart the service: image URLs carry a content hash, so
+  phones fetch the new images and keep cached ones only while they match.
+- Without the variable the page shows the orb.
+
 ## Phase 0 limits
 
 - Task results are canned; nothing reaches the agent or the chat, and no

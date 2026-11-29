@@ -21,6 +21,9 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'lib/talk/elevenlabs.js',
     'lib/talk/calls.js',
     'lib/talk/stub-tasks.js',
+    'lib/talk/persona.js',
+    'lib/talk/png.js',
+    'scripts/talk-persona-build.js',
     'lib/voice-call/service.js',
     'migrations/032-voice-calls.sql',
     'voice-call/web/index.html',
@@ -39,7 +42,8 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(manifest.bin['polygram-talk'], 'scripts/polygram-talk.js');
   assert.equal(manifest.bin['polygram-talk-agent'], 'scripts/talk-agent-apply.js');
-  for (const script of ['polygram-talk.js', 'talk-agent-apply.js']) {
+  assert.equal(manifest.bin['polygram-talk-persona'], 'scripts/talk-persona-build.js');
+  for (const script of ['polygram-talk.js', 'talk-agent-apply.js', 'talk-persona-build.js']) {
     assert.ok(fs.statSync(path.join(ROOT, 'scripts', script)).mode & 0o100, `${script} must be executable`);
   }
 });
