@@ -117,6 +117,12 @@ describe('polygram-talk-persona', () => {
     fs.writeFileSync(path.join(src, 'shocked.png'), buf(INTERLACED));
     assert.throws(() => main(base, { log() {} }), /shocked\.png: interlaced PNGs are not supported \(convert it to an 8-bit, non-interlaced PNG first\)/);
     assert.throws(() => main(['--name', 'S'], { log() {} }), /--avatar is required/);
+    // A path given on its own is meant: a typo must not silently fall back.
+    fs.writeFileSync(path.join(src, 'shocked.png'), fs.readFileSync(path.join(src, 'happy.png')));
+    const missing = path.join(src, 'nuetral.png');
+    assert.throws(() => main([...base, '--neutral', missing], { log() {} }), new RegExp(`--neutral ${missing.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} does not exist`));
+    assert.throws(() => main([...base, '--working', missing], { log() {} }), /--working .* does not exist/);
+    assert.throws(() => main(['--name', 'S', '--avatar', missing, '--stickers', src, '--out', path.join(src, 'out')], { log() {} }), /--avatar .* does not exist/);
     assert.throws(() => main([...base, '--height', '5'], { log() {} }), /--height must be a whole number of pixels from 16 to 2048/);
   });
 });

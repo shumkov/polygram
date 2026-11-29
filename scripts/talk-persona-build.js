@@ -53,11 +53,20 @@ function parseArgs(argv) {
   return args;
 }
 
+// A path given on its own must exist: a typo must not fall back to the
+// sticker directory or, for neutral, to nothing.
 function sources(args) {
+  if (!fs.existsSync(args.avatar)) throw new Error(`--avatar ${args.avatar} does not exist`);
   const out = {};
   for (const state of [...REQUIRED_STATES, ...OPTIONAL_STATES]) {
-    const given = args.states[state] || (args.stickers ? path.join(args.stickers, `${state}.png`) : null);
-    if (given && fs.existsSync(given)) out[state] = given;
+    const given = args.states[state];
+    if (given) {
+      if (!fs.existsSync(given)) throw new Error(`--${state} ${given} does not exist`);
+      out[state] = given;
+      continue;
+    }
+    const inStickers = args.stickers ? path.join(args.stickers, `${state}.png`) : null;
+    if (inStickers && fs.existsSync(inStickers)) out[state] = inStickers;
     else if (REQUIRED_STATES.includes(state)) {
       throw new Error(`No ${state} image: pass --${state} <png> or put ${state}.png in --stickers`);
     }
