@@ -245,6 +245,47 @@ result capture, transcript delivery
   config supports several (so it can be revoked and counted separately).
 - Mini App registered in BotFather for the shumabit bot.
 
+### 7. Persona look
+
+The call screen can show the bot's character instead of the orb (approved
+mockup, 2026-11-29). The assets belong to the bot, not to polygram.
+
+- **Persona directory.** `polygram-talk` reads `POLYGRAM_TALK_PERSONA_DIR`
+  (absolute path) at start: `persona.json` plus images. Manifest:
+  `{ "name", "avatar", "images": { "happy", "laughing", "shocked",
+  "working", "neutral"? } }`; `neutral` falls back to `happy`. Every image
+  is a plain file name in that directory (no path, no dotfile, no symlink),
+  `.png`/`.webp`/`.jpg`/`.jpeg` whose first bytes match the type, at most
+  1 MiB. An invalid directory stops the service at start with the reason
+  (exit 2); without the variable the page keeps the orb.
+- **Serving.** The files are read into memory at start and only they are
+  served: `GET /persona/persona.json` (the normalised manifest with the
+  image URLs, `no-cache`) and `GET /persona/<file>` (immutable for a year;
+  the manifest adds `?v=<content hash>`, so a rebuilt persona reaches
+  clients after a service restart). `img-src 'self'` already covers them.
+- **Build step.** `polygram-talk-persona` turns stickers into a persona
+  directory: each state image is scaled to 512 px tall and the avatar to
+  96 px, alpha kept (area averaging over premultiplied alpha), written as
+  PNG by a small built-in codec (no native image library on the VPS), then
+  checked with the service's own validator.
+- **Screen.** The character sits in a round portal inside a neon ring
+  (blue → violet → red). The user's voice (`getInputVolume`) sends blue
+  ripples out of the ring; the agent's voice (`getOutputVolume`) gives the
+  ring a warm orange-red glow and the portrait a slight breathing scale.
+  While a task is open the face is `working`, an arc runs round the ring and
+  the task chip shows. Otherwise the face is what the talker last showed
+  with `show_emotion` while it holds (until 4 s after the agent last spoke),
+  else `happy` in a call and `neutral` outside one. Faces cross-fade. The
+  header shows the avatar and name. Everything is drawn inside the canvas
+  (glow, ripples and arc end before its edge) and the stage is sized by both
+  screen width and height, as the orb is.
+- **`show_emotion` tool.** A client tool `show_emotion(emotion: happy |
+  laughing | shocked | neutral)`, `expects_response: false`, managed by the
+  apply script next to `ask_agent`. The talker prompt: call it at most once
+  per reply, only when the mood clearly changes, never mention it. The page
+  ignores unknown values; `working` is the page's own state, never the
+  model's.
+
 ## Failure modes
 
 | Failure | Behaviour |
