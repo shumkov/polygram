@@ -260,9 +260,10 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   (exit 2); without the variable the page keeps the orb.
 - **Serving.** The files are read into memory at start and only they are
   served: `GET /persona/persona.json` (the normalised manifest with the
-  image URLs, `no-cache`) and `GET /persona/<file>` (immutable for a year;
-  the manifest adds `?v=<content hash>`, so a rebuilt persona reaches
-  clients after a service restart). `img-src 'self'` already covers them.
+  image URLs, `no-cache`) and `GET /persona/<file>?v=<content hash>`
+  (immutable for a year; any other `v` is 404, so no cache keeps new content
+  under an old URL, and a rebuilt persona reaches clients after a service
+  restart). `img-src 'self'` already covers them.
 - **Build step.** `polygram-talk-persona` turns stickers into a persona
   directory: each state image is scaled to 512 px tall and the avatar to
   96 px, alpha kept (area averaging over premultiplied alpha), written as

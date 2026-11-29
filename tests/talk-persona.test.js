@@ -146,6 +146,20 @@ describe('persona serving', () => {
     }
   });
 
+  test('an image is served only under its current version, so no cache keeps new content under an old key', async (t) => {
+    const persona = loadPersona(personaDir(t));
+    const base = await serve(t, persona);
+    const [file, version] = persona.manifest.images.happy.split('?v=');
+    assert.equal((await fetch(`${base}/${file}?v=${version}`)).status, 200);
+    for (const query of ['', '?v=', '?v=000000000000', `?v=${version}&v=000000000000`, `?x=${version}`]) {
+      const res = await fetch(`${base}/${file}${query}`);
+      assert.equal(res.status, 404, query || '(no query)');
+      assert.notEqual(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    }
+    // The manifest itself revalidates and needs no version.
+    assert.equal((await fetch(`${base}/persona/persona.json`)).status, 200);
+  });
+
   test('only the files the manifest names are served: no other file, no traversal', async (t) => {
     const base = await serve(t, loadPersona(personaDir(t)));
     for (const p of [
