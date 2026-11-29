@@ -5,10 +5,12 @@
  * microphone → start the ElevenLabs WebRTC session with the conversation
  * token (or the same steps on a tap of the orb, see startCall) → the talker
  * converses; its ask_agent tool posts api/task, its show_emotion tool sets
- * the persona's face; the page polls
- * api/task/status every 2 s and, at the next pause, hands a ready result to
- * the talker (context update with the result text, then the marker user
- * message). End, the agent's end_call, or leaving the app ends the call.
+ * the persona's face; the page polls api/task/status every 2 s and, at the
+ * next pause, sends the result's marker as a user message (the talk service
+ * puts the result itself in front of the talker). While live it pings
+ * api/call/ping every 30 s, so the talk service can tell a quiet call from
+ * one the phone killed. End, the agent's end_call, or leaving the app ends
+ * the call.
  *
  * The page shows the bot's persona (persona/persona.json, served by the
  * talk service when the bot has one) or, without it, the orb.
@@ -23,6 +25,7 @@
   const L = window.TalkLogic;
   const VENDOR = 'vendor/elevenlabs-client/1.36.1/';
   const POLL_MS = 2000;
+  const PING_MS = 30000;
   const MAX_CAPTIONS = 6;
   // How long a fresh AudioContext may take to start before the page counts
   // audio as blocked until a tap.
@@ -90,7 +93,7 @@
   const s = {
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
-    pending: new Map(), ready: [], pollTimer: null,
+    pending: new Map(), ready: [], pollTimer: null, pingTimer: null,
     // What the talker last showed with show_emotion, when it last spoke, and
     // when the user's latest turn started (it ends the previous emotion).
     emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
@@ -273,7 +276,6 @@
     })) return;
     const item = s.ready.shift();
     try {
-      s.conversation.sendContextualUpdate(L.resultContext(item));
       s.conversation.sendUserMessage(L.resultMarker(item.taskId));
       s.thinkingSince = now;
       // The result starts a new reply, like a user turn.
@@ -378,6 +380,9 @@
       if (!mine() || s.phase !== 'connecting') return;
       s.phase = 'live';
       tg.confirmClose(true);
+      s.pingTimer = setInterval(() => {
+        if (s.callId) api('api/call/ping', { callId: s.callId }).catch(() => {});
+      }, PING_MS);
       render();
       // The user left while the session was connecting.
       if (document.visibilityState === 'hidden') endCall();
@@ -387,7 +392,9 @@
       conversation = await window.ElevenLabsClient.Conversation.startSession({
         conversationToken: started.conversationToken,
         connectionType: 'webrtc',
-        customLlmExtraBody: { callId: started.callId },
+        // ElevenLabs gets the call's callRef, never the callId the page's
+        // own requests carry.
+        customLlmExtraBody: { callRef: started.callRef },
         useWakeLock: true,
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
         clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
@@ -433,6 +440,7 @@
     s.conversation = null;
     s.callId = null;
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
+    if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
     s.pending.clear();
     s.ready = [];
     s.thinkingSince = null;
