@@ -313,6 +313,31 @@ describe('custom LLM: the stream back', () => {
     }
   });
 
+  test('an upstream error event after the answer began is not relayed: the stream ends cleanly and logs the error', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [
+      chunk({ content: 'Две' }),
+      'data: {"error":{"message":"overloaded","type":"server_error"}}\n\n',
+      chunk({ content: 'надцать' }),
+      'data: [DONE]\n\n',
+    ]));
+    const h = await harness(t, { proxy });
+    const out = await (await h.llm(h.request(asked('Сколько?')))).text();
+    assert.ok(out.startsWith(chunk({ content: 'Две' })), out);
+    assert.ok(!out.includes('"error"'), 'the error event never reaches ElevenLabs');
+    assert.ok(!out.includes('надцать'), 'nothing after the error is relayed');
+    assert.match(out, /"finish_reason":"stop"\}\]\}\n\ndata: \[DONE\]\n\n$/);
+    assert.ok(h.logs.some((l) => /first_ms=\d+ ms=\d+ code=UPSTREAM_ERROR_EVENT$/.test(l)), h.logs.join('\n'));
+  });
+
+  test('an error event as the stream\'s last, unterminated event is caught too', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Две' }), 'data: {"error":{"message":"overloaded"}}']));
+    const h = await harness(t, { proxy });
+    const out = await (await h.llm(h.request(asked('Сколько?')))).text();
+    assert.ok(!out.includes('"error"'));
+    assert.ok(out.endsWith('data: [DONE]\n\n'));
+    assert.ok(h.logs.some((l) => /code=UPSTREAM_ERROR_EVENT$/.test(l)));
+  });
+
   test('after [DONE] nothing more is added, whatever happens to the connection', async (t) => {
     const parts = [chunk({ content: 'Да.' }), 'data: [DONE]\n\n'];
     const proxy = await fakeProxy(t, (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(parts.join('')); setTimeout(() => res.destroy(), 30); });
