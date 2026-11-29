@@ -111,17 +111,47 @@ describe('call_end', () => {
     assert.equal(post.meta.strictDestination, true);
   });
 
-  test('once only: a repeat is a duplicate, even while the first post is still going out', async (t) => {
+  test('once only: a repeat while the post is going out waits for it and answers as it does', async (t) => {
+    // The talk service repeats call_end when its IPC call timed out on a slow
+    // upload; the repeat must neither post again nor report done before the
+    // post is.
     let release;
     const f = fixture(t, { send: () => new Promise((resolve) => { release = resolve; }) });
     const callId = f.open();
     const first = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' });
-    assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' }), { ended: true, duplicate: true });
+    const repeat = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' });
+    let settled = false;
+    repeat.then(() => { settled = true; });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(settled, false, 'not answered while the post is in flight');
     release();
-    await first;
+    assert.deepEqual(await repeat, await first);
     assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' }), { ended: true, duplicate: true });
     assert.equal(f.sent.length, 1);
     assert.equal(f.db.raw.prepare("SELECT COUNT(*) n FROM external_jobs WHERE request_id LIKE 'voice-call-end:%'").get().n, 1);
+  });
+
+  test('a repeat while a post is in flight that then fails gets the failure too, so it is retried', async (t) => {
+    let fail;
+    const f = fixture(t, { send: () => new Promise((resolve, reject) => { fail = () => reject(Object.assign(new Error('x'), { code: 'ETIMEDOUT' })); }) });
+    const callId = f.open();
+    const first = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' });
+    const repeat = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' });
+    await new Promise((r) => setImmediate(r));
+    fail();
+    await assert.rejects(first, (err) => err.code === 'VOICE_CALL_POST_FAILED');
+    await assert.rejects(repeat, (err) => err.code === 'VOICE_CALL_POST_FAILED');
+    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).finalized_at, null);
+  });
+
+  test('the summary gives the call\'s own length, not the time of a later hand-over', async (t) => {
+    const f = fixture(t);
+    const first = f.open();
+    f.setNow(NOW + 3 * 60_000);
+    f.open();
+    f.setNow(NOW + 30 * 60_000);
+    await f.service.end({ callId: first, transcript: TRANSCRIPT, reason: 'superseded' });
+    assert.match(f.sent[0].params.text, /^📞 Voice call · 3 min · 0 tasks/);
   });
 
   test('a failed post is VOICE_CALL_POST_FAILED and leaves the call unfinalized, so the retry posts it', async (t) => {
