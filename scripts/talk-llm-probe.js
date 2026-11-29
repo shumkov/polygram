@@ -29,10 +29,10 @@ const { createTalkServer } = require('../lib/talk/server');
 const ROOT = path.join(__dirname, '..');
 const PLAIN_TARGET_MS = 1200;
 
-// The tools ElevenLabs offers the talker: its client tool and system tools.
+// The tools ElevenLabs offers the talker: its client tools and system tools.
 const TOOLS = [
   { type: 'function', function: { name: 'ask_agent', description: JSON.parse(fs.readFileSync(path.join(ROOT, 'voice-call', 'ask-agent-tool.json'), 'utf8')).tool_config.description, parameters: { type: 'object', required: ['task'], properties: { task: { type: 'string', description: 'The task, self-contained, with every detail Ivan gave.' } } } } },
-  { type: 'function', function: { name: 'end_call', description: 'Gracefully hang up the call when the conversation is complete.', parameters: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' }, message: { type: 'string' } } } } },
+  { type: 'function', function: (({ name, description, parameters }) => ({ name, description, parameters }))(JSON.parse(fs.readFileSync(path.join(ROOT, 'voice-call', 'show-emotion-tool.json'), 'utf8')).tool_config) },
   { type: 'function', function: { name: 'language_detection', description: 'Switch the conversation language when the user speaks another supported language.', parameters: { type: 'object', required: ['reason', 'language'], properties: { reason: { type: 'string' }, language: { type: 'string', enum: ['ru', 'en'] } } } } },
   { type: 'function', function: { name: 'skip_turn', description: 'Stay silent when the user asks for a moment to think.', parameters: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' } } } } },
 ];

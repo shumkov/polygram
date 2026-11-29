@@ -167,7 +167,7 @@ result capture, transcript delivery
   - drops `temperature`; asks for low effort / no thinking (verify CLIProxy's
     OpenAI parameter for it);
   - forwards to CLIProxy `/v1/chat/completions` (`stream: true`, tools passed
-    through, including `language_detection`, `end_call`, `skip_turn`), streams
+    through, including `language_detection` and `skip_turn`), streams
     the SSE back unchanged, and aborts the upstream request when ElevenLabs
     disconnects;
   - a refusal or upstream error becomes one short spoken fallback sentence;
@@ -175,8 +175,9 @@ result capture, transcript delivery
     so a loop would drain the bots' pool); keeps the call's message history for
     the transcript.
 - `POST /api/task` → `call_submit`; `POST /api/task/status` → `call_status`.
-- **Call finaliser.** A call ends on the page's End (best effort), the agent's
-  `end_call`, 3 min without shim requests, or 60 min. The transcript comes from
+- **Call finaliser.** A call ends on the page's End (best effort), 3 min
+  without shim requests, or 60 min; never by the talker (see Phase 1 design).
+  (Phase 1: 2 min with a page heartbeat.) The transcript comes from
   the shim's history (not from the page), markers stripped, then `call_end`.
 - Logs: call start/end, shim first-token latency, task timings, error codes. No
   audio, no text.
@@ -214,7 +215,8 @@ result capture, transcript delivery
 - Polls task status every 2 s; when a result is done, the agent is listening and
   the user has been quiet ~600 ms, sends `sendUserMessage("⟦result:<taskId>⟧")`;
   captions hide markers.
-- End button, `end_call`, `visibilitychange` → end the session and POST end.
+- End button, `visibilitychange` → end the session and POST end. The talker
+  never ends a call (Ivan, 2026-11-29: only he does).
 
 ### 5. ElevenLabs setup
 
@@ -459,9 +461,8 @@ identity to the system prompt, so the talker prompt states who it is.
    by its upstream index, which may start after a text block. ElevenLabs disconnecting (a barge-in) aborts the upstream
    request; it is neither a failure nor an answer.
 7. Spoken fallback: one sentence as a valid SSE stream, Russian if the last
-   user message has Cyrillic (or there is none), else English. The third
-   failure in a row also emits an `end_call` tool call (its required string
-   parameters filled) when the request offered `end_call`.
+   user message has Cyrillic (or there is none), else English. It never
+   hangs up: repeated failures repeat the sentence, and the caller decides.
 8. History: each request's messages are reduced to transcript turns (caller,
    talker, `ask_agent` tasks, result markers), replacing the previous ones;
    the streamed answer is kept as the last turns. Bounded to the newest
@@ -476,12 +477,18 @@ it (`ask_agent` does not wait). `/api/task/status` → IPC `call_status` while
 pending; a settled task is answered from the record. A daemon restart while
 polling keeps it pending. `POLYGRAM_TALK_STUB_TASKS=1` keeps the Phase 0 stub.
 
+**Only Ivan ends a call.** He reported (2026-11-29) the talker wishing him
+luck after a task and hanging up. The agent has no `end_call` system tool,
+`turn.silence_end_call_timeout` is pinned to -1 (no hang-up on silence), the
+prompt says only Ivan ends the call, and the shim strips `end_call` from the
+tools it forwards in case the agent still carries it.
+
 **Heartbeat and the end of a call.** While live the page posts
-`/api/call/ping` every 30 s. A call ends on the page's `/api/call/end`, an
-`end_call` in a streamed answer (after 10 s, so the goodbye is spoken), two
-minutes without any request for that call, 60 minutes, a newer call of the
-same caller (`call_validate` returns the call keys it ended), the registry's
-eviction, the per-call cap, three failures in a row, or service stop (open
+`/api/call/ping` every 30 s. A call ends on the page's `/api/call/end` (the
+End button, leaving the app), two minutes without any request for that
+call, 60 minutes, the per-call cap (after 10 s, so the sentence saying so is
+spoken), a newer call of the same caller (`call_validate` returns the call
+keys it ended), the registry's eviction, or service stop (open
 calls are handed over before exit, up to 8 s). Ending drops the call at once
 (later requests are 404) and sends IPC `call_end` with the transcript; while
 the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) or the post failed
@@ -647,9 +654,9 @@ Codex lease.
   call and the callId in place of the callRef, body cap, rewrite (system
   prompt, context escaping, markers, notes, whitelist, `reasoning_effort`),
   SSE byte for byte, empty answer passed through, fallback on upstream
-  error/refusal/broken stream/timeout, `end_call` after three failures, cut
-  stream closed cleanly, upstream abort on disconnect, rate and call caps,
-  `end_call` → finaliser and transcript content, heartbeat and idle end,
+  error/refusal/broken stream/timeout, no hang-up ever (no `end_call` offered,
+  failures do not end the call), cut stream closed cleanly, upstream abort
+  on disconnect, rate and call caps, transcript content, heartbeat and idle end,
   hand-over retries, superseded calls, `not-started` on a mint failure.
 - `scripts/talk-llm-probe.js` on the VPS (results above).
 

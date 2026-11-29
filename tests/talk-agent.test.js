@@ -43,9 +43,22 @@ describe('voice-call/agent.json', () => {
     assert.deepEqual(cc.agent.prompt.backup_llm_config, { preference: 'disabled' });
   });
 
-  test('the system tools: language detection, end call and skip turn', () => {
-    assert.deepEqual(Object.keys(cc.agent.prompt.built_in_tools).sort(), ['end_call', 'language_detection', 'skip_turn']);
+  test('the system tools: language detection and skip turn', () => {
+    assert.deepEqual(Object.keys(cc.agent.prompt.built_in_tools).sort(), ['language_detection', 'skip_turn']);
     for (const [name, value] of Object.entries(cc.agent.prompt.built_in_tools)) assert.equal(value.params.system_tool_type, name);
+  });
+
+  test('only Ivan ends a call: the agent has no end_call, no silence hang-up, and the prompt never tells it to end the call', () => {
+    // Ivan, 2026-11-29: the talker wished him luck after a task and hung up.
+    // A call ends on his End button, on leaving the app, or on the talk
+    // service's own limits; never because the model decided so.
+    assert.equal(cc.agent.prompt.built_in_tools.end_call, undefined);
+    assert.doesNotMatch(JSON.stringify(agent).replace('silence_end_call_timeout', ''), /end_call/);
+    assert.equal(cc.turn.silence_end_call_timeout, -1);
+    const prompt = cc.agent.prompt.prompt;
+    assert.doesNotMatch(prompt, /\band end the call\b|\bend the call\.|hang up\b(?! yourself)/i);
+    assert.match(prompt, /Only Ivan ends the call/);
+    assert.match(prompt, /never hang up yourself/);
   });
 
   test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {

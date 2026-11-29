@@ -298,7 +298,8 @@ On iOS and Android Telegram, in the enabled chat:
    it says a preamble, the chip shows the task; when the agent has answered in
    the chat, at your next pause, it speaks a one- or two-sentence result and
    says the details are in the chat.
-4. Say goodbye: it says goodbye and the call ends. The chat gets
+4. Say goodbye: it says goodbye and keeps listening (only you end a call);
+   press End. The chat gets
    `📞 Voice call · N min · M tasks` with the transcript (a `.txt` file when
    long); then type a follow-up that needs the call ("the second one, in
    detail"): the agent has the transcript.

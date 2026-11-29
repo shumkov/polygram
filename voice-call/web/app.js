@@ -9,8 +9,8 @@
  * next pause, sends the result's marker as a user message (the talk service
  * puts the result itself in front of the talker). While live it pings
  * api/call/ping every 30 s, so the talk service can tell a quiet call from
- * one the phone killed. End, the agent's end_call, or leaving the app ends
- * the call.
+ * one the phone killed. The End button or leaving the app ends the call (or
+ * the talk service's limits do); the talker never does.
  *
  * The page shows the bot's persona (persona/persona.json, served by the
  * talk service when the bot has one) or, without it, the orb.

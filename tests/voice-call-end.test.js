@@ -105,7 +105,7 @@ describe('call_end', () => {
     const f = fixture(t);
     const callId = f.open();
     const long = Array.from({ length: 200 }, (_, i) => `Ivan: line ${i} ${'слово '.repeat(5)}`).join('\n');
-    await f.service.end({ callId, transcript: long, reason: 'end-call' });
+    await f.service.end({ callId, transcript: long, reason: 'page-end' });
     const [post] = f.sent;
     assert.equal(post.method, 'sendDocument');
     assert.equal(post.params.caption, '📞 Voice call · under a minute · 0 tasks');

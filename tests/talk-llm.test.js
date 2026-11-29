@@ -89,7 +89,7 @@ async function harness(t, { proxy, cliproxy, llmOverrides = {}, now, context = '
   });
   const request = (messages, extra = {}) => ({
     model: 'claude-haiku-5-5', stream: true, temperature: 0, user_id: 'el-user', max_tokens: -1,
-    messages, tools: [{ type: 'function', function: { name: 'end_call', parameters: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' } } } } }],
+    messages, tools: [{ type: 'function', function: { name: 'ask_agent', parameters: { type: 'object', required: ['task'], properties: { task: { type: 'string' } } } } }],
     elevenlabs_extra_body: { callRef: started.callRef }, ...extra,
   });
   const runTimers = () => { for (const timer of timers.splice(0)) timer.fn(); };
@@ -221,6 +221,18 @@ describe('custom LLM: what goes upstream', () => {
     assert.equal(note.split('\n').length, 1);
   });
 
+  test('the model is never offered end_call, even if ElevenLabs still sends it: only Ivan ends a call', () => {
+    const call = { tasks: new Map(), callerName: 'Ivan', chatLabel: 'DM', context: '' };
+    const tools = [
+      { type: 'function', function: { name: 'end_call', parameters: { type: 'object' } } },
+      { type: 'function', function: { name: 'ask_agent', parameters: { type: 'object' } } },
+    ];
+    const { payload } = shim.buildUpstreamRequest({ body: { messages: asked('Пока!'), tools }, call, prompt: 'P', model: 'm' });
+    assert.deepEqual(payload.tools.map((tool) => tool.function.name), ['ask_agent']);
+    const only = shim.buildUpstreamRequest({ body: { messages: asked('Пока!'), tools: [tools[0]] }, call, prompt: 'P', model: 'm' });
+    assert.equal(only.payload.tools, undefined);
+  });
+
   test('a conversation ending on the assistant gets a closing note; Claude refuses an assistant prefill', () => {
     const call = { tasks: new Map(), callerName: 'Ivan', chatLabel: 'DM', context: '' };
     const { payload, shape } = shim.buildUpstreamRequest({ body: { messages: [...greeting] }, call, prompt: PROMPT, model: 'm' });
@@ -298,13 +310,11 @@ describe('custom LLM: the stream back', () => {
     assert.ok(h.logs.some((l) => l.includes('code=UPSTREAM_HTTP_500 failures=1')), h.logs.join('\n'));
     assert.ok(h.logs.some((l) => l.includes('code=UPSTREAM_REFUSAL failures=2')), h.logs.join('\n'));
     assert.ok(!h.logs.join('\n').includes('pool exhausted'), 'an upstream error body is never logged');
-    // The third failure in a row also ends the call, through end_call.
-    assert.match(said[2], /не получается продолжить звонок/);
-    const endCall = said[2].split('\n\n').filter(Boolean).map((e) => e.slice(6)).filter((d) => d !== '[DONE]').map(JSON.parse)
-      .flatMap((c) => c.choices[0].delta.tool_calls || []);
-    assert.deepEqual(endCall.map((c) => [c.function.name, JSON.parse(c.function.arguments)]), [['end_call', { reason: 'The call cannot continue.' }]]);
+    // The third failure in a row is the same sentence: only Ivan ends a call.
+    assert.match(said[2], /Прости, у меня заминка/);
+    assert.ok(!said.join('').includes('tool_calls'), 'no hang-up tool call, ever');
     h.runTimers();
-    assert.deepEqual(h.ends.map((e) => e.reason), ['failures']);
+    assert.deepEqual(h.ends, []);
   });
 
   test('no first word within the timeout: the request is aborted and the fallback is spoken', async (t) => {
@@ -385,20 +395,18 @@ describe('custom LLM: the stream back', () => {
     assert.equal(await (await h.llm(h.request(asked('Да?')))).text(), parts.join(''));
   });
 
-  test('a tool call numbered after a text block is still the call: its task reaches the transcript, its end_call ends the call', async (t) => {
+  test('a tool call numbered after a text block is still the call: its task reaches the transcript', async (t) => {
     const proxy = await fakeProxy(t, (req, res) => streamOk(res, [
-      chunk({ content: 'Пока!' }),
-      chunk({ tool_calls: [{ index: 1, id: 'x', type: 'function', function: { name: 'end_call', arguments: '' } }] }),
-      chunk({ tool_calls: [{ index: 1, function: { arguments: '{"reason":"bye"}' } }] }),
+      chunk({ content: 'Секунду, уточню.' }),
+      chunk({ tool_calls: [{ index: 1, id: 'x', type: 'function', function: { name: 'ask_agent', arguments: '' } }] }),
+      chunk({ tool_calls: [{ index: 1, function: { arguments: '{"task":"Count this week\'s orders"}' } }] }),
       chunk({ tool_calls: [] }),
       chunk({}, 'tool_calls'), 'data: [DONE]\n\n',
     ]));
     const h = await harness(t, { proxy });
-    assert.equal((await h.llm(h.request(asked('Пока')))).status, 200);
-    assert.deepEqual(h.timers.map((x) => x.ms), [10_000]);
-    h.runTimers();
-    assert.equal(h.ends[0].reason, 'end-call');
-    assert.match(h.ends[0].transcript, /Shumabit: Пока!$/);
+    assert.equal((await h.llm(h.request(asked('Сколько заказов?')))).status, 200);
+    await fetch(`${h.base}/api/call/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) });
+    assert.match(h.ends[0].transcript, /Shumabit: Секунду, уточню\.\nShumabit → agent: Count this week's orders$/);
   });
 
   test('an empty tool_calls list is not an answer: a stream with nothing else still falls back when it breaks', async (t) => {
@@ -485,13 +493,13 @@ describe('custom LLM: limits and the end of the call', () => {
     h.registry.get(CALL_ID).llm.total = 600;
     const out = await (await h.llm(h.request(asked('ещё')))).text();
     assert.match(out, /дошёл до своего лимита/);
-    assert.match(out, /"name":"end_call"/);
+    assert.ok(!out.includes('tool_calls'), 'the service ends it; the talker is never made to hang up');
     assert.equal(proxy.seen.length, 0);
     h.runTimers();
     assert.deepEqual(h.ends.map((e) => e.reason), ['limit']);
   });
 
-  test('an end_call in the streamed answer ends the call after a grace, and the transcript is the conversation', async (t) => {
+  test('a hang-up the model streams anyway ends nothing; the transcript is the conversation', async (t) => {
     const proxy = await fakeProxy(t, (req, res) => streamOk(res, [
       chunk({ content: 'Пока, Иван!' }),
       chunk({ tool_calls: [{ index: 0, id: 'x', type: 'function', function: { name: 'end_call', arguments: '{"reason":"bye"}' } }] }),
@@ -507,11 +515,12 @@ describe('custom LLM: limits and the end of the call', () => {
       { role: 'user', content: [{ type: 'text', text: 'Спасибо, пока!' }] },
     ];
     await (await h.llm(h.request(history))).text();
-    assert.equal(h.ends.length, 0);
-    assert.deepEqual(h.timers.map((x) => x.ms), [10_000]);
     h.runTimers();
+    assert.deepEqual(h.ends, [], 'only Ivan ends a call');
+    assert.ok(h.registry.get(CALL_ID));
+    await fetch(`${h.base}/api/call/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) });
     assert.equal(h.ends.length, 1);
-    assert.equal(h.ends[0].reason, 'end-call');
+    assert.equal(h.ends[0].reason, 'page-end');
     assert.equal(h.ends[0].transcript, [
       'Shumabit: Привет, Иван, слушаю.',
       'Ivan: Сколько заказов на этой неделе?',
