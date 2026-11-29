@@ -66,13 +66,14 @@
   }
 
   /**
-   * Whether a getUserMedia or session start error is the browser refusing
-   * the microphone: the user said no, or this WebView wants a tap first.
-   * The two look the same to the page.
+   * Whether a getUserMedia error is the browser refusing the microphone:
+   * the user said no, or this WebView wants a tap first (the two look the
+   * same to the page). Only the standard error names count; a message is
+   * free text and says nothing reliable.
    */
   function isPermissionError(err) {
     const name = err && err.name;
-    return name === 'SecurityError' || /permission|not ?allowed|denied/i.test(`${name} ${err && err.message}`);
+    return name === 'NotAllowedError' || name === 'SecurityError';
   }
 
   // Orb geometry in pixels of the orb canvas (640×560, set in index.html).

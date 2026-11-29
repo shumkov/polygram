@@ -66,9 +66,10 @@ function permissionError() {
 /**
  * Loads the page. `mic` is a list of outcomes for successive getUserMedia
  * calls ('ok' or 'denied'); `audio` is what a fresh AudioContext does
- * ('running' or 'suspended', which never resumes without a tap).
+ * ('running' or 'suspended', which never resumes without a tap);
+ * `sessionError` makes startSession throw it.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   const requests = [];
   const micCalls = [];
@@ -110,6 +111,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', start
     Conversation: {
       async startSession(options) {
         sessions.push(options);
+        if (sessionError) throw sessionError;
         const conversation = {
           endSession: async () => {},
           getInputVolume: () => 0,
@@ -230,6 +232,16 @@ describe('voice call page: automatic start', () => {
     assert.match(page.el('notice').textContent, /Microphone access is needed/);
     await settle();
     assert.equal(page.micCalls.length, 2, 'one automatic attempt and one tap, no more');
+  });
+
+  test('a session that fails after the microphone was granted is a failed call, whatever its message says', async () => {
+    const page = openPage({ sessionError: new Error('Permission denied by the voice service') });
+    await settle();
+    assert.equal(page.sessions.length, 1);
+    assert.equal(page.el('state').textContent, 'Call ended · tap to call again');
+    assert.equal(page.el('notice').textContent, 'Could not start the voice session. Try again.');
+    assert.deepEqual(page.paths(), ['api/call/start', 'api/call/end']);
+    assert.equal(page.stoppedTracks.length, 1);
   });
 
   test('a refused link says so without asking for the microphone', async () => {

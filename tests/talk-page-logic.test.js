@@ -67,12 +67,14 @@ describe('captions and results', () => {
     assert.equal(L.stateLabel({ ...live, phase: 'ended' }), 'Call ended · tap to call again');
   });
 
-  test('a refused microphone is told apart from other start failures', () => {
+  test('a refused microphone is told apart from other start failures by its error name only', () => {
     // A refusal sends the automatic start back to the tap button; anything
-    // else is a failed call with its own message.
+    // else is a failed call with its own message. A message that merely
+    // mentions a permission (a server, a library) is not a refusal.
     assert.equal(L.isPermissionError({ name: 'NotAllowedError', message: 'Permission denied' }), true);
     assert.equal(L.isPermissionError({ name: 'SecurityError', message: 'insecure' }), true);
-    assert.equal(L.isPermissionError(new Error('Permission dismissed')), true);
+    assert.equal(L.isPermissionError(new Error('Permission dismissed')), false);
+    assert.equal(L.isPermissionError({ name: 'Error', message: 'access denied by the voice service' }), false);
     assert.equal(L.isPermissionError({ name: 'NotFoundError', message: 'Requested device not found' }), false);
     assert.equal(L.isPermissionError(new Error('websocket closed')), false);
     assert.equal(L.isPermissionError(null), false);

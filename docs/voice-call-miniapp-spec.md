@@ -202,12 +202,14 @@ result capture, transcript delivery
   customLlmExtraBody: { callId } })`. The page's own microphone stream is held
   until the session starts (WebKit lets a capturing page play sound) and then
   released.
-- Fallback: when that automatic start gets a microphone refusal
-  (`NotAllowedError`: denied, or this WebView wants a gesture) or a fresh
-  AudioContext stays suspended for 500 ms (autoplay rules), the page closes
-  the opened call and shows the orb's "Tap to talk"; the tap runs the same
-  steps inside a gesture, without the audio probe. A refusal after the tap is
-  final ("Microphone access is needed"). Nothing retries by itself.
+- Fallback: when that automatic start gets a microphone refusal from its
+  `getUserMedia` (`NotAllowedError` or `SecurityError`: denied, or this
+  WebView wants a gesture) or a fresh AudioContext stays suspended for 500 ms
+  (autoplay rules), the page closes the opened call and shows the orb's "Tap
+  to talk"; the tap runs the same steps inside a gesture, without the audio
+  probe. A refusal after the tap is final ("Microphone access is needed"); a
+  `startSession` failure is a failed call whatever its message says. Nothing
+  retries by itself.
 - Orb from `getInputVolume()` / `getOutputVolume()`.
 - Polls task status every 2 s; when a result is done, the agent is listening and
   the user has been quiet ~600 ms, sends `sendUserMessage("⟦result:<taskId>⟧")`;

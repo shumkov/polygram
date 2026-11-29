@@ -250,12 +250,6 @@
     // Every later step and callback checks it still belongs to the current
     // call: a call ended while connecting must not be revived.
     const mine = () => s.attempt === attempt;
-    // A refusal on the automatic start waits for the tap; any other failure,
-    // and a refusal after the tap, ends the attempt with the reason.
-    const failed = (e) => {
-      if (auto && L.isPermissionError(e)) finish('', 'idle');
-      else finish(L.isPermissionError(e) ? MIC_NEEDED : 'Could not start the voice session. Try again.');
-    };
     s.phase = 'connecting';
     render();
     let started;
@@ -282,7 +276,11 @@
       mic = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (e) {
       if (!mine()) return;
-      failed(e);
+      // A refusal on the automatic start waits for the tap; a refusal after
+      // the tap, and any other failure, ends the attempt with the reason.
+      if (!L.isPermissionError(e)) finish('Could not start the voice session. Try again.');
+      else if (auto) finish('', 'idle');
+      else finish(MIC_NEEDED);
       return;
     }
     if (!mine()) { stopStream(mic); return; }
@@ -328,7 +326,9 @@
     } catch (e) {
       stopStream(mic);
       if (!mine()) return;
-      failed(e);
+      // The microphone was already granted above, so this is the session
+      // failing, whatever its message says.
+      finish('Could not start the voice session. Try again.');
       return;
     }
     stopStream(mic);
