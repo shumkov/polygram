@@ -67,6 +67,17 @@ describe('captions and results', () => {
     assert.equal(L.stateLabel({ ...live, phase: 'ended' }), 'Call ended · tap to call again');
   });
 
+  test('a refused microphone is told apart from other start failures', () => {
+    // A refusal sends the automatic start back to the tap button; anything
+    // else is a failed call with its own message.
+    assert.equal(L.isPermissionError({ name: 'NotAllowedError', message: 'Permission denied' }), true);
+    assert.equal(L.isPermissionError({ name: 'SecurityError', message: 'insecure' }), true);
+    assert.equal(L.isPermissionError(new Error('Permission dismissed')), true);
+    assert.equal(L.isPermissionError({ name: 'NotFoundError', message: 'Requested device not found' }), false);
+    assert.equal(L.isPermissionError(new Error('websocket closed')), false);
+    assert.equal(L.isPermissionError(null), false);
+  });
+
   test('every refusal the talk service sends has its own message', () => {
     const { START_REFUSALS } = require('../lib/talk/server');
     const server = fs.readFileSync(path.join(__dirname, '..', 'lib', 'talk', 'server.js'), 'utf8');

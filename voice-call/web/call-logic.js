@@ -65,6 +65,16 @@
     return typeof level === 'number' && level > SPEECH_LEVEL;
   }
 
+  /**
+   * Whether a getUserMedia or session start error is the browser refusing
+   * the microphone: the user said no, or this WebView wants a tap first.
+   * The two look the same to the page.
+   */
+  function isPermissionError(err) {
+    const name = err && err.name;
+    return name === 'SecurityError' || /permission|not ?allowed|denied/i.test(`${name} ${err && err.message}`);
+  }
+
   const START_ERRORS = {
     expired: 'This link has expired. Send /talk in the chat again.',
     invalid: 'Open the call from the /talk link in Telegram.',
@@ -93,6 +103,6 @@
 
   return {
     parseLaunch, captionText, resultMarker, resultContext, canDeliver, isSpeech,
-    startErrorMessage, stateLabel, QUIET_MS, THINKING_TIMEOUT_MS,
+    isPermissionError, startErrorMessage, stateLabel, QUIET_MS, THINKING_TIMEOUT_MS,
   };
 }));
