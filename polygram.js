@@ -153,6 +153,7 @@ const { createJobPresence } = require('./lib/external-jobs/presence');
 const { createMailboxService, humanTurn: mailboxHumanTurn } = require('./lib/mailbox/service');
 const { createHistoryService } = require('./lib/history-scope');
 const { createVoiceCallService } = require('./lib/voice-call/service');
+const { createCommandMenu } = require('./lib/telegram/bot-commands');
 const { formatContextReply, maybeContextFullHint } = require('./lib/context-format');
 // appendDisplayHint moved with buildSdkOptions extraction (commit 18) —
 // only consumer of that import is now lib/sdk/build-options.js itself.
@@ -1128,6 +1129,8 @@ let notificationService = null;
 let mailboxService = null;
 let historyService = null;
 let voiceCallService = null;
+// The bot's "/" command menu, reconciled at boot and after a chat migration.
+let commandMenu = null;
 let attemptAutoResume = null;
 let errorReplyText = null;
 let queueWarnThreshold = null;
@@ -3665,6 +3668,8 @@ function createBot(token) {
       config.chats[newChatId] = { ...config.chats[oldChatId] };
       delete config.chats[oldChatId];
       saveConfig();
+      // A voice-call chat's command list belongs to its new id now.
+      commandMenu?.sync();
       // Chat migration is the one legit chat-wide kill: every session
       // (every topic) under the old chat_id is stale and must restart
       // under the new chat_id. Other respawn/abort paths target a
@@ -5889,6 +5894,10 @@ async function main() {
     bot: BOT_NAME,
   }, invocationId, daemonIdentity));
   console.log(`[${BOT_NAME}] Starting...`);
+  // The command menu is a convenience: boot never waits for Telegram here,
+  // and a failed sync only logs.
+  commandMenu = createCommandMenu({ getApi: () => bot.api, config, label: BOT_NAME, logger: console });
+  commandMenu.sync();
   const pollPromise = pollBot(bot).catch(err => {
     console.error(`[${BOT_NAME}] Fatal:`, err.message);
   });
