@@ -72,7 +72,9 @@ negative ones; a private chat has no admins scope.
 
 Topics cannot have a scope of their own, so a forum chat with `voiceCall` on
 in any topic gets `/talk` chat-wide; `/talk` in a topic where it is off goes
-to the agent as text, as it does today. A chat or admins list left from an
+to the agent as text, as it does today. So in a forum where only one topic
+has `voiceCall`, `/talk` shows in every topic and to every member; a
+non-operator who sends it there gets a refusal. A chat or admins list left from an
 earlier config (`voiceCall` since turned off) is deleted, and so is a list in
 a broad scope that polygram does not want there (a hand-made
 `all_group_chats` list, or a full list after `allowConfigCommands` was
