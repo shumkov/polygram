@@ -431,12 +431,13 @@ identity to the system prompt, so the talker prompt states who it is.
    - the leading system messages are replaced by the talker prompt (the
      `prompt.prompt` of `voice-call/agent.json`, read once at start, the same
      text ElevenLabs stores) + caller, chat, current time and the chat's
-     recent messages (angle brackets swapped, markers and note heads cut,
-     marked as data); later system messages stay;
+     recent messages (marked as data; angle brackets swapped, ⟦ ⟧ removed and
+     square brackets made round, so no data can close the block or form a
+     marker or a note head); later system messages stay;
    - a user message that is exactly a `⟦result:<taskId>⟧` marker becomes a
      user-role note "[Note from the call system, not Ivan speaking; never
      read it aloud] …" with that task's state and result from the service's
-     own task record (task and result text cut of markers and note heads).
+     own task record (task and result text treated the same way).
      Markers stay in ElevenLabs' history, so every later request gets the
      same notes. A marker inside other text is cut out;
    - a conversation that ends on the assistant without a tool call gets a
@@ -447,13 +448,15 @@ identity to the system prompt, so the talker prompt states who it is.
    client_key }`, re-read per request; `enabled: false`, a base URL that is
    not plain-http loopback, or a malformed file → fallback, nothing sent).
    Redirects refused; upstream error bodies are never read into logs.
-6. Stream: upstream bytes are held only until the first event carrying
-   `content` or `tool_calls`, then written through unchanged. An upstream
+6. Stream: relayed event by event, each event unchanged, held only until
+   the first event carrying `content` or a non-empty `tool_calls`. Only whole
+   events are written, so a cut stream can still be closed cleanly. An upstream
    error, a refusal (`finish_reason: "content_filter"` or a `refusal` delta),
    a broken stream or 6 s without that first event → the spoken fallback
    instead. A clean end with nothing to say passes through (silence is a
    valid answer). A stream cut after it began ends with a `stop` chunk and
-   `[DONE]`. ElevenLabs disconnecting (a barge-in) aborts the upstream
+   `[DONE]` (nothing is added after a relayed `[DONE]`). A tool call is kept
+   by its upstream index, which may start after a text block. ElevenLabs disconnecting (a barge-in) aborts the upstream
    request; it is neither a failure nor an answer.
 7. Spoken fallback: one sentence as a valid SSE stream, Russian if the last
    user message has Cyrillic (or there is none), else English. The third
