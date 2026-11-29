@@ -219,10 +219,10 @@ describe('talk-agent-apply', () => {
     const out = await run(api);
     assert.deepEqual([out.agentId, out.toolIds, out.created], ['agent_new0000000001', { ask_agent: 'tool_ask000001', show_emotion: 'tool_ask000002' }, true]);
     assert.deepEqual(api.steps(), [
-      'POST /v1/convai/tools',
-      'POST /v1/convai/tools',
       'GET /v1/convai/secrets',
       'POST /v1/convai/secrets',
+      'POST /v1/convai/tools',
+      'POST /v1/convai/tools',
       'POST /v1/convai/agents/create',
       'GET /v1/convai/agents/agent_new0000000001',
       'PATCH /v1/convai/agents/agent_new0000000001',
@@ -231,9 +231,9 @@ describe('talk-agent-apply', () => {
       'GET /v1/convai/tools/tool_ask000002',
       'GET /v1/convai/secrets/secret_00000001',
     ]);
-    assert.deepEqual(api.calls[0].body, tool);
-    assert.deepEqual(api.calls[1].body, emotionTool);
-    assert.deepEqual(api.calls[3].body, { type: 'new', name: LLM_SECRET_NAME, value: LLM_SECRET });
+    assert.deepEqual(api.calls[1].body, { type: 'new', name: LLM_SECRET_NAME, value: LLM_SECRET });
+    assert.deepEqual(api.calls[2].body, tool);
+    assert.deepEqual(api.calls[3].body, emotionTool);
     const created = api.calls[4].body;
     assert.deepEqual(created.conversation_config.agent.prompt.tool_ids, ['tool_ask000001', 'tool_ask000002']);
     assert.deepEqual(created.conversation_config.agent.prompt.custom_llm.api_key, { secret_id: 'secret_00000001' });
@@ -281,13 +281,13 @@ describe('talk-agent-apply', () => {
     const out = await run(api, { agentId: 'agent_existing00001' });
     assert.deepEqual([out.created, out.toolIds], [false, { ask_agent: 'tool_mine000001', show_emotion: 'tool_ask000001' }]);
     assert.deepEqual(api.steps(), [
+      'GET /v1/convai/secrets',
+      'POST /v1/convai/secrets',
       'GET /v1/convai/agents/agent_existing00001',
       'GET /v1/convai/tools/tool_other00001',
       'GET /v1/convai/tools/tool_mine000001',
       'PATCH /v1/convai/tools/tool_mine000001',
       'POST /v1/convai/tools',
-      'GET /v1/convai/secrets',
-      'POST /v1/convai/secrets',
       'PATCH /v1/convai/agents/agent_existing00001',
       'GET /v1/convai/agents/agent_existing00001',
       'GET /v1/convai/tools/tool_mine000001',
@@ -306,7 +306,7 @@ describe('talk-agent-apply', () => {
     const reuse = fakeApi({ ...seed, tools: { tool_known000001: { id: 'tool_known000001', tool_config: { type: 'client', name: 'ask_agent' } } } });
     const out = await run(reuse, { toolIds: { ask_agent: 'tool_known000001' } });
     assert.equal(out.toolIds.ask_agent, 'tool_known000001');
-    assert.deepEqual(reuse.steps().slice(0, 5), ['PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/tools', 'GET /v1/convai/secrets', 'POST /v1/convai/secrets', 'POST /v1/convai/agents/create']);
+    assert.deepEqual(reuse.steps().slice(0, 5), ['GET /v1/convai/secrets', 'POST /v1/convai/secrets', 'PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/tools', 'POST /v1/convai/agents/create']);
     await assert.rejects(run(fakeApi(seed), { toolIds: { ask_agnt: 'tool_known000001' } }), /--tool-id ask_agnt=…: there is no tool named ask_agnt/);
   });
 
@@ -330,6 +330,18 @@ describe('talk-agent-apply', () => {
     assert.equal(api.secrets.get(first.secretId).value, 'rotated-secret-value-0123456789');
     assert.deepEqual(api.agents.get(live).conversation_config.agent.prompt.tool_ids, ['tool_5901m8j0ws2qe5z9f9myqrydydxb', 'tool_8201m8k0thv9eqv9bpy3v0t6zb7s']);
     assert.deepEqual(api.agents.get(live).conversation_config.agent.prompt.custom_llm.api_key, { secret_id: first.secretId });
+  });
+
+  test('the secret is updated before the tools: a failed tool update leaves ElevenLabs on the new secret', async () => {
+    // The talk service reads the secret file on every request, so a rotated
+    // file is live at once; were the tools first, a failed tool update would
+    // leave ElevenLabs on the old secret and every call refused.
+    const api = fakeApi({ secrets: { secret_old000001: { type: 'stored', secret_id: 'secret_old000001', name: LLM_SECRET_NAME, value: 'old', used_by: { agents: [] } } } });
+    const fetchImpl = async (url, init) => (init.method === 'POST' && new URL(url).pathname === '/v1/convai/tools'
+      ? new Response('{"detail":"tool refused"}', { status: 500 })
+      : api.fetchImpl(url, init));
+    await assert.rejects(applyAgent({ config: agent, tools, llmSecret: 'rotated-secret-value-0123456789', request: createClient({ apiKey: KEY, fetchImpl }) }), /tool refused/);
+    assert.equal(api.secrets.get('secret_old000001').value, 'rotated-secret-value-0123456789');
   });
 
   test('an agent stored without the custom LLM secret fails the apply: its calls would be refused', async () => {
@@ -403,6 +415,18 @@ describe('talk-agent-apply', () => {
       // A group-readable secret file is refused.
       fs.chmodSync(secretFile, 0o640);
       await assert.rejects(main(['--key-file', keyFile, '--llm-secret-file', secretFile], { fetchImpl: api.fetchImpl, log: () => {} }), /must be mode 0600/);
+      fs.chmodSync(secretFile, 0o600);
+      // A link is never followed, even to an owner-only file.
+      const link = path.join(dir, 'link.secret');
+      fs.symlinkSync(secretFile, link);
+      await assert.rejects(main(['--key-file', keyFile, '--llm-secret-file', link], { fetchImpl: api.fetchImpl, log: () => {} }), /without following a link/);
+      // A file another user owns (an apply run as root, say) is refused: the
+      // service would refuse it too and every call would get 401.
+      const realGetuid = process.getuid;
+      process.getuid = () => realGetuid.call(process) + 1;
+      try {
+        await assert.rejects(main(['--key-file', keyFile, '--llm-secret-file', secretFile], { fetchImpl: api.fetchImpl, log: () => {} }), /must be owned by the user running this/);
+      } finally { process.getuid = realGetuid; }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

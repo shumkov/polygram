@@ -60,9 +60,10 @@ polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key \
 
 Run it as `shumabit`: the secret file must be that user's, mode 0600, the
 same file `POLYGRAM_TALK_LLM_SECRET_FILE` names. A missing file is created
-with a fresh random secret. To rotate the secret, replace the file's content
-(still 0600) and run the apply again; the service reads the file on every
-request.
+with a fresh random secret. The service reads the file on every request, so
+a new value is refused until ElevenLabs has it: rotate between calls. Copy
+the old file aside, write the new value (still 0600), run the apply (it
+updates the secret first), and if the apply fails put the old file back.
 
 (From a checkout: `node scripts/talk-agent-apply.js …`.) ElevenLabs keeps
 tools as workspace resources that an agent references by id, so the script

@@ -14,18 +14,19 @@
  *
  * ElevenLabs keeps tools as workspace resources that an agent references by
  * id (prompt.tool_ids; the inline prompt.tools list is deprecated). So:
- *   1. each tool is updated in place (PATCH /v1/convai/tools/<id>) when it
- *      is known (--tool-id, or the agent's own tool of that name), else
- *      created (POST /v1/convai/tools);
- *   2. when agent.json talks to a custom LLM, the secret ElevenLabs sends it
+ *   1. when agent.json talks to a custom LLM, the secret ElevenLabs sends it
  *      (as Authorization: Bearer) is the workspace secret named
  *      `polygram_talk_llm`, updated when it exists
  *      (PATCH /v1/convai/secrets/<id>), else created (POST
  *      /v1/convai/secrets). Its value is read from --llm-secret-file, the
  *      same file polygram-talk checks requests against
  *      (POLYGRAM_TALK_LLM_SECRET_FILE); a missing file is created with a
- *      fresh random secret (mode 0600). prompt.custom_llm.api_key then
- *      references it by id;
+ *      fresh random secret (mode 0600). It goes first: the service reads
+ *      the file on every request, so a rotated value is refused until
+ *      ElevenLabs has it. prompt.custom_llm.api_key references it by id;
+ *   2. each tool is updated in place (PATCH /v1/convai/tools/<id>) when it
+ *      is known (--tool-id, or the agent's own tool of that name), else
+ *      created (POST /v1/convai/tools);
  *   3. the agent is created (POST /v1/convai/agents/create, without
  *      --agent-id; prints the id for POLYGRAM_TALK_AGENT_ID) or updated
  *      (PATCH /v1/convai/agents/<id>) with prompt.tool_ids = those tools;
@@ -76,10 +77,25 @@ function readOrCreateLlmSecret(file) {
   } catch (err) {
     if (err.code !== 'EEXIST') throw new Error(`Cannot create the LLM secret file: ${err.code || err.message}`);
   }
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile()) throw new Error('The LLM secret file is not a regular file');
-  if ((stat.mode & 0o077) !== 0) throw new Error('The LLM secret file must be mode 0600');
-  const secret = String(fs.readFileSync(file, 'utf8')).trim();
+  // Checked on the open file, not the path: a link swapped in between is
+  // never followed. The service refuses a file another user owns, so an
+  // apply run as root would only break the calls.
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); } catch (err) {
+    throw new Error(`Cannot open the LLM secret file without following a link: ${err.code || err.message}`);
+  }
+  let secret;
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error('The LLM secret file is not a regular file');
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+      throw new Error('The LLM secret file must be owned by the user running this (the talk service\'s user)');
+    }
+    if ((stat.mode & 0o077) !== 0) throw new Error('The LLM secret file must be mode 0600');
+    secret = String(fs.readFileSync(fd, 'utf8')).trim();
+  } finally {
+    fs.closeSync(fd);
+  }
   if (!LLM_SECRET_SHAPE.test(secret)) throw new Error('The LLM secret file does not hold one printable token of 16 to 512 characters');
   return secret;
 }
@@ -217,6 +233,12 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
     checkId(id, `--tool-id ${name}`);
   }
 
+  // The secret goes first. The talk service reads the secret file on every
+  // request, so a rotated file is live at once: until ElevenLabs has the new
+  // value every call is refused, and a failed tool update must not extend
+  // that.
+  const secret = customLlm ? await applyLlmSecret(request, llmSecret) : null;
+
   const known = { ...(agentId ? await findAgentTools(request, agentId) : {}), ...toolIds };
   const ids = {};
   for (const tool of tools) {
@@ -228,8 +250,6 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
       ids[name] = checkId((await request('POST', '/v1/convai/tools', tool))?.id, `The created ${name} tool id`);
     }
   }
-
-  const secret = customLlm ? await applyLlmSecret(request, llmSecret) : null;
 
   const body = structuredClone(config);
   body.conversation_config.agent.prompt.tool_ids = names.map((n) => ids[n]);
