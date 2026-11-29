@@ -1,17 +1,37 @@
-# Live voice call, Phase 0: setup
+# Live voice call: setup
 
-How to switch on the Phase 0 voice call (spec: `docs/voice-call-miniapp-spec.md`,
-issue #170) for one bot. Phase 0 proves the phone experience: the talker runs
-on ElevenLabs' built-in LLM, and `ask_agent` tasks get a canned result from a
-stub after ~4 s. Nothing reaches the real agent or the chat yet.
+How to switch on the live voice call (spec: `docs/voice-call-miniapp-spec.md`,
+issue #170) for one bot. Phase 1: the talker is Claude Haiku on the
+subscription, through the talk service's custom-LLM pass-through to CLIProxy;
+`ask_agent` tasks go to the chat's real agent as voice-call jobs, and the call's
+transcript is posted to the chat at the end.
 
 Pieces:
 
 | Piece | Where |
 |---|---|
-| `/talk`, start tokens, IPC `call_validate`, `voice_calls` rows | the polygram daemon (`lib/voice-call/`) |
-| page + API (`/api/call/start`, `/api/call/end`, stub `/api/task*`) | `polygram-talk` (`scripts/polygram-talk.js`, `lib/talk/`, `voice-call/web/`) |
-| the talker | ElevenLabs agent from `voice-call/agent.json` |
+| `/talk`, start tokens, IPC `call_validate` / `call_submit` / `call_status` / `call_end`, `voice_calls` and `voice_call_tasks` rows, transcript post | the polygram daemon (`lib/voice-call/`) |
+| page + API (`/api/call/*`, `/api/task*`), custom LLM `/llm/v1/chat/completions` | `polygram-talk` (`scripts/polygram-talk.js`, `lib/talk/`, `voice-call/web/`) |
+| the talker's voice and turn-taking | ElevenLabs agent from `voice-call/agent.json` |
+| the talker's words | CLIProxy (`/etc/polygram/<bot>-claude-proxy.json`), Claude Haiku 5.5, thinking off |
+
+## 0. Phase 1, in this order
+
+Each step works with the one before it still in place, so a call keeps
+working (on the Phase 0 talker) until step 4.
+
+1. **Deploy polygram** with this release to the bot and restart it
+   (migration 033 runs on that start).
+2. **The talk service's environment** (section 4): add
+   `POLYGRAM_TALK_LLM_SECRET_FILE`, remove `POLYGRAM_TALK_STUB_TASKS`, restart
+   `polygram-talk` (it serves the new page). Tasks now reach the agent.
+3. **Caddy** (section 5): the `/talk/llm/*` route with a 2 MB body cap and no
+   `encode`.
+4. **The agent** (section 2): run the apply with `--llm-secret-file`. It
+   creates the secret file if missing, stores it as the ElevenLabs workspace
+   secret `polygram_talk_llm`, and switches the agent to the custom LLM.
+5. `node /usr/lib/node_modules/polygram/scripts/talk-llm-probe.js` on the VPS
+   as `shumabit` (section 8), then a call from the phone (section 6).
 
 ## 1. BotFather: the Mini App
 
@@ -29,11 +49,21 @@ tokens). Set a usage cap on the account and keep auto top-up off.
 ```sh
 # preview, sends nothing
 polygram-talk-agent --dry-run
-# create the client tools and the agent; prints the ids
-polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key
-# later changes to voice-call/agent.json or the tool files
-polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key --agent-id <id>
+# create the client tools, the LLM secret and the agent; prints the ids
+polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key \
+  --llm-secret-file /home/shumabit/.config/polygram/talk-llm.secret
+# later changes to voice-call/agent.json or the tool files (the VPS agent)
+polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key \
+  --llm-secret-file /home/shumabit/.config/polygram/talk-llm.secret \
+  --agent-id agent_2501m8j0xgpbfnybz201zy9f9kys
 ```
+
+Run it as `shumabit`: the secret file must be that user's, mode 0600, the
+same file `POLYGRAM_TALK_LLM_SECRET_FILE` names. A missing file is created
+with a fresh random secret. The service reads the file on every request, so
+a new value is refused until ElevenLabs has it: rotate between calls. Copy
+the old file aside, write the new value (still 0600), run the apply (it
+updates the secret first), and if the apply fails put the old file back.
 
 (From a checkout: `node scripts/talk-agent-apply.js …`.) ElevenLabs keeps
 tools as workspace resources that an agent references by id, so the script
@@ -44,16 +74,27 @@ updates the agent's own tools of those names in place and creates a missing
 one. Then it creates or updates the agent with `prompt.tool_ids` pointing at
 them.
 
+When `agent.json` talks to a custom LLM, the custom LLM's key is the
+workspace secret `polygram_talk_llm` (`/v1/convai/secrets`): updated in place
+when it exists, else created, with the value from `--llm-secret-file`; the
+agent's `prompt.custom_llm.api_key` references it by id. ElevenLabs sends it
+to the talk service as `Authorization: Bearer <secret>`.
+
 It then reads everything back and fails unless the agent references each
-tool and each is the client tool of its name with `expects_response:
-false`. It prints what ElevenLabs stored: check `auth: true`,
-`record_voice: false`, `custom_llm_extra_body: true`, `llm:
-claude-haiku-4-5`, `language: ru`, `language_presets: ["en"]`, `tools`
-(`ask_agent` and `show_emotion`), `client_events` with `client_tool_call`.
-If ElevenLabs rejects a field, it prints ElevenLabs' explanation; adjust the
-JSON and run again. If the agent step fails after the tools were created,
-the message names their ids: pass them on the next run as `--tool-id
-ask_agent=<id> --tool-id show_emotion=<id>`.
+tool, each is the client tool of its name with `expects_response: false`,
+and the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
+secret. It prints what ElevenLabs stored: check `auth: true`,
+`record_voice: false`, `custom_llm_extra_body: true`, `llm: custom-llm`,
+`custom_llm: https://chat.umi.store/talk/llm/v1`, `custom_llm_secret`,
+`backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
+`built_in_tools` with `skip_turn`, `tools` (`ask_agent` and
+`show_emotion`), `client_events` with `client_tool_call`. A warning that
+ElevenLabs does not list the agent among the secret's users yet is not a
+failure; check the agent's LLM in the dashboard. If ElevenLabs rejects a
+field, it prints ElevenLabs' explanation; adjust the JSON and run again. If
+the agent step fails after the tools were created, the message names their
+ids: pass them on the next run as `--tool-id ask_agent=<id> --tool-id
+show_emotion=<id>`.
 
 Language rule: an agent whose primary language is English must use an
 English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the
@@ -83,22 +124,26 @@ In `config.json`, under the bot (`bots.shumabit`, not the top-level `bot`):
 - The operator is `operatorUserId`, else a private `adminChatId`.
 - `externalJobs.enabled` is already on for `shumabit`.
 
-Then switch the call on where it should work, per chat or per topic (topic
-wins; default off):
+Then switch the call on in the chat where it should work (default off):
 
 ```json
 "chats": { "<chat id>": { "voiceCall": true } }
-"chats": { "<forum id>": { "isolateTopics": true, "topics": { "<topic id>": { "name": "…", "voiceCall": true } } } }
 ```
 
-The chat must run on the Claude CLI or Codex backend; a forum topic must be
-configured and isolated. Restart the daemon to pick up the config.
+**Private chats only, for now.** No tool-level gate covers a call's tasks
+yet (a Claude CLI session runs in bypass, Codex never asks), so a call is
+refused in any group, supergroup or forum topic, whatever `voiceCall` says:
+`/talk` answers "Voice calls work only in a private chat with the bot for
+now" (code `VOICE_CALL_PRIVATE_ONLY`). This is lifted when the tool gate
+lands (#173); topics then take `voiceCall` per topic and must be
+configured with `isolateTopics`.
+
+The chat must run on the Claude CLI or Codex backend. Restart the daemon to pick up the config.
 Migration 032 (`voice_calls`) runs on that start.
 
-`/talk` in that chat or topic (in a `requireMention` group: `/talk@shumobot`)
-answers the operator with a "📞 Start call" button valid 10 minutes; anyone
-else gets "Voice calls are only for the bot operator". Where `voiceCall` is
-off, `/talk` is ordinary text for the agent.
+`/talk` in that chat answers the operator with a "📞 Start call" button
+valid 10 minutes; anyone else gets "Voice calls are only for the bot
+operator". Where `voiceCall` is off, `/talk` is ordinary text for the agent.
 
 ## 4. The talk service (umi-vps-infra)
 
@@ -122,7 +167,11 @@ is refused at start.
 | `POLYGRAM_TALK_PORT` | `8790` (default); on the VPS `3220` |
 | `POLYGRAM_TALK_AGENT_ID` | the id from step 2 (required) |
 | `POLYGRAM_TALK_ELEVENLABS_KEY_FILE` | `/home/shumabit/.config/polygram/elevenlabs.key` (required, absolute) |
-| `POLYGRAM_TALK_STUB_TASKS` | `1` in Phase 0 (canned task results); unset, the task endpoints answer 501 |
+| `POLYGRAM_TALK_LLM_SECRET_FILE` | `/home/shumabit/.config/polygram/talk-llm.secret` (absolute, the service user's, mode 0600); unset, the custom-LLM endpoint answers 503 |
+| `POLYGRAM_TALK_CLIPROXY_CONFIG` | default `/etc/polygram/<bot>-claude-proxy.json` (`enabled`, loopback `base_url`, `client_key`; root:shumabit 0640 is fine) |
+| `POLYGRAM_TALK_LLM_MODEL` | default `claude-haiku-5-5` |
+| `POLYGRAM_TALK_STATE_DIR` | where transcript hand-overs the daemon could not take yet survive a restart; default systemd's `$STATE_DIRECTORY` (set by `StateDirectory=polygram-talk`), else none |
+| `POLYGRAM_TALK_STUB_TASKS` | `1` only for tests (canned task results); unset, tasks go to the daemon |
 | `POLYGRAM_TALK_PERSONA_DIR` | optional, absolute: the bot's persona for the call screen (section 7); unset, the page shows the orb |
 | `POLYGRAM_IPC_DIR` | only if the daemon sets it |
 
@@ -146,12 +195,16 @@ Environment=POLYGRAM_TALK_HOST=172.18.0.1
 Environment=POLYGRAM_TALK_PORT=3220
 Environment=POLYGRAM_TALK_AGENT_ID=<agent id>
 Environment=POLYGRAM_TALK_ELEVENLABS_KEY_FILE=/home/shumabit/.config/polygram/elevenlabs.key
-Environment=POLYGRAM_TALK_STUB_TASKS=1
+Environment=POLYGRAM_TALK_LLM_SECRET_FILE=/home/shumabit/.config/polygram/talk-llm.secret
 ExecStart=/usr/bin/env polygram-talk
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
+# /var/lib/polygram-talk, writable under ProtectSystem=strict: transcript
+# hand-overs pending while the daemon is down survive a restart.
+StateDirectory=polygram-talk
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
@@ -159,7 +212,11 @@ WantedBy=multi-user.target
 
 It is not `PartOf` the bot's unit: a bot deploy leaves a call running, and
 the service follows the daemon's new IPC secret by itself. Restart it after
-`npm i -g polygram` so it serves the new page. Health: `GET /healthz` → `ok`
+`npm i -g polygram` so it serves the new page, once the daemon is back up:
+a call that ends while the daemon is away is handed over when it returns,
+and with a state directory also after the talk service restarts in between
+(`resuming hand-over` in the log). Without one, restart the daemon first and
+the talk service after it, or such a call's transcript is lost. Health: `GET /healthz` → `ok`
 (from the host: `curl http://172.18.0.1:3220/healthz`).
 Logs (`journalctl -u polygram-talk`) carry codes, timings and a 6-character
 call reference; never initData, tokens, keys or task text.
@@ -183,7 +240,39 @@ chat.umi.store {
 ```
 
 - `handle_path` strips `/talk`; the service sees `/`, `/app.js`,
-  `/api/call/start`. Phase 1 adds `/talk/llm/v1/*` through the same route.
+  `/api/call/start`.
+- **Phase 1, the custom LLM.** ElevenLabs posts the whole conversation to
+  `/talk/llm/v1/chat/completions` on every turn and reads the answer as a
+  server-sent event stream. The 64 KB body cap would refuse a call a few
+  minutes in, and gzip on `text/event-stream` buffers the stream. It gets its
+  own route ahead of `handle_path /talk/*` (Caddy orders `handle` blocks by
+  path specificity) and is left out of the site's `encode`:
+
+  ```caddy
+  chat.umi.store {
+  	@compress not path /talk/llm/*
+  	encode @compress gzip zstd
+  	handle /talk/llm/* {
+  		uri strip_prefix /talk
+  		request_body {
+  			max_size 2MB
+  		}
+  		reverse_proxy 172.18.0.1:3220
+  	}
+  	redir /talk /talk/ 308
+  	handle_path /talk/* {
+  		request_body {
+  			max_size 64KB
+  		}
+  		reverse_proxy 172.18.0.1:3220
+  	}
+  	# … the existing Chatwoot handle
+  }
+  ```
+
+  Caddy flushes `text/event-stream` responses as they arrive by itself. The
+  service keeps idle connections for 125 s, longer than Caddy's upstream
+  keep-alive, so a reused connection never meets a closed one.
 - UFW: allow only the Caddy container's IP to `172.18.0.1:3220/tcp`, re-read
   on each `--tags caddy` run as for the agent-org webhook rule. Nothing else
   may reach the port: a client that can talk to the service directly can
@@ -206,13 +295,22 @@ On iOS and Android Telegram, in the enabled chat:
 2. Talk in English, then Russian, then back; interrupt it mid-sentence, on
    the speaker.
 3. Ask for something that needs the agent ("what are this week's orders?"):
-   it says a preamble, the chip shows the task, and about 4 s later, at your
-   next pause, it speaks the stub result.
-4. Swipe down: the app must not close. Lock the screen or leave the app: the
-   call ends. Mute, Captions, End.
-5. An old link (over 10 minutes): "This link has expired. Send /talk in the
-   chat again."
-6. With a persona (section 7): the portrait sits in the ring with the avatar
+   it says a preamble, the chip shows the task; when the agent has answered in
+   the chat, at your next pause, it speaks a one- or two-sentence result and
+   says the details are in the chat.
+4. Say goodbye: it says goodbye and keeps listening (only you end a call);
+   press End. The chat gets
+   `📞 Voice call · N min · M tasks` with the transcript (a `.txt` file when
+   long); then type a follow-up that needs the call ("the second one, in
+   detail"): the agent has the transcript.
+5. Swipe down: the app must not close. Lock the screen or leave the app: the
+   call ends, and its transcript arrives within about two minutes. Mute,
+   Captions, End.
+6. An old or already used link: "This link has expired. Send /talk in the
+   chat again." A call that stood down to the orb before it talked (a
+   WebView that wants a tap for the microphone) does not use the link up:
+   the tap starts it.
+7. With a persona (section 7): the portrait sits in the ring with the avatar
    and name in the header; blue ripples leave the ring while you speak, the
    ring glows warm and the portrait breathes while the talker speaks; the
    face turns to "working" with an arc round the ring while a task runs, and
@@ -223,6 +321,14 @@ The page says what went wrong: `expired`/`invalid` → send `/talk` again;
 → the ElevenLabs key, agent id or credit (`journalctl` shows
 `ELEVENLABS_HTTP_<status>`); "Shumabit is restarting" → the daemon is down
 or the IPC directory does not match (`cause=` in the log).
+
+Talk-service log codes (`journalctl -u polygram-talk`): `llm refused
+code=AUTH headers=… scheme=…` (ElevenLabs' header did not carry the secret:
+the shape tells which header it used), `code=UPSTREAM_HTTP_<status>` /
+`UPSTREAM_TIMEOUT` / `UPSTREAM_REFUSAL` (CLIProxy; the caller heard the
+fallback sentence), `code=CLIPROXY_DISABLED` / `CLIPROXY_NOT_LOOPBACK`
+(its config file), `first_ms=` (first token), `call handed over` /
+`hand-over retry` / `hand-over failed` (the transcript).
 
 ## 7. Persona (optional)
 
@@ -253,18 +359,35 @@ polygram-talk-persona --name Shumabit \
   phones fetch the new images and keep cached ones only while they match.
 - Without the variable the page shows the orb.
 
-## Phase 0 limits
+## 8. Latency probe (spec verification 4)
 
-- Task results are canned; nothing reaches the agent or the chat, and no
-  transcript is posted.
-- No `call_end` in the daemon: a `voice_calls` row ends only when the same
-  user starts a newer call.
-- The talk service keeps its calls in memory; restarting it ends their task
-  tracking (the page reports the task as lost).
-- Not tested on real phones yet; that is this phase's purpose.
+On the VPS, as `shumabit` (it reads the CLIProxy client config):
+
+```sh
+node /usr/lib/node_modules/polygram/scripts/talk-llm-probe.js --runs 3
+```
+
+It runs the talk server inside the probe with a stand-in daemon and
+ElevenLabs (nothing reaches the daemon, Telegram or ElevenLabs) and sends
+Russian and English plain and tool turns through the real custom-LLM
+pass-through to CLIProxy, printing the first-token time per run, the p50 per
+case, and what came back. Target: p50 ≤ 1.2 s for plain turns. Each run is
+one request on the shared subscription.
+
+## Limits
+
+- The talk service keeps its calls in memory; restarting it ends them (open
+  calls are handed over with what they had), and the page reports the call as
+  gone.
+- A task's spoken result is what the agent's turn said in the chat; a reply
+  it sends later from background work is not read out.
+- No tool-level approval gate covers a call's tasks yet (the option C gate
+  is spec only): the framing tells the agent that only a typed message in the
+  chat is a go.
 
 ## Rollback
 
 Stop `polygram-talk` and remove the Caddy route; set `voiceCall` off (or
-remove it). Migration 032 only adds a table; an older polygram runs on the
-newer schema.
+remove it). Back to the Phase 0 talker: run the apply with the Phase 0
+`agent.json` (built-in `claude-haiku-4-5`). Migrations 032 and 033 only add a
+table and columns; an older polygram runs on the newer schema.

@@ -27,12 +27,12 @@ function fixture(t) {
   return options;
 }
 
-async function startDaemon(t, options, validate) {
+async function startDaemon(t, options, validate, ops = {}) {
   const secret = ipcServer.writeSecret(BOT, options);
   const server = await ipcServer.start({
     path: ipcServer.socketPathFor(BOT, options),
     secret,
-    handlers: createIpcHandlers({ botName: BOT, voiceCalls: { validate } }),
+    handlers: createIpcHandlers({ botName: BOT, voiceCalls: { validate, ...ops } }),
     logger: silent,
   });
   t.after(() => server.close());
@@ -40,13 +40,54 @@ async function startDaemon(t, options, validate) {
 }
 
 describe('talk daemon client', () => {
-  test('call_validate reaches the daemon\'s op set and returns callId and chatLabel', async (t) => {
+  test('call_validate reaches the daemon\'s op set and returns the call, its context and superseded keys', async (t) => {
     const options = fixture(t);
     const seen = [];
-    await startDaemon(t, options, (input) => { seen.push(input); return { callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM' }; });
+    await startDaemon(t, options, (input) => {
+      seen.push(input);
+      return { callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK', 'bad key', 7] };
+    });
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
-    assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), { callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM' });
+    assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
+      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'],
+    });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
+  });
+
+  test('call_submit, call_status and call_end pass only their own fields and map the answers', async (t) => {
+    const options = fixture(t);
+    const seen = [];
+    await startDaemon(t, options, () => ({}), {
+      submit: (input) => { seen.push(['submit', input]); return { taskId: input.taskId, duplicate: false }; },
+      status: (input) => { seen.push(['status', input]); return input.taskId === 't1' ? { state: 'done', result: 'Twelve orders.' } : { state: 'lost' }; },
+      end: (input) => { seen.push(['end', input]); return { ended: true, posted: true }; },
+    });
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    const callId = 'AbCdEfGhIjKlMnOpQrStUv';
+    assert.deepEqual(await client.submitTask({ callId, taskId: 't1', task: 'orders' }), { taskId: 't1' });
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'done', result: 'Twelve orders.' });
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't2' }), { state: 'lost' });
+    assert.deepEqual(await client.endCall({ callId, transcript: 'Ivan: hi', reason: 'page-end' }), { duplicate: false, posted: true });
+    assert.deepEqual(seen, [
+      ['submit', { callId, taskId: 't1', task: 'orders' }],
+      ['status', { callId, taskId: 't1' }],
+      ['status', { callId, taskId: 't2' }],
+      ['end', { callId, transcript: 'Ivan: hi', reason: 'page-end' }],
+    ]);
+  });
+
+  test('an unknown task state or a malformed task id is DAEMON_BAD_RESPONSE; a refusal keeps its code', async (t) => {
+    const options = fixture(t);
+    await startDaemon(t, options, () => ({}), {
+      submit: () => ({ taskId: 'task-1' }),
+      status: () => ({ state: 'maybe' }),
+      end: () => { throw Object.assign(new Error('The transcript could not be posted'), { code: 'VOICE_CALL_POST_FAILED' }); },
+    });
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    const callId = 'AbCdEfGhIjKlMnOpQrStUv';
+    await assert.rejects(client.submitTask({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'DAEMON_BAD_RESPONSE');
+    await assert.rejects(client.taskStatus({ callId, taskId: 't1' }), (err) => err.code === 'DAEMON_BAD_RESPONSE');
+    await assert.rejects(client.endCall({ callId, transcript: '', reason: 'idle' }), (err) => err.code === 'VOICE_CALL_POST_FAILED');
   });
 
   test('after a daemon restart with a new secret the client re-reads the file and succeeds', async (t) => {

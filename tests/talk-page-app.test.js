@@ -87,7 +87,7 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -104,6 +104,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   const sessions = [];
   const stoppedTracks = [];
   const audioContexts = [];
+  const intervals = [];
 
   const fetch = async (url, init = {}) => {
     if (!init.body) {
@@ -190,6 +191,9 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       return timer;
     },
     clearTimeout: (timer) => { if (timer) timer.fn = null; },
+    // The heartbeat is recorded, not run.
+    setInterval: (fn, ms) => { intervals.push({ fn, ms, cleared: false }); return intervals.length; },
+    clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
     AudioContext: FakeAudioContext,
     ElevenLabsClient,
     addEventListener() {},
@@ -203,7 +207,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
   return {
     el: (id) => elements.get(id),
-    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels,
+    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals,
     paths: () => requests.map((r) => r.url),
     // The image shown in the portal (the one with the "on" class).
     face: () => {
@@ -231,7 +235,10 @@ describe('voice call page: automatic start', () => {
     assert.equal(page.micCalls.length, 1, 'the page asks for the microphone itself');
     assert.equal(page.sessions.length, 1);
     assert.equal(page.sessions[0].conversationToken, 'conv-token');
-    assert.equal(page.sessions[0].customLlmExtraBody.callId, 'call-1');
+    // ElevenLabs gets the callRef, never the callId the page's own requests carry.
+    assert.deepEqual({ ...page.sessions[0].customLlmExtraBody }, { callRef: 'ref-1' });
+    // While live the page sends its heartbeat every 30 s.
+    assert.deepEqual(page.intervals.map((i) => [i.ms, i.cleared]), [[30_000, false]]);
     assert.equal(page.el('state').textContent, 'Listening');
     assert.equal(page.el('orbButton').disabled, true);
     assert.equal(page.el('end').disabled, false);

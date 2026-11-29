@@ -39,9 +39,14 @@ describe('captions and results', () => {
     assert.equal(L.captionText('Привет, как дела?'), 'Привет, как дела?');
   });
 
-  test('the talker gets the result text with the task, or a failure note', () => {
-    assert.equal(L.resultContext({ taskId: 't1', task: 'orders', state: 'done', result: 'Twelve orders.' }), 'Result of task t1 ("orders"): Twelve orders.');
-    assert.match(L.resultContext({ taskId: 't2', task: 'x', state: 'failed', error: 'its status was lost' }), /^Task t2 \("x"\) failed: its status was lost\./);
+  test('the page sends only the marker: the talk service owns the result text', () => {
+    // A contextual update's place in the custom-LLM history is undocumented;
+    // it could reach the talker as the caller's own words.
+    assert.equal(L.resultContext, undefined);
+    assert.equal(L.resultMarker('t3'), '⟦result:t3⟧');
+    const app = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'voice-call', 'web', 'app.js'), 'utf8');
+    assert.doesNotMatch(app, /sendContextualUpdate/);
+    assert.match(app, /customLlmExtraBody: \{ callRef: started\.callRef \}/);
   });
 
   test('a result waits for a listening talker, no pending answer, and 600 ms of user quiet', () => {
@@ -259,8 +264,15 @@ describe('page files', () => {
     assert.match(ask, /if \(s\.attempt !== attempt\) return/);
   });
 
-  test('the session passes the callId as custom LLM extra body and only its two client tools', () => {
-    assert.match(app, /customLlmExtraBody: \{ callId: started\.callId \}/);
+  test('the session passes the callRef (never the callId) as custom LLM extra body and only its two client tools', () => {
+    assert.match(app, /customLlmExtraBody: \{ callRef: started\.callRef \}/);
+    assert.doesNotMatch(app, /customLlmExtraBody: \{[^}]*callId/);
+  });
+
+  test('a heartbeat the talk service answers 404 ends the call on the page', () => {
+    // After a talk-service restart or its own end of the call, every further
+    // turn would go unanswered while the page still looked live.
+    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\('The call has ended\.'\)/);
     assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);
     assert.match(app, /connectionType: 'webrtc'/);
   });

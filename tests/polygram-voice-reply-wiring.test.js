@@ -135,7 +135,17 @@ describe('voice reply wiring in handleMessage', () => {
 describe('voice reply wiring in main', () => {
   test('the channels dispatcher reports delivered final replies to the voice state', () => {
     const d = SRC.slice(SRC.indexOf('const channelsToolDispatcher = createChannelsToolDispatcher({'));
-    assert.match(d.slice(0, 4000), /onFinalReplyDelivered: \(info\) => voiceReplies\?\.onFinalReplyDelivered\(info\)/);
+    const wired = d.slice(0, 4000);
+    assert.match(wired, /onFinalReplyDelivered: \(info\) => \{[\s\S]*?try \{ voiceReplies\?\.onFinalReplyDelivered\(info\); \} catch/);
+    // A live voice call's task captures the reply that answers its turn,
+    // whatever the voice-reply consumer does.
+    assert.match(wired, /try \{ voiceCallService\?\.onFinalReplyDelivered\(info\); \} catch/);
+  });
+
+  test('a message folded into a running turn marks that session\'s voice-call tasks as mixed', () => {
+    const at = SRC.indexOf('if (steered.autosteered) {');
+    assert.ok(at > 0);
+    assert.match(SRC.slice(at, at + 600), /voiceCallService\?\.noteAutosteer\(sessionKey\);/);
   });
 
   test('without a TTS provider no synthesize function is wired, which keeps the feature off', () => {

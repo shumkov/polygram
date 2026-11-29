@@ -26,6 +26,7 @@
     "scripts/polygram-talk.js",
     "scripts/talk-agent-apply.js",
     "scripts/talk-persona-build.js",
+    "scripts/talk-llm-probe.js",
     "voice-call/web/",
     "voice-call/agent.json",
     "voice-call/ask-agent-tool.json",

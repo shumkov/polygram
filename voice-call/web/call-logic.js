@@ -42,14 +42,6 @@
     return `⟦result:${taskId}⟧`;
   }
 
-  /** The context the talker gets right before a result marker. */
-  function resultContext(item) {
-    if (item.state === 'done') {
-      return `Result of task ${item.taskId} ("${item.task}"): ${item.result}`;
-    }
-    return `Task ${item.taskId} ("${item.task}") failed: ${item.error || 'it could not be completed'}. Say so briefly; details are in the chat.`;
-  }
-
   /**
    * Whether a ready result may be handed to the talker now: the session is
    * connected, the talker is listening (not speaking, not about to answer
@@ -199,7 +191,7 @@
   }
 
   return {
-    parseLaunch, captionText, resultMarker, resultContext, canDeliver, isSpeech,
+    parseLaunch, captionText, resultMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
     QUIET_MS, THINKING_TIMEOUT_MS,

@@ -5,7 +5,7 @@
  * (voice-call/ask-agent-tool.json) and show_emotion
  * (voice-call/show-emotion-tool.json).
  *
- *   polygram-talk-agent --key-file <path> [--agent-id <id>]
+ *   polygram-talk-agent --key-file <path> --llm-secret-file <path> [--agent-id <id>]
  *        [--tool-id <name>=<id> ...] [--config voice-call/agent.json]
  *        [--tool <tool.json> ...] [--dry-run]
  *
@@ -14,24 +14,37 @@
  *
  * ElevenLabs keeps tools as workspace resources that an agent references by
  * id (prompt.tool_ids; the inline prompt.tools list is deprecated). So:
- *   1. each tool is updated in place (PATCH /v1/convai/tools/<id>) when it
+ *   1. when agent.json talks to a custom LLM, the secret ElevenLabs sends it
+ *      (as Authorization: Bearer) is the workspace secret named
+ *      `polygram_talk_llm`, updated when it exists
+ *      (PATCH /v1/convai/secrets/<id>), else created (POST
+ *      /v1/convai/secrets). Its value is read from --llm-secret-file, the
+ *      same file polygram-talk checks requests against
+ *      (POLYGRAM_TALK_LLM_SECRET_FILE); a missing file is created with a
+ *      fresh random secret (mode 0600). It goes first: the service reads
+ *      the file on every request, so a rotated value is refused until
+ *      ElevenLabs has it. prompt.custom_llm.api_key references it by id;
+ *   2. each tool is updated in place (PATCH /v1/convai/tools/<id>) when it
  *      is known (--tool-id, or the agent's own tool of that name), else
  *      created (POST /v1/convai/tools);
- *   2. the agent is created (POST /v1/convai/agents/create, without
+ *   3. the agent is created (POST /v1/convai/agents/create, without
  *      --agent-id; prints the id for POLYGRAM_TALK_AGENT_ID) or updated
  *      (PATCH /v1/convai/agents/<id>) with prompt.tool_ids = those tools;
- *   3. the agent and the tools are read back. The run fails unless the agent
- *      references every tool and each is the client tool of its name that
- *      does not wait for a response. client_tool_call is added to the
- *      client events when missing (the server's other defaults are kept).
+ *   4. the agent, the tools and the secret are read back. The run fails
+ *      unless the agent references every tool, each is the client tool of
+ *      its name that does not wait for a response, and the agent's custom
+ *      LLM is the URL from agent.json with that secret. client_tool_call is
+ *      added to the client events when missing (the server's other defaults
+ *      are kept).
  *
  * The key (ElevenAgents write) is read from the file and sent only in the
- * xi-api-key header; redirects are refused. --dry-run prints the requests
- * and sends nothing.
+ * xi-api-key header; redirects are refused. Neither the key nor the LLM
+ * secret is ever printed. --dry-run prints the requests and sends nothing.
  */
 
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -42,6 +55,8 @@ const RESOURCE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const KEY_SHAPE = /^[\x21-\x7E]{8,512}$/;
 const TIMEOUT_MS = 30_000;
 const MAX_ERROR_BODY_CHARS = 2000;
+const LLM_SECRET_NAME = 'polygram_talk_llm';
+const LLM_SECRET_SHAPE = /^[\x21-\x7E]{16,512}$/;
 
 function readKey(file) {
   const key = String(fs.readFileSync(file, 'utf8')).trim();
@@ -49,7 +64,43 @@ function readKey(file) {
   return key;
 }
 
-function createClient({ apiKey, fetchImpl = globalThis.fetch }) {
+/**
+ * The custom-LLM secret from its file, created (0600, a fresh random value)
+ * when it does not exist. polygram-talk refuses the file unless it is the
+ * service user's and owner-only, so the same rule holds here.
+ */
+function readOrCreateLlmSecret(file) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('--llm-secret-file must be an absolute path');
+  try {
+    const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.writeFileSync(fd, `${crypto.randomBytes(32).toString('hex')}\n`); } finally { fs.closeSync(fd); }
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw new Error(`Cannot create the LLM secret file: ${err.code || err.message}`);
+  }
+  // Checked on the open file, not the path: a link swapped in between is
+  // never followed. The service refuses a file another user owns, so an
+  // apply run as root would only break the calls.
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW); } catch (err) {
+    throw new Error(`Cannot open the LLM secret file without following a link: ${err.code || err.message}`);
+  }
+  let secret;
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error('The LLM secret file is not a regular file');
+    if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+      throw new Error('The LLM secret file must be owned by the user running this (the talk service\'s user)');
+    }
+    if ((stat.mode & 0o077) !== 0) throw new Error('The LLM secret file must be mode 0600');
+    secret = String(fs.readFileSync(fd, 'utf8')).trim();
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!LLM_SECRET_SHAPE.test(secret)) throw new Error('The LLM secret file does not hold one printable token of 16 to 512 characters');
+  return secret;
+}
+
+function createClient({ apiKey, fetchImpl = globalThis.fetch, hidden = [] }) {
   return async function request(method, urlPath, body) {
     const res = await fetchImpl(`${API}${urlPath}`, {
       method,
@@ -66,7 +117,9 @@ function createClient({ apiKey, fetchImpl = globalThis.fetch }) {
     if (!res.ok) {
       // ElevenLabs explains a rejected config in the body; show it, without
       // the key should it ever be echoed.
-      const detail = text.split(apiKey).join('‹key›').slice(0, MAX_ERROR_BODY_CHARS);
+      let detail = text.split(apiKey).join('‹key›');
+      for (const secret of hidden) if (secret) detail = detail.split(secret).join('‹secret›');
+      detail = detail.slice(0, MAX_ERROR_BODY_CHARS);
       throw Object.assign(new Error(`${method} ${urlPath} failed: HTTP ${res.status}\n${detail}`), { status: res.status });
     }
     return text ? JSON.parse(text) : {};
@@ -75,6 +128,25 @@ function createClient({ apiKey, fetchImpl = globalThis.fetch }) {
 
 const agentPath = (id) => `/v1/convai/agents/${encodeURIComponent(id)}`;
 const toolPath = (id) => `/v1/convai/tools/${encodeURIComponent(id)}`;
+const secretPath = (id) => `/v1/convai/secrets/${encodeURIComponent(id)}`;
+
+/** The custom LLM agent.json asks for, or null for a built-in model. */
+const customLlmOf = (config) => (config?.conversation_config?.agent?.prompt?.llm === 'custom-llm'
+  ? config.conversation_config.agent.prompt.custom_llm || null : null);
+
+// The workspace secret ElevenLabs sends to the custom LLM: updated in place
+// when one of that name exists, else created.
+async function applyLlmSecret(request, value) {
+  const listed = await request('GET', `/v1/convai/secrets?search=${encodeURIComponent(LLM_SECRET_NAME)}&include_dependencies=false`);
+  const found = (listed?.secrets || []).find((secret) => secret?.name === LLM_SECRET_NAME);
+  if (found) {
+    const id = checkId(found.secret_id, 'The stored LLM secret id');
+    await request('PATCH', secretPath(id), { type: 'update', name: LLM_SECRET_NAME, value });
+    return { secretId: id, created: false };
+  }
+  const made = await request('POST', '/v1/convai/secrets', { type: 'new', name: LLM_SECRET_NAME, value });
+  return { secretId: checkId(made?.secret_id, 'The created LLM secret id'), created: true };
+}
 
 function checkId(id, what) {
   if (typeof id !== 'string' || !RESOURCE_ID.test(id)) throw new Error(`${what} is missing or malformed`);
@@ -112,6 +184,9 @@ function summarize(agent, tools) {
     name: agent?.name,
     llm: prompt.llm,
     custom_llm: prompt.custom_llm?.url ?? null,
+    custom_llm_model: prompt.custom_llm?.model_id ?? null,
+    custom_llm_secret: prompt.custom_llm?.api_key?.secret_id ?? null,
+    backup_llm: prompt.backup_llm_config?.preference ?? null,
     language: cc.agent?.language,
     language_presets: Object.keys(cc.language_presets || {}),
     built_in_tools: Object.entries(prompt.built_in_tools || {}).filter(([, v]) => v).map(([k]) => k),
@@ -134,13 +209,20 @@ function summarize(agent, tools) {
  * @param {object[]} opts.tools  tool files ({ tool_config }), each with its own name
  * @param {?string} [opts.agentId]
  * @param {Object<string, string>} [opts.toolIds]  known tool ids by tool name
+ * @param {?string} [opts.llmSecret]  the custom-LLM secret value; required
+ *   when agent.json talks to a custom LLM
  * @param {Function} opts.request  createClient's request
- * @returns {Promise<{ agentId, toolIds, created, summary, warnings }>}
+ * @returns {Promise<{ agentId, toolIds, secretId, secretCreated, created, summary, warnings }>}
  */
-async function applyAgent({ config, tools, agentId = null, toolIds = {}, request }) {
+async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecret = null, request }) {
   if (config?.conversation_config?.agent?.prompt?.tools) {
     throw new Error('agent.json must not list inline prompt.tools: the client tools come from their own tool files');
   }
+  const customLlm = customLlmOf(config);
+  if (customLlm && (typeof customLlm.url !== 'string' || !customLlm.url.startsWith('https://'))) {
+    throw new Error('agent.json custom_llm.url must be an https URL');
+  }
+  if (customLlm && !llmSecret) throw new Error('--llm-secret-file is required: agent.json talks to a custom LLM');
   const names = tools.map((t) => t?.tool_config?.name);
   if (names.some((n) => typeof n !== 'string' || !n) || new Set(names).size !== names.length) {
     throw new Error('Every tool file needs its own tool_config.name');
@@ -150,6 +232,12 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, request
     if (!names.includes(name)) throw new Error(`--tool-id ${name}=…: there is no tool named ${name}`);
     checkId(id, `--tool-id ${name}`);
   }
+
+  // The secret goes first. The talk service reads the secret file on every
+  // request, so a rotated file is live at once: until ElevenLabs has the new
+  // value every call is refused, and a failed tool update must not extend
+  // that.
+  const secret = customLlm ? await applyLlmSecret(request, llmSecret) : null;
 
   const known = { ...(agentId ? await findAgentTools(request, agentId) : {}), ...toolIds };
   const ids = {};
@@ -165,6 +253,7 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, request
 
   const body = structuredClone(config);
   body.conversation_config.agent.prompt.tool_ids = names.map((n) => ids[n]);
+  if (secret) body.conversation_config.agent.prompt.custom_llm.api_key = { secret_id: secret.secretId };
   let agent;
   try {
     if (agentId) {
@@ -190,6 +279,12 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, request
     warnings.push('ElevenLabs did not report client_events; check in the dashboard that client_tool_call is sent to the client.');
   }
 
+  // Only the caller ends a call. agent.json clears end_call with null (a
+  // PATCH merges, so leaving it out would keep an agent's earlier one).
+  if (stored?.conversation_config?.agent?.prompt?.built_in_tools?.end_call) {
+    throw new Error(`ElevenLabs kept the end_call tool on agent ${agent}: only the caller ends a call. Remove it in the dashboard and run again.`);
+  }
+
   const storedIds = stored?.conversation_config?.agent?.prompt?.tool_ids || [];
   const storedTools = [];
   for (const tool of tools) {
@@ -204,19 +299,37 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, request
     storedTools.push(storedTool);
   }
 
-  return { agentId: agent, toolIds: ids, created: agentId === null, summary: summarize(stored, storedTools), warnings };
+  if (secret) {
+    const prompt = stored?.conversation_config?.agent?.prompt || {};
+    if (prompt.llm !== 'custom-llm' || prompt.custom_llm?.url !== customLlm.url
+      || prompt.custom_llm?.api_key?.secret_id !== secret.secretId) {
+      throw new Error(`Agent ${agent} does not use the custom LLM as sent: llm ${prompt.llm}, url ${prompt.custom_llm?.url ?? 'none'},`
+        + ` secret ${prompt.custom_llm?.api_key?.secret_id ?? 'none'} (expected ${secret.secretId}).`);
+    }
+    const storedSecret = await request('GET', secretPath(secret.secretId));
+    const users = storedSecret?.used_by?.agents;
+    if (!Array.isArray(users) || !users.some((user) => user?.id === agent)) {
+      warnings.push(`ElevenLabs does not list agent ${agent} among the users of secret ${secret.secretId} yet; check the agent's custom LLM in the dashboard.`);
+    }
+  }
+
+  return {
+    agentId: agent, toolIds: ids, secretId: secret?.secretId ?? null, secretCreated: secret?.created ?? false,
+    created: agentId === null, summary: summarize(stored, storedTools), warnings,
+  };
 }
 
 function parseArgs(argv) {
   const root = path.join(__dirname, '..', 'voice-call');
   const args = {
     config: path.join(root, 'agent.json'), tools: [],
-    agentId: null, toolIds: {}, keyFile: null, dryRun: false,
+    agentId: null, toolIds: {}, keyFile: null, llmSecretFile: null, dryRun: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
     else if (a === '--key-file') args.keyFile = argv[++i];
+    else if (a === '--llm-secret-file') args.llmSecretFile = argv[++i];
     else if (a === '--agent-id') args.agentId = argv[++i];
     else if (a === '--tool-id') {
       const value = String(argv[++i] || '');
@@ -246,14 +359,20 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
     const agentStep = args.agentId ? `PATCH ${API}${agentPath(args.agentId)}` : `POST ${API}/v1/convai/agents/create`;
     const body = structuredClone(config);
     body.conversation_config.agent.prompt.tool_ids = tools.map((t) => `<${t.tool_config.name} tool id>`);
-    log(`Dry run, nothing sent.\n${steps.join('\n')}\n${agentStep}\n${JSON.stringify(body, null, 2)}`);
+    const secretStep = customLlmOf(config)
+      ? `PATCH ${API}/v1/convai/secrets/<id of ${LLM_SECRET_NAME}>, or POST ${API}/v1/convai/secrets if it does not exist (value from --llm-secret-file, not shown)\n`
+      : '';
+    if (secretStep) body.conversation_config.agent.prompt.custom_llm.api_key = { secret_id: `<${LLM_SECRET_NAME} secret id>` };
+    log(`Dry run, nothing sent.\n${steps.join('\n')}\n${secretStep}${agentStep}\n${JSON.stringify(body, null, 2)}`);
     return null;
   }
   if (!args.keyFile) throw new Error('--key-file is required (an ElevenLabs key with ElevenAgents write)');
-  const request = createClient({ apiKey: readKey(args.keyFile), fetchImpl });
-  const result = await applyAgent({ config, tools, agentId: args.agentId, toolIds: args.toolIds, request });
+  const llmSecret = customLlmOf(config) ? readOrCreateLlmSecret(args.llmSecretFile) : null;
+  const request = createClient({ apiKey: readKey(args.keyFile), fetchImpl, hidden: [llmSecret] });
+  const result = await applyAgent({ config, tools, agentId: args.agentId, toolIds: args.toolIds, llmSecret, request });
   const attached = Object.entries(result.toolIds).map(([name, id]) => `${name} ${id}`).join(', ');
-  log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with tools ${attached}. ElevenLabs now stores:`);
+  log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with tools ${attached}`
+    + `${result.secretId ? ` and custom-LLM secret ${result.secretId} (${result.secretCreated ? 'created' : 'updated'})` : ''}. ElevenLabs now stores:`);
   log(JSON.stringify(result.summary, null, 2));
   for (const w of result.warnings) log(`Warning: ${w}`);
   if (result.created) log(`Set POLYGRAM_TALK_AGENT_ID=${result.agentId} for polygram-talk.`);
@@ -267,4 +386,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { applyAgent, createClient, summarize, main };
+module.exports = { applyAgent, createClient, summarize, main, readOrCreateLlmSecret, LLM_SECRET_NAME };
