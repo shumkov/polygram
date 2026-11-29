@@ -48,6 +48,17 @@ describe('voice-call/agent.json', () => {
     for (const [name, value] of Object.entries(cc.agent.prompt.built_in_tools)) assert.equal(value.params.system_tool_type, name);
   });
 
+  test('a result is spoken as its substance, never as only "it is in the chat"', () => {
+    // Ivan, 2026-11-29: asked about his tasks, the talker said it was
+    // writing them to him and gave no gist.
+    const prompt = cc.agent.prompt.prompt;
+    assert.match(prompt, /say its substance out loud in one or two short sentences, in the language Ivan is speaking/);
+    assert.match(prompt, /for a list, name the top two or three items by their key words and say how many more there are/);
+    assert.match(prompt, /Then add that the details are in the chat\./);
+    assert.match(prompt, /Never answer a result with only "I'm sending it to you" or "it's in the chat"\./);
+    assert.doesNotMatch(prompt, /Tell Ivan the result in one or two sentences and say the details are in the chat/, 'the old rule, which allowed no gist');
+  });
+
   test('only Ivan ends a call: the agent has no end_call, no silence hang-up, and the prompt never tells it to end the call', () => {
     // Ivan, 2026-11-29: the talker wished him luck after a task and hung up.
     // A call ends on his End button, on leaving the app, or on the talk
