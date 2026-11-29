@@ -17,16 +17,24 @@
  *   POLYGRAM_TALK_PORT                default 8790
  *   POLYGRAM_TALK_AGENT_ID            required  the ElevenLabs agent id
  *   POLYGRAM_TALK_ELEVENLABS_KEY_FILE required  ElevenLabs key file (ElevenAgents read)
+ *   POLYGRAM_TALK_LLM_SECRET_FILE     the custom-LLM secret ElevenLabs sends (absolute,
+ *                                     owner-only); unset, the custom-LLM endpoint answers 503
+ *   POLYGRAM_TALK_CLIPROXY_CONFIG     default /etc/polygram/<bot>-claude-proxy.json
+ *   POLYGRAM_TALK_LLM_MODEL           default claude-haiku-5-5
  *   POLYGRAM_TALK_STUB_TASKS          "1" enables the stub: canned task results (lib/talk/stub-tasks.js)
  *   POLYGRAM_TALK_PERSONA_DIR         optional, absolute: the bot's persona for the call screen
  *                                     (lib/talk/persona.js); without it the page shows the orb
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
+ *
+ * The talker prompt is `prompt.prompt` of voice-call/agent.json, the text the
+ * ElevenLabs agent stores too.
  *
  * See docs/voice-call-setup.md.
  */
 
 'use strict';
 
+const fs = require('fs');
 const net = require('net');
 const path = require('path');
 
@@ -40,6 +48,8 @@ const { createTalkServer } = require('../lib/talk/server');
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8790;
 const STATIC_DIR = path.join(__dirname, '..', 'voice-call', 'web');
+const AGENT_CONFIG = path.join(__dirname, '..', 'voice-call', 'agent.json');
+const MODEL_SHAPE = /^[A-Za-z0-9._:()-]{1,80}$/;
 
 function fail(message) {
   console.error(`[talk] ${message}`);
@@ -63,7 +73,22 @@ function readSettings(env) {
   if (env.POLYGRAM_TALK_PERSONA_DIR) {
     try { persona = loadPersona(env.POLYGRAM_TALK_PERSONA_DIR); } catch (err) { fail(`POLYGRAM_TALK_PERSONA_DIR: ${err.message}`); }
   }
-  return { botName, host, port, agentId, apiKeyFile, stub, persona };
+  const llmSecretFile = env.POLYGRAM_TALK_LLM_SECRET_FILE || null;
+  if (llmSecretFile && !path.isAbsolute(llmSecretFile)) fail('POLYGRAM_TALK_LLM_SECRET_FILE must be an absolute path');
+  const cliproxyConfigFile = env.POLYGRAM_TALK_CLIPROXY_CONFIG || `/etc/polygram/${botName}-claude-proxy.json`;
+  if (!path.isAbsolute(cliproxyConfigFile)) fail('POLYGRAM_TALK_CLIPROXY_CONFIG must be an absolute path');
+  const model = env.POLYGRAM_TALK_LLM_MODEL || undefined;
+  if (model && !MODEL_SHAPE.test(model)) fail('POLYGRAM_TALK_LLM_MODEL is not a model name');
+  return { botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model };
+}
+
+function readTalkerPrompt() {
+  let prompt;
+  try { prompt = JSON.parse(fs.readFileSync(AGENT_CONFIG, 'utf8'))?.conversation_config?.agent?.prompt?.prompt; } catch {
+    fail(`cannot read ${AGENT_CONFIG}`);
+  }
+  if (typeof prompt !== 'string' || !prompt.trim()) fail('voice-call/agent.json has no talker prompt');
+  return prompt;
 }
 
 function main() {
@@ -74,21 +99,34 @@ function main() {
   } catch (err) {
     fail(err.message);
   }
-  const { server } = createTalkServer({
+  const llm = settings.llmSecretFile ? {
+    secretFile: settings.llmSecretFile,
+    cliproxyConfigFile: settings.cliproxyConfigFile,
+    prompt: readTalkerPrompt(),
+    model: settings.model,
+  } : null;
+  const { server, shutdown } = createTalkServer({
     staticDir: STATIC_DIR,
     daemon: createDaemonClient({ botName: settings.botName }),
     minter,
     stubTasks: settings.stub ? createStubTasks() : null,
     persona: settings.persona,
+    llm,
   });
   server.on('error', (err) => fail(`listen failed: ${err.code || err.message}`));
   server.listen(settings.port, settings.host, () => {
     const shown = net.isIPv6(settings.host) ? `[${settings.host}]` : settings.host;
-    console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''}`);
+    console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}`
+      + `${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''} llm=${llm ? 'on' : 'off'}`);
   });
+  let stopping = false;
+  // Open calls end and their transcripts go to the daemon before exit.
   const stop = () => {
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 5_000).unref();
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    setTimeout(() => process.exit(0), 10_000).unref();
+    shutdown(8_000).finally(() => process.exit(0));
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

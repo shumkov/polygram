@@ -36,6 +36,9 @@ test('polygram-talk refuses to start without a valid bot, key file path, agent i
     // A broken persona shows at start, not as a broken screen in a call.
     [{ ...VALID, POLYGRAM_TALK_PERSONA_DIR: 'relative/persona' }, /POLYGRAM_TALK_PERSONA_DIR: the persona directory must be an absolute path/],
     [{ ...VALID, POLYGRAM_TALK_PERSONA_DIR: path.join(os.tmpdir(), 'no-such-persona-dir-xyz') }, /POLYGRAM_TALK_PERSONA_DIR: .*does not exist/],
+    [{ ...VALID, POLYGRAM_TALK_LLM_SECRET_FILE: 'talk-llm.secret' }, /POLYGRAM_TALK_LLM_SECRET_FILE must be an absolute path/],
+    [{ ...VALID, POLYGRAM_TALK_LLM_SECRET_FILE: '/x/s', POLYGRAM_TALK_CLIPROXY_CONFIG: 'proxy.json' }, /POLYGRAM_TALK_CLIPROXY_CONFIG/],
+    [{ ...VALID, POLYGRAM_TALK_LLM_MODEL: 'claude haiku; rm' }, /POLYGRAM_TALK_LLM_MODEL/],
   ];
   for (const [env, reason] of cases) {
     const out = run(env);
