@@ -25,9 +25,17 @@ const verify = (initData, opts = {}) => verifyInitData(initData, BOT_TOKEN, { no
 const rejectsWith = (fn, code) => assert.throws(fn, (err) => err.code === code);
 
 describe('voice call initData check', () => {
-  test('valid initData from the operator returns the signed user id and start_param', () => {
+  test('valid initData from the operator returns the signed user id, first name and start_param', () => {
     const out = verify(signInitData(fields({ start_param: 'tok' }), BOT_TOKEN));
-    assert.deepEqual(out, { userId: '42', authDate: Number(authDate(60_000)) * 1000, startParam: 'tok' });
+    assert.deepEqual(out, { userId: '42', firstName: 'Ivan', authDate: Number(authDate(60_000)) * 1000, startParam: 'tok' });
+  });
+
+  test('the first name names the caller in the transcript: trimmed, one line, at most 64 characters, else null', () => {
+    const named = (u) => verify(signInitData(fields({ user: JSON.stringify(u) }), BOT_TOKEN)).firstName;
+    assert.equal(named({ id: 42, first_name: '  Ivan\n  Shumkov ' }), 'Ivan Shumkov');
+    assert.equal(named({ id: 42, first_name: 'x'.repeat(100) }).length, 64);
+    assert.equal(named({ id: 42 }), null);
+    assert.equal(named({ id: 42, first_name: '   ' }), null);
   });
 
   test('missing start_param is reported as null, not as an empty token', () => {
