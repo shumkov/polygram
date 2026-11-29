@@ -267,6 +267,12 @@ describe('page files', () => {
   test('the session passes the callRef (never the callId) as custom LLM extra body and only its two client tools', () => {
     assert.match(app, /customLlmExtraBody: \{ callRef: started\.callRef \}/);
     assert.doesNotMatch(app, /customLlmExtraBody: \{[^}]*callId/);
+  });
+
+  test('a heartbeat the talk service answers 404 ends the call on the page', () => {
+    // After a talk-service restart or its own end of the call, every further
+    // turn would go unanswered while the page still looked live.
+    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\('The call has ended\.'\)/);
     assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);
     assert.match(app, /connectionType: 'webrtc'/);
   });

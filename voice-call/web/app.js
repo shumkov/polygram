@@ -381,7 +381,12 @@
       s.phase = 'live';
       tg.confirmClose(true);
       s.pingTimer = setInterval(() => {
-        if (s.callId) api('api/call/ping', { callId: s.callId }).catch(() => {});
+        if (!s.callId) return;
+        api('api/call/ping', { callId: s.callId }).catch((e) => {
+          // The talk service no longer has the call (it restarted, or ended
+          // the call): every further turn would go unanswered.
+          if (mine() && e && e.status === 404) finish('The call has ended.');
+        });
       }, PING_MS);
       render();
       // The user left while the session was connecting.
