@@ -29,28 +29,31 @@ tokens). Set a usage cap on the account and keep auto top-up off.
 ```sh
 # preview, sends nothing
 polygram-talk-agent --dry-run
-# create the ask_agent tool and the agent; prints both ids
+# create the client tools and the agent; prints the ids
 polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key
-# later changes to voice-call/agent.json or ask-agent-tool.json
+# later changes to voice-call/agent.json or the tool files
 polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key --agent-id <id>
 ```
 
 (From a checkout: `node scripts/talk-agent-apply.js …`.) ElevenLabs keeps
 tools as workspace resources that an agent references by id, so the script
-first creates the `ask_agent` client tool from `voice-call/ask-agent-tool.json`
-(`POST /v1/convai/tools`; on a re-run with `--agent-id` it updates the
-agent's own `ask_agent` tool in place), then creates or updates the agent
-with `prompt.tool_ids` pointing at it.
+first creates the client tools `ask_agent` (`voice-call/ask-agent-tool.json`)
+and `show_emotion` (`voice-call/show-emotion-tool.json`, the face on the
+call screen) with `POST /v1/convai/tools`; on a re-run with `--agent-id` it
+updates the agent's own tools of those names in place and creates a missing
+one. Then it creates or updates the agent with `prompt.tool_ids` pointing at
+them.
 
-It then reads both back and fails unless the agent references the tool and
-the tool is the client tool `ask_agent` with `expects_response: false`. It
-prints what ElevenLabs stored: check `auth: true`, `record_voice: false`,
-`custom_llm_extra_body: true`, `llm: claude-haiku-4-5`,
-`language: ru`, `language_presets: ["en"]`, `ask_agent_tool`,
-`client_events` with `client_tool_call`. If ElevenLabs rejects a field, it
-prints ElevenLabs' explanation; adjust the JSON and run again. If the agent
-step fails after the tool was created, the message names the tool id: pass
-`--tool-id <id>` on the next run to reuse it.
+It then reads everything back and fails unless the agent references each
+tool and each is the client tool of its name with `expects_response:
+false`. It prints what ElevenLabs stored: check `auth: true`,
+`record_voice: false`, `custom_llm_extra_body: true`, `llm:
+claude-haiku-4-5`, `language: ru`, `language_presets: ["en"]`, `tools`
+(`ask_agent` and `show_emotion`), `client_events` with `client_tool_call`.
+If ElevenLabs rejects a field, it prints ElevenLabs' explanation; adjust the
+JSON and run again. If the agent step fails after the tools were created,
+the message names their ids: pass them on the next run as `--tool-id
+ask_agent=<id> --tool-id show_emotion=<id>`.
 
 Language rule: an agent whose primary language is English must use an
 English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the

@@ -29,6 +29,7 @@
     "voice-call/web/",
     "voice-call/agent.json",
     "voice-call/ask-agent-tool.json",
+    "voice-call/show-emotion-tool.json",
     "skills/",
     "commands/",
     ".claude-plugin/",
