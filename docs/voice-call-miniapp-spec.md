@@ -485,7 +485,12 @@ eviction, the per-call cap, three failures in a row, or service stop (open
 calls are handed over before exit, up to 8 s). Ending drops the call at once
 (later requests are 404) and sends IPC `call_end` with the transcript; while
 the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) or the post failed
-(`VOICE_CALL_POST_FAILED`) it is retried after 2, 5, 15, 30 and 60 s. When
+(`VOICE_CALL_POST_FAILED`) it is retried after 2, 5, 15, 30 and 60 s. With a
+state directory (`POLYGRAM_TALK_STATE_DIR`, else systemd's
+`$STATE_DIRECTORY`), each hand-over is first written there as one
+owner-only file (callId, reason, transcript), removed once delivered or
+refused, and one still pending at a stop is handed over at the next start
+(at most a day old). When
 ElevenLabs cannot mint a conversation token, or when the page ends a call
 that never talked (no custom-LLM request, no task: the page's automatic start
 stood down to the orb button because the WebView refused the microphone or

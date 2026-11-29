@@ -39,6 +39,7 @@ test('polygram-talk refuses to start without a valid bot, key file path, agent i
     [{ ...VALID, POLYGRAM_TALK_LLM_SECRET_FILE: 'talk-llm.secret' }, /POLYGRAM_TALK_LLM_SECRET_FILE must be an absolute path/],
     [{ ...VALID, POLYGRAM_TALK_LLM_SECRET_FILE: '/x/s', POLYGRAM_TALK_CLIPROXY_CONFIG: 'proxy.json' }, /POLYGRAM_TALK_CLIPROXY_CONFIG/],
     [{ ...VALID, POLYGRAM_TALK_LLM_MODEL: 'claude haiku; rm' }, /POLYGRAM_TALK_LLM_MODEL/],
+    [{ ...VALID, POLYGRAM_TALK_STATE_DIR: 'state' }, /POLYGRAM_TALK_STATE_DIR must be an absolute path/],
   ];
   for (const [env, reason] of cases) {
     const out = run(env);

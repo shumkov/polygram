@@ -166,6 +166,7 @@ is refused at start.
 | `POLYGRAM_TALK_LLM_SECRET_FILE` | `/home/shumabit/.config/polygram/talk-llm.secret` (absolute, the service user's, mode 0600); unset, the custom-LLM endpoint answers 503 |
 | `POLYGRAM_TALK_CLIPROXY_CONFIG` | default `/etc/polygram/<bot>-claude-proxy.json` (`enabled`, loopback `base_url`, `client_key`; root:shumabit 0640 is fine) |
 | `POLYGRAM_TALK_LLM_MODEL` | default `claude-haiku-5-5` |
+| `POLYGRAM_TALK_STATE_DIR` | where transcript hand-overs the daemon could not take yet survive a restart; default systemd's `$STATE_DIRECTORY` (set by `StateDirectory=polygram-talk`), else none |
 | `POLYGRAM_TALK_STUB_TASKS` | `1` only for tests (canned task results); unset, tasks go to the daemon |
 | `POLYGRAM_TALK_PERSONA_DIR` | optional, absolute: the bot's persona for the call screen (section 7); unset, the page shows the orb |
 | `POLYGRAM_IPC_DIR` | only if the daemon sets it |
@@ -196,6 +197,10 @@ Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
+# /var/lib/polygram-talk, writable under ProtectSystem=strict: transcript
+# hand-overs pending while the daemon is down survive a restart.
+StateDirectory=polygram-talk
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
@@ -203,7 +208,11 @@ WantedBy=multi-user.target
 
 It is not `PartOf` the bot's unit: a bot deploy leaves a call running, and
 the service follows the daemon's new IPC secret by itself. Restart it after
-`npm i -g polygram` so it serves the new page. Health: `GET /healthz` → `ok`
+`npm i -g polygram` so it serves the new page, once the daemon is back up:
+a call that ends while the daemon is away is handed over when it returns,
+and with a state directory also after the talk service restarts in between
+(`resuming hand-over` in the log). Without one, restart the daemon first and
+the talk service after it, or such a call's transcript is lost. Health: `GET /healthz` → `ok`
 (from the host: `curl http://172.18.0.1:3220/healthz`).
 Logs (`journalctl -u polygram-talk`) carry codes, timings and a 6-character
 call reference; never initData, tokens, keys or task text.

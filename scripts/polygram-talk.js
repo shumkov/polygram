@@ -21,6 +21,9 @@
  *                                     owner-only); unset, the custom-LLM endpoint answers 503
  *   POLYGRAM_TALK_CLIPROXY_CONFIG     default /etc/polygram/<bot>-claude-proxy.json
  *   POLYGRAM_TALK_LLM_MODEL           default claude-haiku-5-5
+ *   POLYGRAM_TALK_STATE_DIR           where transcript hand-overs the daemon could not take yet survive
+ *                                     a restart; default systemd's $STATE_DIRECTORY (StateDirectory=),
+ *                                     else none
  *   POLYGRAM_TALK_STUB_TASKS          "1" enables the stub: canned task results (lib/talk/stub-tasks.js)
  *   POLYGRAM_TALK_PERSONA_DIR         optional, absolute: the bot's persona for the call screen
  *                                     (lib/talk/persona.js); without it the page shows the orb
@@ -79,7 +82,9 @@ function readSettings(env) {
   if (!path.isAbsolute(cliproxyConfigFile)) fail('POLYGRAM_TALK_CLIPROXY_CONFIG must be an absolute path');
   const model = env.POLYGRAM_TALK_LLM_MODEL || undefined;
   if (model && !MODEL_SHAPE.test(model)) fail('POLYGRAM_TALK_LLM_MODEL is not a model name');
-  return { botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model };
+  const stateDir = env.POLYGRAM_TALK_STATE_DIR || env.STATE_DIRECTORY || null;
+  if (stateDir && !path.isAbsolute(stateDir)) fail('POLYGRAM_TALK_STATE_DIR must be an absolute path');
+  return { botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model, stateDir };
 }
 
 function readTalkerPrompt() {
@@ -112,6 +117,7 @@ function main() {
     stubTasks: settings.stub ? createStubTasks() : null,
     persona: settings.persona,
     llm,
+    stateDir: settings.stateDir ? path.join(settings.stateDir, 'handovers') : null,
   });
   server.on('error', (err) => fail(`listen failed: ${err.code || err.message}`));
   server.listen(settings.port, settings.host, () => {

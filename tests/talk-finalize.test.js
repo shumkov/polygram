@@ -41,3 +41,50 @@ test('a transcript longer than the daemon accepts keeps its newest whole lines',
   assert.ok(text.endsWith('Shumabit: the last word'));
   assert.ok(text.startsWith(`${'I'.repeat(64)}: `), 'it starts on a whole line');
 });
+
+test('a hand-over still pending when the service stops is retried at its next start, from the state directory', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-state-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // The daemon is away (a deploy): every attempt fails, then the service stops.
+  const away = createFinalizer({
+    daemon: { endCall: async () => { throw Object.assign(new Error('x'), { code: 'DAEMON_UNAVAILABLE' }); } },
+    setTimer: (fn) => setTimeout(fn, 60_000), stateDir: dir, logger: quiet,
+  });
+  void away.finalize({ callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [{ kind: 'caller', text: 'Сколько заказов?' }] }, 'page-end');
+  await away.drain(50);
+  // The next start finds it and hands it over.
+  const calls = [];
+  const next = createFinalizer({ daemon: { endCall: async (input) => { calls.push(input); return {}; } }, stateDir: dir, logger: quiet });
+  await next.resume();
+  assert.deepEqual(calls, [{ callId: 'AbCdEfGhIjKlMnOpQrStUv', transcript: 'Ivan: Сколько заказов?', reason: 'page-end' }]);
+  const again = createFinalizer({ daemon: { endCall: async (input) => { calls.push(input); return {}; } }, stateDir: dir, logger: quiet });
+  await again.resume();
+  assert.equal(calls.length, 1, 'a delivered hand-over is gone from the state directory');
+});
+
+test('the talk server hands over what its last run left pending when it starts', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { createTalkServer } = require('../lib/talk/server');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-state-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const left = createFinalizer({ daemon: { endCall: async () => { throw Object.assign(new Error('x'), { code: 'VOICE_CALL_POST_FAILED' }); } }, setTimer: (fn) => setTimeout(fn, 60_000), stateDir: dir, logger: quiet });
+  void left.finalize({ callId: 'AbCdEfGhIjKlMnOpQrStUv', turns: [{ kind: 'caller', text: 'hi' }] }, 'idle');
+  await left.drain(50);
+  assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).length, 1);
+  for (const f of fs.readdirSync(dir)) assert.equal(fs.statSync(path.join(dir, f)).mode & 0o777, 0o600, 'owner-only: it holds the callId and the transcript');
+  const calls = [];
+  const { server, resumed } = createTalkServer({
+    staticDir: path.join(__dirname, '..', 'voice-call', 'web'),
+    daemon: { endCall: async (input) => { calls.push(input); return {}; } },
+    minter: { mint: async () => 'x' }, stateDir: dir, logger: quiet,
+  });
+  t.after(() => server.close());
+  await resumed;
+  assert.deepEqual(calls.map((c) => [c.callId, c.reason, c.transcript]), [['AbCdEfGhIjKlMnOpQrStUv', 'idle', 'Caller: hi']]);
+  assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).length, 0);
+});
