@@ -27,6 +27,8 @@
   // How long a fresh AudioContext may take to start before the page counts
   // audio as blocked until a tap.
   const AUDIO_PROBE_MS = 500;
+  // How long the stage waits for the persona manifest before showing the orb.
+  const PERSONA_WAIT_MS = 2000;
   const MIC_NEEDED = 'Microphone access is needed. Allow it for Telegram and try again.';
 
   // ── Telegram Mini App bridge ─────────────────────────────────────────
@@ -154,18 +156,27 @@
     el.portal.hidden = false;
   }
 
-  // The stage stays hidden until this settles, so the orb never flashes
-  // before a persona replaces it. A missing or malformed manifest keeps
-  // the orb.
+  // The stage stays hidden until the page decides between the persona and
+  // the orb, so the orb never flashes before a persona replaces it. The
+  // decision is made once: by the manifest's answer, or as the orb when it
+  // takes longer than PERSONA_WAIT_MS (a manifest after that is ignored, so
+  // the screen never jumps). A missing or malformed manifest keeps the orb.
+  let stageDecided = false;
+  function decideStage(m) {
+    if (stageDecided) return;
+    stageDecided = true;
+    if (L.validPersona(m)) usePersona(m);
+    el.orbButton.classList.remove('loading');
+    render();
+  }
+
   async function loadPersona() {
     let m = null;
     try {
       const res = await fetch('persona/persona.json', { credentials: 'omit', cache: 'no-cache' });
       if (res.ok) m = await res.json();
     } catch (e) { m = null; }
-    if (L.validPersona(m)) usePersona(m);
-    el.orbButton.classList.remove('loading');
-    render();
+    decideStage(m);
   }
 
   function showEmotion(params) {
@@ -634,8 +645,7 @@
   if (!launch.initData) notice('Open this from Telegram: send /talk to the bot.');
   render();
   loadPersona();
-  // Never leave the stage hidden for long if the manifest request hangs.
-  setTimeout(() => el.orbButton.classList.remove('loading'), 2000);
+  setTimeout(() => decideStage(null), PERSONA_WAIT_MS);
   requestAnimationFrame(frame);
   if (launch.initData && launch.startToken && document.visibilityState !== 'hidden') startCall({ auto: true });
 }());

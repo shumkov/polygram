@@ -84,9 +84,10 @@ function permissionError() {
  * calls ('ok' or 'denied'); `audio` is what a fresh AudioContext does
  * ('running' or 'suspended', which never resumes without a tap);
  * `sessionError` makes startSession throw it; `persona` is the manifest the
- * service answers (null: 404, no persona); `taskState` what task status says.
+ * service answers (null: 404, no persona), held until releasePersona() when
+ * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -97,6 +98,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   let clock = 0;
   const status = { task: taskState };
   const levels = { input: 0, output: 0 };
+  let releasePersona = () => {};
+  const personaAnswered = personaHeld ? new Promise((resolve) => { releasePersona = resolve; }) : Promise.resolve();
   const micCalls = [];
   const sessions = [];
   const stoppedTracks = [];
@@ -105,6 +108,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   const fetch = async (url, init = {}) => {
     if (!init.body) {
       gets.push(url);
+      await personaAnswered;
       const found = url === 'persona/persona.json' && persona;
       return { ok: !!found, status: found ? 200 : 404, json: async () => (found ? JSON.parse(JSON.stringify(persona)) : { error: 'not-found' }) };
     }
@@ -207,6 +211,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       return on.length === 1 ? on[0].src : on.map((img) => img.src);
     },
     runTimers: () => { for (const timer of timers.splice(0)) timer.fn?.(); },
+    releasePersona: () => releasePersona(),
     // Runs animation frames 16 ms apart.
     runFrames: (n) => { for (let i = 0; i < n; i += 1) { clock += 16; for (const fn of frames.splice(0)) fn(clock); } },
   };
@@ -404,6 +409,19 @@ describe('voice call page: persona', () => {
     page.sessions[0].onModeChange({ mode: 'speaking' });
     page.runFrames(20);
     assert.ok(scale() > 1.02 && scale() <= 1.035, String(scale()));
+  });
+
+  test('a persona that answers after the stage was shown is ignored: the screen does not jump', async () => {
+    const page = openPage({ persona: PERSONA, personaHeld: true });
+    await settle();
+    assert.ok(page.el('orbButton').classList.contains('loading'), 'hidden while the manifest is on its way');
+    page.runTimers(); // the 2 s wait for the manifest is over
+    assert.ok(!page.el('orbButton').classList.contains('loading'));
+    page.releasePersona();
+    await settle();
+    assert.ok(!page.el('orbButton').classList.contains('persona'));
+    assert.equal(page.el('portal').hidden, true);
+    assert.equal(page.el('orb').width, 640);
   });
 
   test('without a persona, or with a malformed one, the page keeps the orb', async () => {
