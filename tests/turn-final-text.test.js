@@ -55,18 +55,24 @@ describe('turn index', () => {
 });
 
 describe('a job turn\'s final text', () => {
+  const text = (result, replies) => jobFinalText(result, replies).text;
+
   test('Codex: the report after the NO_REPLY rule', () => {
-    assert.equal(jobFinalText({ backend: 'codex', text: 'Twelve orders.' }), 'Twelve orders.');
-    assert.equal(jobFinalText({ backend: 'codex', text: 'NO_REPLY' }), '');
-    assert.equal(jobFinalText({ backend: 'codex', text: 'Twelve orders.\n\nNO_REPLY' }), 'Twelve orders.');
-    assert.equal(jobFinalText({ backend: 'codex', text: 'x', silent: 'no-reply' }), '');
+    assert.equal(text({ backend: 'codex', text: 'Twelve orders.' }), 'Twelve orders.');
+    assert.equal(text({ backend: 'codex', text: 'NO_REPLY' }), '');
+    assert.equal(text({ backend: 'codex', text: 'Twelve orders.\n\nNO_REPLY' }), 'Twelve orders.');
+    assert.equal(text({ backend: 'codex', text: 'x', silent: 'no-reply' }), '');
+  });
+
+  test('Codex: [redact:…] tags are stripped and their secrets returned, as for any reply', () => {
+    assert.deepEqual(jobFinalText({ backend: 'codex', text: 'Code [redact:4471-otter] set.' }), { text: 'Code  set.', redactions: ['4471-otter'] });
   });
 
   test('Claude CLI: only the final replies captured under the turn id; never the turn result\'s own text', () => {
     // The result text joins interim status replies and keeps raw markup.
     const result = { backend: 'cli', text: 'Checking… [redact:secret] recap', channelsAcknowledged: true };
-    assert.equal(jobFinalText(result, ['Twelve orders.', '  ', 'Two unpaid.']), 'Twelve orders.\n\nTwo unpaid.');
-    assert.equal(jobFinalText(result, []), '');
-    assert.equal(jobFinalText(null, ['x']), '');
+    assert.equal(text(result, ['Twelve orders.', '  ', 'Two unpaid.']), 'Twelve orders.\n\nTwo unpaid.');
+    assert.equal(text(result, []), '');
+    assert.equal(text(null, ['x']), '');
   });
 });

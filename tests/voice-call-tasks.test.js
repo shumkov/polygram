@@ -207,6 +207,14 @@ describe('result capture', () => {
     assert.ok(!status.result.includes('**') && !status.result.includes('https://') && !status.result.includes('|'));
   });
 
+  test('Codex: a secret the agent flagged with [redact:…] is never read out, and the tag neither', async (t) => {
+    const { status } = await runTask(t, async () => ({ outcome: 'succeeded', backend: 'codex', text: 'The door code is [redact:4471-purple-otter] and there are 12 orders. The code again: 4471-purple-otter.' }));
+    assert.equal(status.state, 'done');
+    assert.ok(!status.result.includes('4471-purple-otter'), status.result);
+    assert.ok(!status.result.includes('redact'), status.result);
+    assert.match(status.result, /12 orders/);
+  });
+
   test('Codex: an explicit NO_REPLY says nothing', async (t) => {
     const { status } = await runTask(t, async () => ({ outcome: 'succeeded', backend: 'codex', text: 'NO_REPLY' }));
     assert.deepEqual(status, { state: 'done', result: '' });
