@@ -273,8 +273,9 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   ripples out of the ring; the agent's voice (`getOutputVolume`) gives the
   ring a warm orange-red glow and the portrait a slight breathing scale.
   While a task is open the face is `working`, an arc runs round the ring and
-  the task chip shows. Otherwise the face is what the talker last showed
-  with `show_emotion` while it holds (until 4 s after the agent last spoke),
+  the task chip shows. Otherwise the face is what the talker showed with
+  `show_emotion` in its current reply (it ends with the user's next turn or
+  a delivered task result, at the latest 4 s after the agent last spoke),
   else `happy` in a call and `neutral` outside one. Faces cross-fade. The
   header shows the avatar and name. Everything is drawn inside the canvas
   (glow, ripples and arc end before its edge) and the stage is sized by both

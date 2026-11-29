@@ -115,20 +115,24 @@
   // page shows it itself while a task is open.
   const EMOTIONS = ['happy', 'laughing', 'shocked', 'neutral'];
   const FACES = ['happy', 'laughing', 'shocked', 'working', 'neutral'];
-  // An emotion holds until this long after the talker last spoke, so a laugh
-  // lasts through the reply it belongs to and then passes.
+  // An emotion belongs to the reply it was shown in: it ends when the user's
+  // next turn starts, and at the latest this long after the talker last
+  // spoke, so a laugh lasts through its reply and then passes.
   const EMOTION_HOLD_MS = 4000;
   const PERSONA_URL = /^persona\/[A-Za-z0-9][A-Za-z0-9._-]*\?v=[0-9a-f]+$/;
 
   /**
    * The persona's face now: working while a task is open, else the emotion
-   * the talker last showed while it holds, else happy in a call and neutral
-   * outside one.
+   * the talker showed in its current reply while it holds, else happy in a
+   * call and neutral outside one. userTurnAt is when the user's latest turn
+   * started: an emotion shown before it belongs to an earlier reply.
    */
-  function personaFace({ live, pendingTasks, emotion, emotionAt, lastSpeakingAt, now }) {
+  function personaFace({ live, pendingTasks, emotion, emotionAt, lastSpeakingAt, userTurnAt, now }) {
     if (!live) return 'neutral';
     if (pendingTasks > 0) return 'working';
-    if (EMOTIONS.includes(emotion) && now - Math.max(emotionAt || 0, lastSpeakingAt || 0) < EMOTION_HOLD_MS) return emotion;
+    const shownAt = emotionAt || 0;
+    if (EMOTIONS.includes(emotion) && shownAt > (userTurnAt || 0)
+      && now - Math.max(shownAt, lastSpeakingAt || 0) < EMOTION_HOLD_MS) return emotion;
     return 'happy';
   }
 

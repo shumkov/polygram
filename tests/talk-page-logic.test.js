@@ -161,6 +161,15 @@ describe('persona', () => {
     assert.equal(L.personaFace({ ...live, emotion: 'working', emotionAt: NOW }), 'happy');
   });
 
+  test('an emotion belongs to one reply: the user\'s next turn ends it, even if the talker keeps talking', () => {
+    // Laughed 6 s ago, the user spoke 2 s ago, the talker answers now: the
+    // new reply has not shown an emotion, so the face is happy again.
+    const laughed = { ...live, emotion: 'laughing', emotionAt: NOW - 6000, lastSpeakingAt: NOW - 100 };
+    assert.equal(L.personaFace({ ...laughed, userTurnAt: NOW - 2000 }), 'happy');
+    // An emotion shown after the user's turn is this reply's own.
+    assert.equal(L.personaFace({ ...laughed, emotionAt: NOW - 500, userTurnAt: NOW - 2000 }), 'laughing');
+  });
+
   test('the faces the page accepts are exactly the tool\'s enum', () => {
     const tool = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'show-emotion-tool.json'), 'utf8'));
     assert.deepEqual(L.EMOTIONS, tool.tool_config.parameters.properties.emotion.enum);

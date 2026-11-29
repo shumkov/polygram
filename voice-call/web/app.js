@@ -89,8 +89,9 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null,
-    // What the talker last showed with show_emotion, and when it last spoke.
-    emotion: null, emotionAt: 0, lastSpeakingAt: 0,
+    // What the talker last showed with show_emotion, when it last spoke, and
+    // when the user's latest turn started (it ends the previous emotion).
+    emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
     // Bumped by every start and every end. A step that awaited something
     // checks it is still current, so an ended call's late answers (its
     // start, a task id, a result) never reach the next call.
@@ -125,7 +126,7 @@
     if (!m) return;
     const url = m.images[L.personaFace({
       live: s.phase === 'live', pendingTasks: s.pending.size,
-      emotion: s.emotion, emotionAt: s.emotionAt, lastSpeakingAt: s.lastSpeakingAt, now,
+      emotion: s.emotion, emotionAt: s.emotionAt, lastSpeakingAt: s.lastSpeakingAt, userTurnAt: s.userTurnAt, now,
     })];
     if (url === persona.shown) return;
     persona.shown = url;
@@ -264,6 +265,8 @@
       s.conversation.sendContextualUpdate(L.resultContext(item));
       s.conversation.sendUserMessage(L.resultMarker(item.taskId));
       s.thinkingSince = now;
+      // The result starts a new reply, like a user turn.
+      s.userTurnAt = now;
     } catch (e) {
       s.ready.unshift(item);
     }
@@ -389,7 +392,11 @@
         onMessage: ({ message, role }) => {
           if (!mine()) return;
           addCaption(role, message);
-          if (role === 'user' && L.captionText(message)) { s.thinkingSince = Date.now(); render(); }
+          if (role === 'user' && L.captionText(message)) {
+            s.thinkingSince = Date.now();
+            s.userTurnAt = s.thinkingSince;
+            render();
+          }
         },
       });
     } catch (e) {

@@ -363,6 +363,23 @@ describe('voice call page: persona', () => {
     assert.equal(page.face(), urls.neutral, 'neutral falls back to the happy image');
   });
 
+  test('the user\'s next turn ends the emotion of the previous reply', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    const session = page.sessions[0];
+    session.clientTools.show_emotion({ emotion: 'laughing' });
+    session.onModeChange({ mode: 'speaking' });
+    page.levels.output = 0.5;
+    page.runFrames(5);
+    assert.equal(page.face(), urls.laughing);
+    // The user answers; the talker starts its next reply without an emotion.
+    session.onModeChange({ mode: 'listening' });
+    session.onMessage({ role: 'user', message: 'And how many were returned?' });
+    session.onModeChange({ mode: 'speaking' });
+    page.runFrames(5);
+    assert.equal(page.face(), urls.happy);
+  });
+
   test('ending the call drops the emotion and shows the neutral face', async () => {
     const page = openPage({ persona: PERSONA });
     await settle();
