@@ -115,6 +115,15 @@ describe('custom LLM: who may use it', () => {
     assert.equal((await h.llm(body)).status, 200);
   });
 
+  test('a header without a known scheme logs as "other": its first word may be the secret', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, ['data: [DONE]\n\n']));
+    const h = await harness(t, { proxy });
+    assert.equal((await h.llm(h.request(asked('x')), { auth: `${SECRET} trailing` })).status, 401);
+    const line = h.logs.find((l) => l.includes('llm refused'));
+    assert.equal(line, '[talk] llm refused code=AUTH headers=authorization scheme=other');
+    assert.ok(!h.logs.join('\n').includes(SECRET.slice(0, 8)));
+  });
+
   test('an unknown call, or the page\'s callId in place of the callRef, is 404 and reaches nothing', async (t) => {
     const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'hi' }), 'data: [DONE]\n\n']));
     const h = await harness(t, { proxy });
