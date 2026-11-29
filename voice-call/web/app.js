@@ -428,9 +428,9 @@
     mixed.c = [lerpC(mixed.c[0], target.c[0], 0.08), lerpC(mixed.c[1], target.c[1], 0.08)];
 
     g.clearRect(0, 0, W, H);
-    const base = 150;
+    const base = L.ORB.BASE;
     const a = mixed.amp;
-    const glow = g.createRadialGradient(cx, cy, base * 0.6, cx, cy, base * 1.9 + a * 80);
+    const glow = g.createRadialGradient(cx, cy, base * 0.6, cx, cy, L.orbGlowRadius(a));
     glow.addColorStop(0, `rgba(${mixed.c[0]},${0.28 + a * 0.3})`);
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = glow;
@@ -439,9 +439,7 @@
     const N = 120;
     for (let i = 0; i <= N; i += 1) {
       const th = (i / N) * Math.PI * 2;
-      const wob = noise(t + th * 1.7, 1.4) * 6
-        + (userTalking ? noise(t * 3 + th * 5, 2.2) * a * 38 : noise(t * 2 + th * 3, 1.8) * a * 30);
-      const r = base * (1 + a * 0.22) + wob;
+      const r = L.orbRadius(th, t, a, userTalking);
       const x = cx + Math.cos(th) * r;
       const y = cy + Math.sin(th) * r;
       if (i) g.lineTo(x, y); else g.moveTo(x, y);

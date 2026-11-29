@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+// Layout check of the voice call page in headless Chrome at phone sizes,
+// portrait and landscape. For each size it opens the page the way Telegram
+// does (initData in the hash), lets the call start against a stub voice
+// client (by itself, else with a tap of the orb; the result says which), drives the orb at full voice level as the user and as Shumabit,
+// and checks that:
+//   - nothing the orb draws touches the canvas edge (a hard cut-off line);
+//   - the orb canvas lies inside the viewport, with no horizontal scroll;
+//   - the orb and the status line sit above the call buttons.
+// A screenshot of each size goes to --out.
+//
+// Not run by `npm test`: it needs a local Chrome (Playwright's
+// chrome-headless-shell works). No network: the page, its API and the
+// voice client are served from 127.0.0.1.
+//
+//   node scripts/spikes/talk-page-layout.mjs [--chrome <path>] [--out <dir>] [--web <dir>]
+//
+// Exit codes: 0 all sizes pass, 1 a check failed, 2 no Chrome found.
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SIZES = [[320, 568], [360, 740], [390, 844], [414, 896], [430, 932]];
+const SAMPLE_MS = 1500;
+const MAX_EDGE_ALPHA = 4;
+
+function arg(name, fallback = null) {
+  const i = process.argv.indexOf(name);
+  return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+}
+
+function findChrome() {
+  const explicit = arg('--chrome') || process.env.CHROME_BIN;
+  if (explicit) return explicit;
+  for (const base of [path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'), path.join(os.homedir(), '.cache', 'ms-playwright')]) {
+    let dirs = [];
+    try { dirs = fs.readdirSync(base).filter((d) => d.startsWith('chromium_headless_shell-')).sort().reverse(); } catch { continue; }
+    for (const d of dirs) {
+      for (const sub of fs.readdirSync(path.join(base, d))) {
+        const bin = path.join(base, d, sub, 'chrome-headless-shell');
+        if (fs.existsSync(bin)) return bin;
+      }
+    }
+  }
+  return null;
+}
+
+// Stands in for @elevenlabs/client: connects at once and reports the voice
+// level the check sets, as the user's (listening) or Shumabit's (speaking).
+const STUB_SDK = `
+window.ElevenLabsClient = { Conversation: { async startSession(options) {
+  window.__mode = 'listening';
+  window.__setMode = (mode) => { window.__mode = mode; options.onModeChange && options.onModeChange({ mode }); };
+  setTimeout(() => options.onConnect && options.onConnect({ conversationId: 'stub' }), 0);
+  return {
+    endSession: async () => {},
+    getInputVolume: () => (window.__mode === 'listening' ? 1 : 0),
+    getOutputVolume: () => (window.__mode === 'speaking' ? 1 : 0),
+    setMicMuted() {}, sendContextualUpdate() {}, sendUserMessage() {},
+  };
+} } };
+`;
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+
+function serve(webDir) {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'POST') {
+      const body = url.pathname === '/api/call/start'
+        ? { conversationToken: 'stub', callId: 'stub-call', chatLabel: 'Layout check' }
+        : { ended: true };
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      return;
+    }
+    if (url.pathname.endsWith('/lib.iife.js')) {
+      res.writeHead(200, { 'content-type': 'text/javascript' }).end(STUB_SDK);
+      return;
+    }
+    const file = path.join(webDir, url.pathname === '/' ? 'index.html' : url.pathname);
+    if (!file.startsWith(webDir) || !fs.existsSync(file)) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+function launchChrome(bin, profile) {
+  const child = spawn(bin, [
+    '--headless', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+    '--autoplay-policy=no-user-gesture-required', '--no-first-run', '--hide-scrollbars',
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  return new Promise((resolve, reject) => {
+    let err = '';
+    const timer = setTimeout(() => reject(new Error(`Chrome did not start: ${err.slice(-500)}`)), 15_000);
+    child.stderr.on('data', (chunk) => {
+      err += chunk;
+      const m = /DevTools listening on (ws:\/\/\S+)/.exec(err);
+      if (m) { clearTimeout(timer); resolve({ child, wsUrl: m[1] }); }
+    });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`Chrome exited ${code}: ${err.slice(-500)}`)); });
+  });
+}
+
+function cdp(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  let id = 0;
+  const pending = new Map();
+  const waiters = [];
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message)); else resolve(msg.result);
+    } else if (msg.method) {
+      for (const w of waiters.splice(0)) if (w.method === msg.method) w.resolve(msg.params); else waiters.push(w);
+    }
+  };
+  return new Promise((resolve) => {
+    ws.onopen = () => resolve({
+      send(method, params = {}, sessionId) {
+        id += 1;
+        ws.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
+        return new Promise((res, rej) => pending.set(id, { resolve: res, reject: rej }));
+      },
+      once(method) { return new Promise((res) => waiters.push({ method, resolve: res })); },
+      close() { ws.close(); },
+    });
+  });
+}
+
+// Runs in the page: waits for the live call, drives both voice modes at full
+// level and measures the canvas border and the layout.
+const PAGE_CHECK = `(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isLive = () => !document.getElementById('end').disabled;
+  for (let i = 0; i < 40 && !isLive(); i += 1) await wait(50);
+  let started = isLive() ? 'auto' : 'no';
+  if (!isLive()) {
+    document.getElementById('orbButton').click();
+    for (let i = 0; i < 60 && !isLive(); i += 1) await wait(50);
+    if (isLive()) started = 'tap';
+  }
+  const canvas = document.getElementById('orb');
+  const g = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  let edgeAlpha = 0, frames = 0;
+  for (const mode of ['listening', 'speaking']) {
+    if (window.__setMode) window.__setMode(mode);
+    const until = performance.now() + ${SAMPLE_MS};
+    while (performance.now() < until) {
+      await new Promise((r) => requestAnimationFrame(r));
+      for (const d of [g.getImageData(0, 0, W, 1), g.getImageData(0, H - 1, W, 1), g.getImageData(0, 0, 1, H), g.getImageData(W - 1, 0, 1, H)]) {
+        for (let k = 3; k < d.data.length; k += 4) if (d.data[k] > edgeAlpha) edgeAlpha = d.data[k];
+      }
+      frames += 1;
+    }
+  }
+  window.__setMode && window.__setMode('listening');
+  await wait(300);
+  const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+  const buttons = [...document.querySelectorAll('.bar .btn')].map(box);
+  return JSON.stringify({
+    started, frames, edgeAlpha,
+    viewport: { w: innerWidth, h: innerHeight },
+    scrollWidth: document.documentElement.scrollWidth,
+    orb: box(canvas),
+    state: box(document.getElementById('state')),
+    barTop: Math.min(...buttons.map((b) => b.top)),
+  });
+})()`;
+
+function judge(m) {
+  const fails = [];
+  if (m.started === 'no') fails.push('the call did not go live');
+  if (m.edgeAlpha > MAX_EDGE_ALPHA) fails.push(`orb drawing touches the canvas edge (alpha ${m.edgeAlpha})`);
+  if (m.orb.left < 0 || m.orb.top < 0 || m.orb.right > m.viewport.w + 0.5 || m.orb.bottom > m.viewport.h + 0.5) fails.push(`orb outside the viewport ${JSON.stringify(m.orb)}`);
+  if (m.scrollWidth > m.viewport.w) fails.push(`horizontal overflow ${m.scrollWidth} > ${m.viewport.w}`);
+  if (m.state.bottom > m.barTop + 0.5) fails.push(`orb and status (bottom ${m.state.bottom.toFixed(0)}) run under the buttons (top ${m.barTop.toFixed(0)})`);
+  return fails;
+}
+
+async function main() {
+  const chrome = findChrome();
+  if (!chrome) {
+    console.error('BLOCKED: no Chrome found; pass --chrome <path> or set CHROME_BIN');
+    process.exit(2);
+  }
+  const webDir = path.resolve(arg('--web', path.join(ROOT, 'voice-call', 'web')));
+  const out = path.resolve(arg('--out', fs.mkdtempSync(path.join(os.tmpdir(), 'talk-layout-'))));
+  fs.mkdirSync(out, { recursive: true });
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-layout-profile-'));
+  const server = await serve(webDir);
+  const { child, wsUrl } = await launchChrome(chrome, profile);
+  const browser = await cdp(wsUrl);
+  let failed = 0;
+  try {
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+    const send = (method, params) => browser.send(method, params, sessionId);
+    await send('Page.enable');
+    const initData = 'user=%7B%22id%22%3A1%7D&auth_date=1&start_param=LAYOUT&hash=00';
+    const base = `http://127.0.0.1:${server.address().port}/`;
+    const hash = `#tgWebAppData=${encodeURIComponent(initData)}`;
+    const sizes = SIZES.flatMap(([w, h]) => [[w, h], [h, w]]);
+    for (const [w, h] of sizes) {
+      await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true });
+      const loaded = browser.once('Page.loadEventFired');
+      // A distinct query per size: a hash-only change would not reload.
+      await send('Page.navigate', { url: `${base}?size=${w}x${h}${hash}` });
+      await loaded;
+      const { result } = await send('Runtime.evaluate', { expression: PAGE_CHECK, awaitPromise: true, returnByValue: true });
+      const m = JSON.parse(result.value);
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      const file = path.join(out, `talk-${w}x${h}.png`);
+      fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+      const fails = judge(m);
+      if (fails.length) failed += 1;
+      console.log(`${fails.length ? 'FAIL' : 'PASS'} ${w}x${h} start=${m.started} frames=${m.frames} edgeAlpha=${m.edgeAlpha} orb=${Math.round(m.orb.right - m.orb.left)}px ${fails.join('; ')}`);
+    }
+  } finally {
+    browser.close();
+    const exited = new Promise((resolve) => { child.once('exit', resolve); setTimeout(resolve, 5000); });
+    child.kill();
+    await exited;
+    server.close();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  console.log(`screenshots: ${out}`);
+  console.log(failed ? `FAIL (${failed} sizes)` : 'PASS');
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((err) => { console.error(err); process.exit(1); });

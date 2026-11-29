@@ -266,6 +266,14 @@ missing JSONL. Config drift is deterministic Polygram policy covered by the
 clean-resume coordinator and source-wiring tests. The gate consumes model usage
 and leaves private evidence beneath the supplied mode-0700 artifact directory.
 
+`talk-page-layout.mjs` checks the voice call Mini App page in headless
+Chrome at phone sizes from 320 to 430 px wide, portrait and landscape: the
+call starts by itself against a stub voice client, the orb is driven at full
+voice level, nothing it draws touches the canvas edge, and the orb and its
+status line stay inside the viewport and above the call buttons. It needs a
+local Chrome (`--chrome <path>`, `CHROME_BIN`, or Playwright's
+chrome-headless-shell) and no network; screenshots go to `--out`.
+
 Conventions:
 
 - Each script prints **PASS** or **FAIL** at the end and `process.exit`s
