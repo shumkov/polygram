@@ -70,13 +70,11 @@ describe('/talk', () => {
     assert.equal(target.threadId, null);
   });
 
-  test('in a topic the link is for that topic', async (t) => {
+  test('in a group topic, even with voiceCall on, /talk says calls are for a private chat and gives no link', async (t) => {
+    // No tool-level gate covers a call's tasks yet (#173).
     const h = harness(t);
     assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '24' }), true);
-    const token = new URL(buttonUrl(h.replies[0])).searchParams.get('startapp');
-    const target = verifyStartToken(token, { key: loadOrCreateKey(h.keyFile) });
-    assert.deepEqual([target.chatId, target.threadId], [FORUM, '24']);
-    assert.match(h.replies[0].text, /Shumabit@HOME · Music/);
+    assert.deepEqual(h.replies.map((r) => [r.text, r.meta]), [['Voice calls work only in a private chat with the bot for now', undefined]]);
   });
 
   test('someone other than the operator is told so and gets no link', async (t) => {

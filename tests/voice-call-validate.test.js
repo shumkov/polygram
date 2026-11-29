@@ -107,14 +107,6 @@ describe('call_validate', () => {
     assert.equal(row.task_count, 0);
   });
 
-  test('a topic call is for that topic\'s own session and is labelled with it', (t) => {
-    const f = fixture(t);
-    const startToken = f.token(FORUM, '24');
-    const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.equal(out.chatLabel, 'Shumabit@HOME · Music');
-    assert.equal(f.row(out.callId).thread_id, '24');
-  });
-
   test('tampered initData is refused and records nothing', (t) => {
     const f = fixture(t);
     const startToken = f.token(DM);
@@ -163,17 +155,33 @@ describe('call_validate', () => {
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: forged }), startToken: forged }), 'VOICE_CALL_TOKEN_INVALID');
   });
 
-  test('chat requirements: voiceCall on, external jobs on, Claude CLI or Codex, isolated topic', (t) => {
+  test('chat requirements: voiceCall on, external jobs on, Claude CLI or Codex', (t) => {
     const f = fixture(t);
     const attempt = (chatId, threadId) => {
       const startToken = f.token(chatId, threadId);
       return () => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
     };
     refusedWith(attempt(OFF_CHAT), 'VOICE_CALL_NOT_ENABLED');
-    refusedWith(attempt(FORUM, '25'), 'VOICE_CALL_NOT_ENABLED');
     refusedWith(attempt('12345'), 'VOICE_CALL_NOT_ENABLED');
     refusedWith(attempt(SDK_CHAT), 'VOICE_CALL_UNAVAILABLE');
-    refusedWith(attempt(OPEN_FORUM, '7'), 'VOICE_CALL_UNAVAILABLE');
+    assert.equal(f.rowCount(), 0);
+  });
+
+  test('only a private chat can take a call: a group, a supergroup or a topic is refused, whatever its voiceCall', (t) => {
+    // No tool-level gate covers a call's tasks yet (Claude CLI runs in
+    // bypass, Codex never asks): the framing is the only barrier, so a call
+    // must not be openable where other people talk to the agent. Lifted
+    // when the tool gate lands (#173).
+    const f = fixture(t);
+    const attempt = (chatId, threadId) => {
+      const startToken = f.token(chatId, threadId);
+      return () => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    };
+    refusedWith(attempt(FORUM, '24'), 'VOICE_CALL_PRIVATE_ONLY');
+    refusedWith(attempt(OPEN_FORUM, '7'), 'VOICE_CALL_PRIVATE_ONLY');
+    refusedWith(attempt(FORUM), 'VOICE_CALL_PRIVATE_ONLY');
+    refusedWith(attempt(DM, '5'), 'VOICE_CALL_PRIVATE_ONLY');
+    refusedWith(() => f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR }), 'VOICE_CALL_PRIVATE_ONLY');
     assert.equal(f.rowCount(), 0);
   });
 
@@ -239,26 +247,39 @@ describe('call_validate', () => {
     assert.ok(!dump.includes(startToken));
   });
 
-  test('the call starts with the recent text of its own chat or topic, secrets masked', (t) => {
+  test('the call starts with the recent text of its own chat, secrets masked', (t) => {
     const f = fixture(t);
     const insert = (chat, thread, msgId, text, direction = 'in') => f.db.insertMessage({
       chat_id: chat, thread_id: thread, msg_id: msgId, direction, ts: NOW - 60_000 + msgId, user: direction === 'in' ? 'Ivan Shumkov' : 'shumobot',
       user_id: null, text, reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null,
     });
-    insert(FORUM, '24', 1, 'Play something calm');
-    insert(FORUM, '24', 2, 'Done: a calm playlist is on.', 'out');
-    insert(FORUM, null, 3, 'General chatter that is not this topic');
-    insert(FORUM, '25', 4, 'Another topic entirely');
-    insert(FORUM, '24', 5, 'the token is ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij please keep it');
-    insert(FORUM, '24', 6, '   ');
-    const startToken = f.token(FORUM, '24');
+    insert(DM, null, 1, 'Play something calm');
+    insert(DM, null, 2, 'Done: a calm playlist is on.', 'out');
+    insert(FORUM, null, 3, 'Another chat entirely');
+    insert(DM, null, 5, 'the token is ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij please keep it');
+    insert(DM, null, 6, '   ');
+    const startToken = f.token(DM);
     const { context } = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
     const lines = context.split('\n');
     assert.equal(lines.length, 3);
     assert.match(lines[0], /^\[2026-11-29 11:59 UTC\] Ivan Shumkov: Play something calm$/);
     assert.match(lines[1], /shumobot: Done: a calm playlist is on\.$/);
     assert.ok(!context.includes('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'), 'a secret never reaches the talker');
-    assert.ok(!context.includes('General chatter') && !context.includes('Another topic'));
+    assert.ok(!context.includes('Another chat'));
+  });
+
+  test('a topic\'s context is that topic\'s own text (for when topics take calls again)', (t) => {
+    const { buildCallContext } = require('../lib/voice-call/context');
+    const f = fixture(t);
+    const insert = (thread, msgId, text) => f.db.insertMessage({
+      chat_id: FORUM, thread_id: thread, msg_id: msgId, direction: 'in', ts: NOW - 60_000 + msgId, user: 'Ivan',
+      user_id: null, text, reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null,
+    });
+    insert('24', 1, 'Play something calm');
+    insert(null, 2, 'General chatter');
+    insert('25', 3, 'Another topic');
+    assert.deepEqual(buildCallContext(f.db, { chatId: FORUM, threadId: '24' }, { since: '30d' }).split('\n').map((l) => l.replace(/^\[[^\]]+\] /, '')), ['Ivan: Play something calm']);
+    assert.deepEqual(buildCallContext(f.db, { chatId: FORUM, threadId: null }, { since: '30d' }).split('\n').map((l) => l.replace(/^\[[^\]]+\] /, '')), ['Ivan: General chatter']);
   });
 
   test('refusals are logged by code only, never with initData or the token', (t) => {
@@ -298,13 +319,13 @@ describe('call_validate over the IPC op set', () => {
 });
 
 describe('/talk start link', () => {
-  test('the link is the Mini App direct link and its token names the chat and topic', (t) => {
+  test('the link is the Mini App direct link and its token names the chat', (t) => {
     const f = fixture(t);
-    const { url, expiresAt, label } = f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR });
+    const { url, expiresAt, label } = f.service.createStartLink({ chatId: DM, userId: OPERATOR });
     const m = /^https:\/\/t\.me\/shumobot\/talk\?startapp=([A-Za-z0-9_-]+)$/.exec(url);
     assert.ok(m, url);
-    assert.equal(label, 'Shumabit@HOME · Music');
-    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: FORUM, threadId: '24', expiresAt });
+    assert.equal(label, 'Ivan DM');
+    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, expiresAt });
     assert.equal(fs.statSync(f.config.bot.voiceCallApp.tokenKeyFile).mode & 0o777, 0o600);
   });
 

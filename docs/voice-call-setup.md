@@ -124,22 +124,26 @@ In `config.json`, under the bot (`bots.shumabit`, not the top-level `bot`):
 - The operator is `operatorUserId`, else a private `adminChatId`.
 - `externalJobs.enabled` is already on for `shumabit`.
 
-Then switch the call on where it should work, per chat or per topic (topic
-wins; default off):
+Then switch the call on in the chat where it should work (default off):
 
 ```json
 "chats": { "<chat id>": { "voiceCall": true } }
-"chats": { "<forum id>": { "isolateTopics": true, "topics": { "<topic id>": { "name": "…", "voiceCall": true } } } }
 ```
 
-The chat must run on the Claude CLI or Codex backend; a forum topic must be
-configured and isolated. Restart the daemon to pick up the config.
+**Private chats only, for now.** No tool-level gate covers a call's tasks
+yet (a Claude CLI session runs in bypass, Codex never asks), so a call is
+refused in any group, supergroup or forum topic, whatever `voiceCall` says:
+`/talk` answers "Voice calls work only in a private chat with the bot for
+now" (code `VOICE_CALL_PRIVATE_ONLY`). This is lifted when the tool gate
+lands (#173); topics then take `voiceCall` per topic and must be
+configured with `isolateTopics`.
+
+The chat must run on the Claude CLI or Codex backend. Restart the daemon to pick up the config.
 Migration 032 (`voice_calls`) runs on that start.
 
-`/talk` in that chat or topic (in a `requireMention` group: `/talk@shumobot`)
-answers the operator with a "📞 Start call" button valid 10 minutes; anyone
-else gets "Voice calls are only for the bot operator". Where `voiceCall` is
-off, `/talk` is ordinary text for the agent.
+`/talk` in that chat answers the operator with a "📞 Start call" button
+valid 10 minutes; anyone else gets "Voice calls are only for the bot
+operator". Where `voiceCall` is off, `/talk` is ordinary text for the agent.
 
 ## 4. The talk service (umi-vps-infra)
 

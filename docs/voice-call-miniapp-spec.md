@@ -591,6 +591,14 @@ another person) turned into a task by the talker; the task cannot carry a go,
 but it can make the agent look things up or prepare. A tool-level gate needs
 the option C work first.
 
+**Until that gate lands (#173), calls are private-chat only.** `/talk`,
+`call_validate` and every `call_submit` refuse any chat that is not a
+private chat with the bot (a group, a supergroup, a forum topic, a channel:
+a negative chat id or a topic) with `VOICE_CALL_PRIVATE_ONLY`, whatever its
+`voiceCall` config says. There the framing is the only barrier, so a call
+must not be opened where other people talk to the agent. The topic code
+paths (isolated topic, per-topic context) stay for when this is lifted.
+
 **Result capture.** `lib/turn-final-text.js` holds what voice-note replies
 and voice-call tasks share: the session/turn-id index of live turns (the
 0.58.0 lookup, moved out of `voice-reply.js`) and the rule for a job turn's

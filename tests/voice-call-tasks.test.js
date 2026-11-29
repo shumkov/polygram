@@ -30,6 +30,7 @@ const BOT_TOKEN = '123456:synthetic-bot-token';
 const OPERATOR = 42;
 const DM = '42';
 const FORUM = '-1003369922517';
+const PRIVATE_CLI = '4242';
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
 
 function baseConfig(keyFile) {
@@ -38,6 +39,7 @@ function baseConfig(keyFile) {
     chats: {
       [DM]: { name: 'Ivan DM', pm: 'codex', codexEnabled: true, voiceCall: true },
       [FORUM]: { name: 'Shumabit@HOME', pm: 'cli', isolateTopics: true, topics: { 24: { name: 'Music', voiceCall: true } } },
+      [PRIVATE_CLI]: { name: 'Second DM', pm: 'cli', voiceCall: true },
     },
   };
 }
@@ -101,11 +103,11 @@ describe('call_submit', () => {
     assert.ok(!JSON.stringify(f.events).includes(callId), 'events carry the call key only');
   });
 
-  test('a topic call\'s tasks go to that topic\'s session', (t) => {
+  test('a call in a second private chat sends its tasks to that chat\'s session', (t) => {
     const f = fixture(t);
-    const callId = f.open(FORUM, '24');
+    const callId = f.open(PRIVATE_CLI);
     f.service.submit({ callId, taskId: 't1', task: 'Play something calm' });
-    assert.equal(JSON.parse(f.jobOf(callId, 1, `session:${FORUM}:24`).target).sessionKey, `${FORUM}:24`);
+    assert.equal(JSON.parse(f.jobOf(callId, 1, `session:${PRIVATE_CLI}`).target).sessionKey, PRIVATE_CLI);
   });
 
   test('a submit repeated after a lost answer is the same task: one row, one job', (t) => {
@@ -224,13 +226,13 @@ describe('result capture', () => {
     const reported = [];
     const { status } = await runTask(t, async (job, hooks, service) => {
       hooks.onTurnId('turn-job');
-      const report = (turnId, text) => service.onFinalReplyDelivered({ sessionKey: `${FORUM}:24`, turnId, text, redactions: ['sk-live-0123456789'] });
+      const report = (turnId, text) => service.onFinalReplyDelivered({ sessionKey: PRIVATE_CLI, turnId, text, redactions: ['sk-live-0123456789'] });
       reported.push(report('turn-job', 'Twelve orders this week; the key sk-live-0123456789 is not for reading.'));
       reported.push(report('turn-human', 'An answer to a person who typed meanwhile'));
       reported.push(report(null, 'A reply that named no turn'));
       reported.push(service.onFinalReplyDelivered({ sessionKey: DM, turnId: 'turn-job', text: 'another session' }));
       return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'Checking… [redact:sk-live-0123456789] private recap', channelsAcknowledged: true };
-    }, { chatId: FORUM, threadId: '24' });
+    }, { chatId: PRIVATE_CLI });
     assert.deepEqual(reported, [true, false, false, false]);
     assert.equal(status.state, 'done');
     assert.match(status.result, /^Twelve orders this week; the key/);
@@ -242,7 +244,7 @@ describe('result capture', () => {
     const { status } = await runTask(t, async (job, hooks) => {
       hooks.onTurnId('turn-job');
       return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'Checking… [redact:sk-live-secret] private recap', channelsAcknowledged: true };
-    }, { chatId: FORUM, threadId: '24' });
+    }, { chatId: PRIVATE_CLI });
     assert.deepEqual(status, { state: 'done', result: '' });
   });
 
@@ -258,14 +260,14 @@ describe('result capture', () => {
     assert.deepEqual(codex.status, { state: 'done', result: '' });
     const cli = await runTask(t, async (job, hooks, service) => {
       hooks.onTurnId('turn-job');
-      service.noteAutosteer(`${FORUM}:24`);
-      service.onFinalReplyDelivered({ sessionKey: `${FORUM}:24`, turnId: 'turn-job', text: 'A reply to the typed message' });
+      service.noteAutosteer(PRIVATE_CLI);
+      service.onFinalReplyDelivered({ sessionKey: PRIVATE_CLI, turnId: 'turn-job', text: 'A reply to the typed message' });
       return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'x', channelsAcknowledged: true };
-    }, { chatId: FORUM, threadId: '24' });
+    }, { chatId: PRIVATE_CLI });
     assert.deepEqual(cli.status, { state: 'done', result: '' });
     // Another session's fold changes nothing.
     const other = await runTask(t, async (job, hooks, service) => {
-      service.noteAutosteer(`${FORUM}:24`);
+      service.noteAutosteer(PRIVATE_CLI);
       return { outcome: 'succeeded', backend: 'codex', text: 'Twelve orders.' };
     });
     assert.deepEqual(other.status, { state: 'done', result: 'Twelve orders.' });
