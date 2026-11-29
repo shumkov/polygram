@@ -1,8 +1,9 @@
 /*
  * Voice call page: Telegram Mini App glue, the ElevenLabs session and the UI.
  *
- * Flow: tap → POST api/call/start (initData + start token) → start the
- * ElevenLabs WebRTC session with the conversation token → the talker
+ * Flow: the page opens → POST api/call/start (initData + start token) → the
+ * microphone → start the ElevenLabs WebRTC session with the conversation
+ * token (or the same steps on a tap of the orb, see startCall) → the talker
  * converses; its ask_agent tool posts api/task; the page polls
  * api/task/status every 2 s and, at the next pause, hands a ready result to
  * the talker (context update with the result text, then the marker user
@@ -19,6 +20,10 @@
   const VENDOR = 'vendor/elevenlabs-client/1.36.1/';
   const POLL_MS = 2000;
   const MAX_CAPTIONS = 6;
+  // How long a fresh AudioContext may take to start before the page counts
+  // audio as blocked until a tap.
+  const AUDIO_PROBE_MS = 500;
+  const MIC_NEEDED = 'Microphone access is needed. Allow it for Telegram and try again.';
 
   // ── Telegram Mini App bridge ─────────────────────────────────────────
   // The few web events this page needs (core.telegram.org/api/web-events),
@@ -197,7 +202,44 @@
   }
 
   // ── Call lifecycle ────────────────────────────────────────────────────
-  async function startCall() {
+  function stopStream(stream) {
+    if (!stream) return;
+    try { for (const track of stream.getTracks()) track.stop(); } catch (e) { /* already gone */ }
+  }
+
+  // Whether this WebView lets the page start audio without a tap inside
+  // it. A context that stays suspended means the agent's voice would not
+  // play either.
+  async function audioCanStart() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return true;
+    let ctx = null;
+    try {
+      ctx = new AudioCtx();
+      if (ctx.state !== 'running') {
+        await Promise.race([
+          Promise.resolve(ctx.resume()).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, AUDIO_PROBE_MS)),
+        ]);
+      }
+      return ctx.state === 'running';
+    } catch (e) {
+      return false;
+    } finally {
+      if (ctx) { try { Promise.resolve(ctx.close()).catch(() => {}); } catch (e) { /* closed */ } }
+    }
+  }
+
+  // The "Start call" button in the chat already was the decision to call,
+  // so the page starts the call by itself once it is open (auto). Telegram's
+  // WebViews differ in what a page may do before a tap inside it: some
+  // refuse getUserMedia, some keep audio suspended (autoplay and
+  // user-activation rules). An automatic start that meets either stands
+  // down to the orb button, and one tap runs the same start inside a
+  // gesture. The automatic start runs once per page load and nothing
+  // retries by itself.
+  async function startCall(opts) {
+    const auto = !!(opts && opts.auto);
     if (s.phase === 'connecting' || s.phase === 'live') return;
     if (!launch.initData || !launch.startToken) {
       notice('Open this from Telegram: send /talk to the bot.');
@@ -226,6 +268,28 @@
     }
     s.callId = started.callId;
     if (started.chatLabel) el.chat.textContent = started.chatLabel;
+    // The page holds a microphone stream of its own until the session has
+    // started: a refusal is told apart from a session failure, and WebKit
+    // lets a page that is capturing play sound.
+    let mic;
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      if (!mine()) return;
+      // A refusal on the automatic start waits for the tap; a refusal after
+      // the tap, and any other failure, ends the attempt with the reason.
+      if (!L.isPermissionError(e)) finish('Could not start the voice session. Try again.');
+      else if (auto) finish('', 'idle');
+      else finish(MIC_NEEDED);
+      return;
+    }
+    if (!mine()) { stopStream(mic); return; }
+    if (auto && !(await audioCanStart())) {
+      stopStream(mic);
+      if (mine()) finish('', 'idle');
+      return;
+    }
+    if (!mine()) { stopStream(mic); return; }
     const worklet = (name) => new URL(`${VENDOR}worklets/${name}.js`, document.baseURI).href;
     const goLive = () => {
       if (!mine() || s.phase !== 'connecting') return;
@@ -260,19 +324,22 @@
         },
       });
     } catch (e) {
+      stopStream(mic);
       if (!mine()) return;
-      const denied = /permission|not ?allowed|denied/i.test(`${e && e.name} ${e && e.message}`);
-      finish(denied
-        ? 'Microphone access is needed. Allow it for Telegram and try again.'
-        : 'Could not start the voice session. Try again.');
+      // The microphone was already granted above, so this is the session
+      // failing, whatever its message says.
+      finish('Could not start the voice session. Try again.');
       return;
     }
+    stopStream(mic);
     if (!mine()) { conversation.endSession().catch(() => {}); return; }
     s.conversation = conversation;
     goLive();
   }
 
-  function finish(message) {
+  // Ends the call. 'idle' instead of 'ended' is the automatic start
+  // standing down: the orb offers the start again.
+  function finish(message, phase) {
     s.attempt += 1;
     const callId = s.callId;
     const conversation = s.conversation;
@@ -284,7 +351,7 @@
     s.thinkingSince = null;
     s.mode = 'listening';
     s.muted = false;
-    s.phase = 'ended';
+    s.phase = phase || 'ended';
     tg.confirmClose(false);
     if (conversation) conversation.endSession().catch(() => {});
     if (callId) api('api/call/end', { callId }, { keepalive: true }).catch(() => {});
@@ -304,7 +371,7 @@
   window.addEventListener('pagehide', endCall);
   tg.onEvent((type, data) => { if (type === 'visibility_changed' && data && data.is_visible === false) leftApp(); });
 
-  el.orbButton.addEventListener('click', startCall);
+  el.orbButton.addEventListener('click', () => startCall());
   el.end.addEventListener('click', endCall);
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
@@ -361,9 +428,9 @@
     mixed.c = [lerpC(mixed.c[0], target.c[0], 0.08), lerpC(mixed.c[1], target.c[1], 0.08)];
 
     g.clearRect(0, 0, W, H);
-    const base = 150;
+    const base = L.ORB.BASE;
     const a = mixed.amp;
-    const glow = g.createRadialGradient(cx, cy, base * 0.6, cx, cy, base * 1.9 + a * 80);
+    const glow = g.createRadialGradient(cx, cy, base * 0.6, cx, cy, L.orbGlowRadius(a));
     glow.addColorStop(0, `rgba(${mixed.c[0]},${0.28 + a * 0.3})`);
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = glow;
@@ -372,9 +439,7 @@
     const N = 120;
     for (let i = 0; i <= N; i += 1) {
       const th = (i / N) * Math.PI * 2;
-      const wob = noise(t + th * 1.7, 1.4) * 6
-        + (userTalking ? noise(t * 3 + th * 5, 2.2) * a * 38 : noise(t * 2 + th * 3, 1.8) * a * 30);
-      const r = base * (1 + a * 0.22) + wob;
+      const r = L.orbRadius(th, t, a, userTalking);
       const x = cx + Math.cos(th) * r;
       const y = cy + Math.sin(th) * r;
       if (i) g.lineTo(x, y); else g.moveTo(x, y);
@@ -410,4 +475,5 @@
   if (!launch.initData) notice('Open this from Telegram: send /talk to the bot.');
   render();
   requestAnimationFrame(frame);
+  if (launch.initData && launch.startToken && document.visibilityState !== 'hidden') startCall({ auto: true });
 }());

@@ -33,6 +33,10 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
   App for that chat/topic. Screen per the mockup (2026-11-29): central orb (blue
   ripple with Ivan's voice, warm with Shumabit's), status chip while the agent
   works, live captions, Mute and End. English UI.
+- The call starts when the Mini App opens: the chat's "Start call" button is
+  the only tap. Where the WebView refuses the microphone or keeps audio
+  suspended until a tap inside the page, the orb offers the start and one
+  tap recovers.
 - Ivan speaks, the talker answers in ~1 s, Ivan can interrupt.
 - Work goes to the real agent of that chat ("let me check"); the talker keeps
   talking and speaks a 1–2 sentence result at the next pause; details land in
@@ -193,8 +197,19 @@ result capture, transcript delivery
 - Static, served by the talk service; `@elevenlabs/client` pinned, audio
   worklets self-hosted.
 - `Telegram.WebApp.disableVerticalSwipes()`, `expand()`; SDK wake lock on.
-- On tap: `call/start`, then `startSession({ conversationToken, clientTools:
-  { ask_agent }, customLlmExtraBody: { callId } })`; `getUserMedia` once.
+- On open (once per page load): `call/start`, then `getUserMedia`, then
+  `startSession({ conversationToken, clientTools: { ask_agent },
+  customLlmExtraBody: { callId } })`. The page's own microphone stream is held
+  until the session starts (WebKit lets a capturing page play sound) and then
+  released.
+- Fallback: when that automatic start gets a microphone refusal from its
+  `getUserMedia` (`NotAllowedError` or `SecurityError`: denied, or this
+  WebView wants a gesture) or a fresh AudioContext stays suspended for 500 ms
+  (autoplay rules), the page closes the opened call and shows the orb's "Tap
+  to talk"; the tap runs the same steps inside a gesture, without the audio
+  probe. A refusal after the tap is final ("Microphone access is needed"); a
+  `startSession` failure is a failed call whatever its message says. Nothing
+  retries by itself.
 - Orb from `getInputVolume()` / `getOutputVolume()`.
 - Polls task status every 2 s; when a result is done, the agent is listening and
   the user has been quiet ~600 ms, sends `sendUserMessage("⟦result:<taskId>⟧")`;
@@ -234,7 +249,8 @@ result capture, transcript delivery
 
 | Failure | Behaviour |
 |---|---|
-| Mic denied / no mic | Page says so; back to chat. |
+| Mic refused or audio blocked on open | Start button; one tap retries inside a gesture. |
+| Mic denied after the tap / no mic | Page says so; back to chat. |
 | initData or token invalid/expired, not the operator, chat not enabled | `call/start` refused; page says "open /talk again". |
 | Shim or CLIProxy error | One short spoken fallback; repeated failures end the call. |
 | ElevenLabs down / out of credit | Session fails or drops; page says so. |

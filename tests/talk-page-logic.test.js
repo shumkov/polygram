@@ -67,6 +67,19 @@ describe('captions and results', () => {
     assert.equal(L.stateLabel({ ...live, phase: 'ended' }), 'Call ended · tap to call again');
   });
 
+  test('a refused microphone is told apart from other start failures by its error name only', () => {
+    // A refusal sends the automatic start back to the tap button; anything
+    // else is a failed call with its own message. A message that merely
+    // mentions a permission (a server, a library) is not a refusal.
+    assert.equal(L.isPermissionError({ name: 'NotAllowedError', message: 'Permission denied' }), true);
+    assert.equal(L.isPermissionError({ name: 'SecurityError', message: 'insecure' }), true);
+    assert.equal(L.isPermissionError(new Error('Permission dismissed')), false);
+    assert.equal(L.isPermissionError({ name: 'Error', message: 'access denied by the voice service' }), false);
+    assert.equal(L.isPermissionError({ name: 'NotFoundError', message: 'Requested device not found' }), false);
+    assert.equal(L.isPermissionError(new Error('websocket closed')), false);
+    assert.equal(L.isPermissionError(null), false);
+  });
+
   test('every refusal the talk service sends has its own message', () => {
     const { START_REFUSALS } = require('../lib/talk/server');
     const server = fs.readFileSync(path.join(__dirname, '..', 'lib', 'talk', 'server.js'), 'utf8');
@@ -75,6 +88,53 @@ describe('captions and results', () => {
     codes.delete('bad-request'); // the page never sends one
     assert.deepEqual([...codes].sort(), ['busy', 'daemon-unavailable', 'expired', 'invalid', 'not-allowed', 'unavailable', 'voice-unavailable']);
     for (const code of codes) assert.notEqual(L.startErrorMessage(code), L.startErrorMessage('http-500'), code);
+  });
+});
+
+describe('orb', () => {
+  // The outline is drawn from angle 0 (3 o'clock) round to 2π; a wobble
+  // that is not periodic in the angle ends somewhere else than it started,
+  // and the straight closing edge reads as a slice cut off the right side.
+  // The glow must also fade out before the canvas edge, or it ends in a
+  // hard line.
+  const AMPS = [0, 0.03, 0.25, 0.5, 0.75, 1];
+  const TIMES = Array.from({ length: 400 }, (_, i) => i * 0.05);
+
+  test('the outline closes on itself at 3 o\'clock in every state', () => {
+    for (const userTalking of [true, false]) {
+      for (const amp of AMPS) {
+        for (const t of TIMES) {
+          const jump = Math.abs(L.orbRadius(0, t, amp, userTalking) - L.orbRadius(2 * Math.PI, t, amp, userTalking));
+          assert.ok(jump < 1e-6, `jump ${jump.toFixed(1)} px at t=${t} amp=${amp} userTalking=${userTalking}`);
+        }
+      }
+    }
+  });
+
+  test('the orb and its glow stay inside the canvas, the glow around the orb', () => {
+    const room = Math.min(L.ORB.W, L.ORB.H) / 2;
+    let widest = 0;
+    for (const userTalking of [true, false]) {
+      for (const amp of AMPS) {
+        for (const t of TIMES) {
+          for (let i = 0; i < 120; i += 1) {
+            widest = Math.max(widest, L.orbRadius((i / 120) * 2 * Math.PI, t, amp, userTalking));
+          }
+        }
+      }
+    }
+    assert.ok(widest < room, `orb radius ${widest.toFixed(1)} px leaves the canvas (${room} px)`);
+    for (const amp of AMPS) {
+      const glow = L.orbGlowRadius(amp);
+      assert.ok(glow <= room, `glow radius ${glow} px at amp=${amp} ends past the canvas edge (${room} px)`);
+      assert.ok(glow > widest, `glow radius ${glow} px at amp=${amp} does not reach past the orb`);
+    }
+  });
+
+  test('the geometry is in the canvas size the page declares', () => {
+    const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
+    const canvas = /<canvas id="orb" width="(\d+)" height="(\d+)">/.exec(html);
+    assert.deepEqual([Number(canvas[1]), Number(canvas[2])], [L.ORB.W, L.ORB.H]);
   });
 });
 

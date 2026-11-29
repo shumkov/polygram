@@ -39,7 +39,11 @@ body {
   border: 0;
   background: none;
   cursor: pointer;
-  width: min(320px, 86vw);
+  /* Also bounded by the screen height (landscape): the header, the status
+     line and the call buttons take about 170px plus the safe areas, and the
+     orb with its status must stay above the buttons. dvh where supported. */
+  width: min(320px, 86vw, (100vh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - 170px) * 8 / 7);
+  width: min(320px, 86vw, (100dvh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - 170px) * 8 / 7);
   aspect-ratio: 640 / 560;
 }
 .orb:disabled { cursor: default; }
