@@ -4478,8 +4478,12 @@ async function main() {
     // transcript kept whatever the original send captured — a checklist would
     // be stored unticked forever. Same helper the streamer finalizes with.
     persistEditedText: persistBubbleText,
-    // A delivered final reply, for the turn's voice reply to read aloud.
-    onFinalReplyDelivered: (info) => voiceReplies?.onFinalReplyDelivered(info),
+    // A delivered final reply: for the turn's voice reply to read aloud, and
+    // for a live voice call's task whose turn it answers.
+    onFinalReplyDelivered: (info) => {
+      voiceReplies?.onFinalReplyDelivered(info);
+      voiceCallService?.onFinalReplyDelivered(info);
+    },
     logEvent,
     logger: console,
   });
@@ -4727,12 +4731,23 @@ async function main() {
     },
     getOrSpawnForChat, sendToProcess, logEvent, logger: console,
   });
+  // Live voice calls (/talk and IPC call_validate, call_submit, call_status).
+  // Built before the external job service because it wraps that service's
+  // dispatch to capture its tasks' results. grammy's botInfo throws until
+  // getMe has run, so the username reads as unknown until then.
+  voiceCallService = createVoiceCallService({
+    config, db, getSessionKey,
+    resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
+    getBotUsername: () => { try { return bot?.botInfo?.username ?? null; } catch { return null; } },
+    getJobs: () => externalJobService,
+    logEvent, logger: console,
+  });
   const jobPresence = createJobPresence({
     bot, tg, botName: BOT_NAME, getAllowlist: (chatId) => getReactionAllowlist(bot, chatId), logEvent, logger: console,
   });
   externalJobService = createExternalJobService({
     config, db, botName: BOT_NAME, resolveTarget: resolveExternalTarget,
-    dispatch: createExternalJobDispatch({
+    dispatch: voiceCallService.observeDispatch(createExternalJobDispatch({
       dispatchExternalEvent: (origin, run) => dispatchExternalEvent(origin, run),
       runtime: externalRuntime,
       getHistory: () => historyService,
@@ -4744,7 +4759,7 @@ async function main() {
       // The job-turn rule is worded for what the target's backend posts.
       getBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
       logger: console, logEvent,
-    }),
+    })),
     checkInactive: externalRuntime.checkInactive,
     recoverInactive: externalRuntime.recoverInactive,
     prepareReport,
@@ -4781,14 +4796,6 @@ async function main() {
   historyService = createHistoryService({ config, db, botName: BOT_NAME, ipcDir: ipcRuntimeDir,
     canReadTopic: (sessionKey, place) => mailboxService?.canReadRoleTopic(sessionKey, place) ?? false,
     readsRoleTopics: (sessionKey) => mailboxService?.isAssistant(sessionKey) ?? false });
-  // Live voice calls (/talk and IPC call_validate). grammy's botInfo throws
-  // until getMe has run, so the username reads as unknown until then.
-  voiceCallService = createVoiceCallService({
-    config, db, getSessionKey,
-    resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
-    getBotUsername: () => { try { return bot?.botInfo?.username ?? null; } catch { return null; } },
-    logEvent,
-  });
   // 0.12.0 post-turn edit re-delivery: constructed AFTER dispatchHandleMessage is assigned (above).
   // Claude keeps its same-message fold behavior. Codex defers edits to the
   // exact live generation's idle boundary and then re-dispatches them as
