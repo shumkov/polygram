@@ -366,6 +366,18 @@ describe('custom LLM: the stream back', () => {
     assert.equal(out, `${chunk({ content: 'Да.' })}${chunk({}, 'stop')}data: [DONE]\n\n`);
   });
 
+  test('a tool call cut mid-arguments closes with finish_reason length, never stop: ElevenLabs must not run half a call', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(chunk({ tool_calls: [{ index: 0, id: 'x', type: 'function', function: { name: 'ask_agent', arguments: '{"task":"Count th' } }] }));
+      setTimeout(() => res.destroy(), 30);
+    });
+    const h = await harness(t, { proxy });
+    const out = await (await h.llm(h.request(asked('Сколько заказов?')))).text();
+    assert.match(out, /"finish_reason":"length"\}\]\}\n\ndata: \[DONE\]\n\n$/);
+    assert.ok(!out.includes('"finish_reason":"stop"'));
+  });
+
   test('after [DONE] nothing more is added, whatever happens to the connection', async (t) => {
     const parts = [chunk({ content: 'Да.' }), 'data: [DONE]\n\n'];
     const proxy = await fakeProxy(t, (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(parts.join('')); setTimeout(() => res.destroy(), 30); });
