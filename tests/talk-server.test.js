@@ -3,7 +3,8 @@
 // The talk service is the public face of a voice call. These tests pin what
 // it must never do (mint an ElevenLabs token for a call the daemon refused,
 // serve a file outside its allowlist, let a third-party script run, log
-// secrets or task text) and the Phase 0 page contract.
+// secrets or task text, lose a task the talker handed over, end a call
+// without handing its transcript to the daemon) and the page contract.
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -31,9 +32,10 @@ function staticDir(t) {
   return dir;
 }
 
-async function harness(t, { validateCall, mint, stub = true, now } = {}) {
-  const calls = { validate: [], mint: 0 };
+async function harness(t, { validateCall, mint, stub = true, now, daemon = {} } = {}) {
+  const calls = { validate: [], mint: 0, submit: [], status: [], end: [] };
   const timers = [];
+  const setTimer = (fn, ms) => { const timer = { fn, ms, cleared: false, unref() {} }; timers.push(timer); return timer; };
   const logs = [];
   const logger = { log: (m) => logs.push(m), error: (m) => logs.push(m) };
   const stubTasks = stub ? createStubTasks({
@@ -41,14 +43,17 @@ async function harness(t, { validateCall, mint, stub = true, now } = {}) {
     setTimer: (fn) => { const timer = { fn, cleared: false }; timers.push(timer); return timer; },
     clearTimer: (timer) => { timer.cleared = true; },
   }) : null;
-  const { server } = createTalkServer({
+  const { server, registry } = createTalkServer({
     staticDir: staticDir(t),
     daemon: {
       validateCall: async (input) => {
         calls.validate.push(input);
         if (validateCall) return validateCall(input);
-        return { callId: CALL_ID, chatLabel: 'Ivan DM' };
+        return { callId: CALL_ID, chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [] };
       },
+      submitTask: async (input) => { calls.submit.push(input); return daemon.submitTask ? daemon.submitTask(input) : { taskId: input.taskId }; },
+      taskStatus: async (input) => { calls.status.push(input); return daemon.taskStatus ? daemon.taskStatus(input) : { state: 'pending' }; },
+      endCall: async (input) => { calls.end.push(input); return daemon.endCall ? daemon.endCall(input) : { duplicate: false, posted: true }; },
     },
     minter: {
       mint: async () => {
@@ -59,6 +64,7 @@ async function harness(t, { validateCall, mint, stub = true, now } = {}) {
     },
     stubTasks,
     logger,
+    setTimer,
     ...(now ? { now } : {}),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -73,7 +79,7 @@ async function harness(t, { validateCall, mint, stub = true, now } = {}) {
     'content-type': 'application/json', ...(ip ? { 'x-forwarded-for': ip } : {}),
   }).then(json);
   const runTimers = () => { for (const timer of timers.splice(0)) if (!timer.cleared) timer.fn(); };
-  return { base, post, json, start, calls, timers, runTimers, logs };
+  return { base, post, json, start, calls, timers, runTimers, logs, registry };
 }
 
 describe('talk page', () => {
@@ -120,7 +126,12 @@ describe('POST /api/call/start', () => {
     const h = await harness(t);
     const res = await h.start();
     assert.equal(res.status, 200);
-    assert.deepEqual(res.body, { conversationToken: CONVERSATION_TOKEN, callId: CALL_ID, chatLabel: 'Ivan DM' });
+    assert.deepEqual(Object.keys(res.body).sort(), ['callId', 'callRef', 'chatLabel', 'conversationToken']);
+    assert.deepEqual([res.body.conversationToken, res.body.callId, res.body.chatLabel], [CONVERSATION_TOKEN, CALL_ID, 'Ivan DM']);
+    // ElevenLabs gets the callRef; it is not the callId and opens no /api route.
+    assert.match(res.body.callRef, /^[A-Za-z0-9_-]{22}$/);
+    assert.notEqual(res.body.callRef, CALL_ID);
+    assert.equal((await h.post('/api/task/status', { callId: res.body.callRef, taskId: 't1' })).status, 404);
     assert.deepEqual(h.calls.validate, [{ initData: INIT_DATA, startToken: START_TOKEN }]);
     assert.equal(h.calls.mint, 1);
     assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -147,12 +158,30 @@ describe('POST /api/call/start', () => {
     }
   });
 
-  test('when ElevenLabs fails the page hears voice-unavailable and the call is not opened', async (t) => {
+  test('when ElevenLabs fails the page hears voice-unavailable, the call is not opened, and its token is given back', async (t) => {
+    // The start token is single-use; a call that never started hands it
+    // back through call_end, so the same /talk link can be tried again.
     const h = await harness(t, { mint: () => { throw Object.assign(new Error('x'), { code: 'ELEVENLABS_HTTP_401' }); } });
     const res = await h.start();
     assert.deepEqual([res.status, res.body], [502, { error: 'voice-unavailable' }]);
     const task = await h.post('/api/task', { callId: CALL_ID, task: 'x' }).then(h.json);
     assert.equal(task.status, 404);
+    assert.deepEqual(h.calls.end, [{ callId: CALL_ID, transcript: '', reason: 'not-started' }]);
+  });
+
+  test('a call that supersedes an earlier one hands the earlier one\'s transcript over', async (t) => {
+    const { callKeyOf } = require('../lib/voice-call/request-ids');
+    const second = 'ZyXwVuTsRqPoNmLkJiHgFe';
+    let n = 0;
+    const h = await harness(t, {
+      validateCall: () => (n++ === 0
+        ? { callId: CALL_ID, chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [] }
+        : { callId: second, chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [callKeyOf(CALL_ID)] }),
+    });
+    await h.start();
+    await h.start();
+    assert.deepEqual(h.calls.end.map((e) => [e.callId, e.reason]), [[CALL_ID, 'superseded']]);
+    assert.equal(h.registry.size(), 1);
   });
 
   test('requests that are not small JSON objects never reach the daemon', async (t) => {
@@ -259,10 +288,106 @@ describe('Phase 0 stub tasks', () => {
     assert.deepEqual((await h.post('/api/call/end', { callId: CALL_ID }).then(h.json)).body, { ended: false });
   });
 
-  test('without the stub flag the task endpoints are unavailable', async (t) => {
+});
+
+describe('real tasks through the daemon', () => {
+  test('a task is numbered here, submitted over IPC, polled, and its result cached', async (t) => {
+    let state = { state: 'pending' };
+    const h = await harness(t, { stub: false, daemon: { taskStatus: () => state } });
+    await h.start();
+    const sub = await h.post('/api/task', { callId: CALL_ID, task: '  this week\'s orders  ' }).then(h.json);
+    assert.deepEqual([sub.status, sub.body], [200, { taskId: 't1' }]);
+    assert.deepEqual(h.calls.submit, [{ callId: CALL_ID, taskId: 't1', task: 'this week\'s orders' }]);
+    assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body, { state: 'pending' });
+    state = { state: 'done', result: 'Twelve orders, two unpaid.' };
+    assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body, { state: 'done', result: 'Twelve orders, two unpaid.' });
+    // A settled task is answered from the cache.
+    await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' });
+    assert.equal(h.calls.status.length, 2);
+    assert.equal((await h.post('/api/task', { callId: CALL_ID, task: 'next' }).then(h.json)).body.taskId, 't2');
+  });
+
+  test('a task the daemon refused still gets a task id, and reads failed: ask_agent does not wait, so the talker must hear it', async (t) => {
+    const h = await harness(t, { stub: false, daemon: { submitTask: () => { throw Object.assign(new Error('x'), { code: 'DAEMON_UNAVAILABLE' }); } } });
+    await h.start();
+    const sub = await h.post('/api/task', { callId: CALL_ID, task: 'orders' }).then(h.json);
+    assert.deepEqual([sub.status, sub.body], [200, { taskId: 't1' }]);
+    assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body, { state: 'failed' });
+    assert.equal(h.calls.status.length, 0);
+  });
+
+  test('a daemon restart while polling keeps the task pending; lost is passed on as lost', async (t) => {
+    let fail = true;
+    const h = await harness(t, {
+      stub: false,
+      daemon: { taskStatus: () => { if (fail) throw Object.assign(new Error('x'), { code: 'DAEMON_UNAVAILABLE' }); return { state: 'lost' }; } },
+    });
+    await h.start();
+    await h.post('/api/task', { callId: CALL_ID, task: 'orders' });
+    assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body, { state: 'pending' });
+    fail = false;
+    assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body, { state: 'lost' });
+  });
+
+  test('30 tasks per call; an unknown call or task is 404', async (t) => {
     const h = await harness(t, { stub: false });
     await h.start();
-    assert.deepEqual(await h.post('/api/task', { callId: CALL_ID, task: 'x' }).then(h.json).then((r) => [r.status, r.body]), [501, { error: 'tasks-unavailable' }]);
-    assert.equal((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' })).status, 501);
+    for (let i = 0; i < 30; i += 1) assert.equal((await h.post('/api/task', { callId: CALL_ID, task: `t ${i}` })).status, 200);
+    assert.equal((await h.post('/api/task', { callId: CALL_ID, task: 'one more' })).status, 429);
+    assert.equal((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't31' })).status, 404);
+    assert.equal((await h.post('/api/task', { callId: 'OtherCallIdOtherCallId', task: 'x' })).status, 404);
+  });
+});
+
+describe('call end and the transcript hand-over', () => {
+  test('the page\'s end hands the call to the daemon once, with the reason', async (t) => {
+    const h = await harness(t, { stub: false });
+    await h.start();
+    assert.deepEqual((await h.post('/api/call/end', { callId: CALL_ID }).then(h.json)).body, { ended: true });
+    assert.deepEqual((await h.post('/api/call/end', { callId: CALL_ID }).then(h.json)).body, { ended: false });
+    assert.deepEqual(h.calls.end, [{ callId: CALL_ID, transcript: '', reason: 'page-end' }]);
+  });
+
+  test('two minutes without a request ends the call; the page\'s heartbeat keeps a quiet call alive', async (t) => {
+    // ElevenLabs asks the custom LLM only on turns, so a quiet caller must
+    // not lose the call; a phone that killed the page stops the heartbeat.
+    let clock = 1_000_000;
+    const h = await harness(t, { stub: false, now: () => clock });
+    await h.start();
+    for (let i = 0; i < 6; i += 1) {
+      clock += 30_000;
+      assert.deepEqual((await h.post('/api/call/ping', { callId: CALL_ID }).then(h.json)).body, { ok: true });
+    }
+    h.registry.sweep();
+    assert.equal(h.calls.end.length, 0);
+    clock += 120_000;
+    h.registry.sweep();
+    assert.deepEqual(h.calls.end.map((e) => e.reason), ['idle']);
+    assert.equal((await h.post('/api/call/ping', { callId: CALL_ID })).status, 404);
+  });
+
+  test('a hand-over that found the daemon away is retried with backoff; a refusal is final', async (t) => {
+    let answers = ['DAEMON_UNAVAILABLE', 'DAEMON_UNAVAILABLE', null];
+    const h = await harness(t, {
+      stub: false,
+      daemon: { endCall: () => { const code = answers.shift(); if (code) throw Object.assign(new Error('x'), { code }); return { duplicate: false, posted: true }; } },
+    });
+    await h.start();
+    await h.post('/api/call/end', { callId: CALL_ID });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.timers.filter((x) => !x.cleared && x.ms).map((x) => x.ms), [2_000]);
+    h.runTimers();
+    await new Promise((r) => setImmediate(r));
+    h.runTimers();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.calls.end.length, 3);
+    assert.ok(h.logs.some((l) => /call handed over ref=AbCdEf reason=page-end/.test(l)));
+    answers = ['VOICE_CALL_UNKNOWN'];
+    const g = await harness(t, { stub: false, daemon: { endCall: () => { const code = answers.shift(); throw Object.assign(new Error('x'), { code }); } } });
+    await g.start();
+    await g.post('/api/call/end', { callId: CALL_ID });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(g.timers.filter((x) => x.ms === 2_000).length, 0);
+    assert.ok(g.logs.some((l) => /hand-over failed ref=AbCdEf code=VOICE_CALL_UNKNOWN/.test(l)));
   });
 });
