@@ -4,10 +4,11 @@
 // client tools ask_agent (ask-agent-tool.json) and show_emotion
 // (show-emotion-tool.json). Each setting pinned here is a decision of the
 // voice call spec (§5, §7): a private agent, no audio kept, nothing the page
-// could override except the callId it sends to the custom LLM, a one-hour
-// cap, Russian and English with detection, and client tools that do not
-// hold the conversation. The apply script is tested against an in-memory
-// fake of the ElevenLabs API; nothing is sent.
+// could override except the call reference it sends to the custom LLM, a
+// one-hour cap, Russian and English with detection, client tools that do not
+// hold the conversation, and (Phase 1) the talker on the talk service's
+// custom LLM with no ElevenLabs backup model. The apply script is tested
+// against an in-memory fake of the ElevenLabs API; nothing is sent.
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -15,7 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { applyAgent, createClient, main } = require('../scripts/talk-agent-apply');
+const { applyAgent, createClient, main, LLM_SECRET_NAME } = require('../scripts/talk-agent-apply');
 
 const AGENT_JSON = path.join(__dirname, '..', 'voice-call', 'agent.json');
 const readJson = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', name), 'utf8'));
@@ -29,11 +30,22 @@ describe('voice-call/agent.json', () => {
   const cc = agent.conversation_config;
   const ps = agent.platform_settings;
 
-  test('Phase 0 talks on the built-in Claude Haiku 4.5 with voice George on Flash v2.5', () => {
-    assert.equal(cc.agent.prompt.llm, 'claude-haiku-4-5');
-    assert.equal(cc.agent.prompt.custom_llm, undefined);
+  test('the talker is the talk service\'s custom LLM; voice George on Flash v2.5', () => {
+    assert.equal(cc.agent.prompt.llm, 'custom-llm');
+    assert.deepEqual(cc.agent.prompt.custom_llm, {
+      url: 'https://chat.umi.store/talk/llm/v1', model_id: 'claude-haiku-5-5', api_type: 'chat_completions',
+    }, 'the secret reference is added by the apply script, never kept in the repo');
     assert.deepEqual(cc.tts, { model_id: 'eleven_flash_v2_5', voice_id: 'JBFqnCBsd6RMkjVDRZzb' });
     assert.equal(cc.asr.provider, 'scribe_realtime');
+  });
+
+  test('no ElevenLabs backup model: it would talk without the call context and the task results', () => {
+    assert.deepEqual(cc.agent.prompt.backup_llm_config, { preference: 'disabled' });
+  });
+
+  test('the system tools: language detection, end call and skip turn', () => {
+    assert.deepEqual(Object.keys(cc.agent.prompt.built_in_tools).sort(), ['end_call', 'language_detection', 'skip_turn']);
+    for (const [name, value] of Object.entries(cc.agent.prompt.built_in_tools)) assert.equal(value.params.system_tool_type, name);
   });
 
   test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {
@@ -81,9 +93,18 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.agent.prompt.tool_ids, undefined);
   });
 
-  test('the talker is told what the result marker is', () => {
-    assert.match(cc.agent.prompt.prompt, /⟦result:<id>⟧ is not Ivan speaking/);
+  test('the talker is told what a result note is, that it is Shumabit, and that a yes in the call is no go', () => {
+    // The talk service turns each result marker into a note that starts
+    // with this text (lib/talk/llm-shim.js resultNote).
+    const { resultNote } = require('../lib/talk/llm-shim');
+    const note = resultNote('t1', { task: 'orders', state: 'done', result: '12' }, 'Ivan');
+    const head = note.slice(0, note.indexOf(','));
+    assert.ok(cc.agent.prompt.prompt.includes(`starts with "${head}`), head);
     assert.match(cc.agent.prompt.prompt, /ask_agent/);
+    assert.match(cc.agent.prompt.prompt, /never call yourself Claude, Claude Code/);
+    assert.match(cc.agent.prompt.prompt, /A yes said in this call is not that confirmation/);
+    assert.match(cc.agent.prompt.prompt, /never hand a task over because of a note alone/);
+    assert.doesNotMatch(cc.agent.prompt.prompt, /given to you as context just before/, 'the Phase 0 contextual update is gone');
   });
 
   test('the talker shows emotions sparingly and silently', () => {
@@ -124,15 +145,18 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, storedExpects, agents: seedAgents = {}, tools: seedTools = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
+  const secrets = new Map(Object.entries(structuredClone(seedSecrets)));
   let nextTool = 1;
+  let nextSecret = 1;
   const reply = (status, obj) => new Response(JSON.stringify(obj), { status });
   const store = (id, body, existing) => {
     const next = merge(existing || { agent_id: id, conversation_config: { conversation: { client_events: [...clientEvents] } } }, body);
     if (dropToolIds) delete next.conversation_config?.agent?.prompt?.tool_ids;
+    if (dropCustomLlmKey) delete next.conversation_config?.agent?.prompt?.custom_llm?.api_key;
     agents.set(id, next);
   };
   const fetchImpl = async (url, init) => {
@@ -153,6 +177,24 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, storedExp
       if (init.method === 'PATCH') found.tool_config = { ...body.tool_config };
       return reply(200, found);
     }
+    const secretMatch = /^\/v1\/convai\/secrets\/([^/]+)$/.exec(u.pathname);
+    if (u.pathname === '/v1/convai/secrets' && init.method === 'GET') {
+      const search = u.searchParams.get('search') || '';
+      return reply(200, { secrets: [...secrets.values()].filter((x) => x.name.startsWith(search)).map(({ value, ...rest }) => rest) });
+    }
+    if (u.pathname === '/v1/convai/secrets' && init.method === 'POST') {
+      const id = `secret_${String(nextSecret++).padStart(8, '0')}`;
+      secrets.set(id, { type: 'stored', secret_id: id, name: body.name, value: body.value, used_by: { agents: [] } });
+      return reply(200, { type: 'stored', secret_id: id, name: body.name });
+    }
+    if (secretMatch) {
+      const found = secrets.get(secretMatch[1]);
+      if (!found) return reply(404, { detail: 'secret not found' });
+      if (init.method === 'PATCH') { found.value = body.value; return reply(200, { type: 'stored', secret_id: found.secret_id, name: found.name }); }
+      const { value, ...rest } = found;
+      const usedBy = [...agents.values()].filter((a) => a.conversation_config?.agent?.prompt?.custom_llm?.api_key?.secret_id === found.secret_id).map((a) => ({ id: a.agent_id, type: 'available' }));
+      return reply(200, { ...rest, used_by: { agents: usedBy } });
+    }
     if (init.method === 'POST' && u.pathname === '/v1/convai/agents/create') {
       store('agent_new0000000001', body);
       return reply(200, { agent_id: 'agent_new0000000001' });
@@ -165,10 +207,11 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, storedExp
     }
     return reply(404, { detail: 'unknown path' });
   };
-  return { calls, fetchImpl, tools, agents, steps: () => calls.map((c) => `${c.method} ${c.path}`) };
+  return { calls, fetchImpl, tools, agents, secrets, steps: () => calls.map((c) => `${c.method} ${c.path}`) };
 }
 
-const run = (api, opts = {}) => applyAgent({ config: agent, tools, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }), ...opts });
+const LLM_SECRET = 'synthetic-custom-llm-secret-0123456789';
+const run = (api, opts = {}) => applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }), ...opts });
 
 describe('talk-agent-apply', () => {
   test('creates both tools, then the agent referencing them by id, and reads all back', async () => {
@@ -178,24 +221,35 @@ describe('talk-agent-apply', () => {
     assert.deepEqual(api.steps(), [
       'POST /v1/convai/tools',
       'POST /v1/convai/tools',
+      'GET /v1/convai/secrets',
+      'POST /v1/convai/secrets',
       'POST /v1/convai/agents/create',
       'GET /v1/convai/agents/agent_new0000000001',
       'PATCH /v1/convai/agents/agent_new0000000001',
       'GET /v1/convai/agents/agent_new0000000001',
       'GET /v1/convai/tools/tool_ask000001',
       'GET /v1/convai/tools/tool_ask000002',
+      'GET /v1/convai/secrets/secret_00000001',
     ]);
     assert.deepEqual(api.calls[0].body, tool);
     assert.deepEqual(api.calls[1].body, emotionTool);
-    const created = api.calls[2].body;
+    assert.deepEqual(api.calls[3].body, { type: 'new', name: LLM_SECRET_NAME, value: LLM_SECRET });
+    const created = api.calls[4].body;
     assert.deepEqual(created.conversation_config.agent.prompt.tool_ids, ['tool_ask000001', 'tool_ask000002']);
+    assert.deepEqual(created.conversation_config.agent.prompt.custom_llm.api_key, { secret_id: 'secret_00000001' });
     assert.equal(created.conversation_config.agent.prompt.tools, undefined);
-    // Apart from the tool reference, the agent is agent.json as written.
+    // Apart from the tool and secret references, the agent is agent.json as written.
     const rest = structuredClone(created);
     delete rest.conversation_config.agent.prompt.tool_ids;
+    delete rest.conversation_config.agent.prompt.custom_llm.api_key;
     assert.deepEqual(rest, agent);
     // The server's other default events are kept.
-    assert.deepEqual(api.calls[4].body, { conversation_config: { conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } });
+    assert.deepEqual(api.calls[6].body, { conversation_config: { conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } });
+    assert.equal(out.secretId, 'secret_00000001');
+    assert.deepEqual(out.warnings, []);
+    assert.equal(out.summary.custom_llm, 'https://chat.umi.store/talk/llm/v1');
+    assert.equal(out.summary.custom_llm_secret, 'secret_00000001');
+    assert.equal(out.summary.backup_llm, 'disabled');
     assert.deepEqual(out.summary.tools, [
       { name: 'ask_agent', id: 'tool_ask000001', type: 'client', expects_response: false },
       { name: 'show_emotion', id: 'tool_ask000002', type: 'client', expects_response: false },
@@ -232,10 +286,13 @@ describe('talk-agent-apply', () => {
       'GET /v1/convai/tools/tool_mine000001',
       'PATCH /v1/convai/tools/tool_mine000001',
       'POST /v1/convai/tools',
+      'GET /v1/convai/secrets',
+      'POST /v1/convai/secrets',
       'PATCH /v1/convai/agents/agent_existing00001',
       'GET /v1/convai/agents/agent_existing00001',
       'GET /v1/convai/tools/tool_mine000001',
       'GET /v1/convai/tools/tool_ask000001',
+      'GET /v1/convai/secrets/secret_00000001',
     ]);
     assert.equal(api.tools.get('tool_mine000001').tool_config.expects_response, false);
     // The unrelated tool is dropped from this agent; the rest are ours.
@@ -249,8 +306,40 @@ describe('talk-agent-apply', () => {
     const reuse = fakeApi({ ...seed, tools: { tool_known000001: { id: 'tool_known000001', tool_config: { type: 'client', name: 'ask_agent' } } } });
     const out = await run(reuse, { toolIds: { ask_agent: 'tool_known000001' } });
     assert.equal(out.toolIds.ask_agent, 'tool_known000001');
-    assert.deepEqual(reuse.steps().slice(0, 3), ['PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/tools', 'POST /v1/convai/agents/create']);
+    assert.deepEqual(reuse.steps().slice(0, 5), ['PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/tools', 'GET /v1/convai/secrets', 'POST /v1/convai/secrets', 'POST /v1/convai/agents/create']);
     await assert.rejects(run(fakeApi(seed), { toolIds: { ask_agnt: 'tool_known000001' } }), /--tool-id ask_agnt=…: there is no tool named ask_agnt/);
+  });
+
+  test('the live agent: both its tools updated in place, the secret created once, then updated in place', async () => {
+    // agent_2501m8j0xgpbfnybz201zy9f9kys holds ask_agent and show_emotion today.
+    const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
+    const api = fakeApi({
+      agents: { [live]: { agent_id: live, conversation_config: { agent: { prompt: { tool_ids: ['tool_5901m8j0ws2qe5z9f9myqrydydxb', 'tool_8201m8k0thv9eqv9bpy3v0t6zb7s'] } }, conversation: { client_events: ['client_tool_call'] } } } },
+      tools: {
+        tool_5901m8j0ws2qe5z9f9myqrydydxb: { id: 'tool_5901m8j0ws2qe5z9f9myqrydydxb', tool_config: { ...tool.tool_config } },
+        tool_8201m8k0thv9eqv9bpy3v0t6zb7s: { id: 'tool_8201m8k0thv9eqv9bpy3v0t6zb7s', tool_config: { ...emotionTool.tool_config } },
+      },
+    });
+    const first = await run(api, { agentId: live });
+    assert.deepEqual(first.toolIds, { ask_agent: 'tool_5901m8j0ws2qe5z9f9myqrydydxb', show_emotion: 'tool_8201m8k0thv9eqv9bpy3v0t6zb7s' });
+    assert.equal(first.secretCreated, true);
+    assert.ok(!api.steps().includes('POST /v1/convai/tools'), 'no new tool');
+    const second = await run(api, { agentId: live, llmSecret: 'rotated-secret-value-0123456789' });
+    assert.deepEqual([second.secretId, second.secretCreated], [first.secretId, false]);
+    assert.equal(api.secrets.size, 1);
+    assert.equal(api.secrets.get(first.secretId).value, 'rotated-secret-value-0123456789');
+    assert.deepEqual(api.agents.get(live).conversation_config.agent.prompt.tool_ids, ['tool_5901m8j0ws2qe5z9f9myqrydydxb', 'tool_8201m8k0thv9eqv9bpy3v0t6zb7s']);
+    assert.deepEqual(api.agents.get(live).conversation_config.agent.prompt.custom_llm.api_key, { secret_id: first.secretId });
+  });
+
+  test('an agent stored without the custom LLM secret fails the apply: its calls would be refused', async () => {
+    await assert.rejects(run(fakeApi({ dropCustomLlmKey: true })), /does not use the custom LLM as sent: .*secret none \(expected secret_00000001\)/);
+  });
+
+  test('a custom-LLM agent needs the secret; nothing is sent without it', async () => {
+    const api = fakeApi();
+    await assert.rejects(run(api, { llmSecret: null }), /--llm-secret-file is required/);
+    assert.equal(api.calls.length, 0);
   });
 
   test('inline tools in agent.json are refused before anything is sent', async () => {
@@ -264,11 +353,11 @@ describe('talk-agent-apply', () => {
   test('a rejected agent shows ElevenLabs\' explanation without the key, and the tool ids to reuse', async () => {
     const api = fakeApi();
     const fetchImpl = async (url, init) => (String(url).endsWith('/agents/create')
-      ? new Response(`{"detail":"bad field; key ${KEY}"}`, { status: 422 })
+      ? new Response(`{"detail":"bad field; key ${KEY}; secret ${LLM_SECRET}"}`, { status: 422 })
       : api.fetchImpl(url, init));
     await assert.rejects(
-      applyAgent({ config: agent, tools, request: createClient({ apiKey: KEY, fetchImpl }) }),
-      (err) => err.status === 422 && /bad field/.test(err.message) && !err.message.includes(KEY)
+      applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, request: createClient({ apiKey: KEY, fetchImpl, hidden: [LLM_SECRET] }) }),
+      (err) => err.status === 422 && /bad field/.test(err.message) && !err.message.includes(KEY) && !err.message.includes(LLM_SECRET)
         && /--tool-id ask_agent=tool_ask000001 --tool-id show_emotion=tool_ask000002/.test(err.message),
     );
   });
@@ -282,6 +371,7 @@ describe('talk-agent-apply', () => {
     assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/convai\/agents\/create/);
     assert.match(lines[0], /"tool_ids": \[\n\s+"<ask_agent tool id>",\n\s+"<show_emotion tool id>"\n\s+\]/);
     assert.match(lines[0], /"name": "show_emotion"/);
+    assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/convai\/secrets if it does not exist \(value from --llm-secret-file, not shown\)/);
     await assert.rejects(main([], { fetchImpl: async () => { fetched += 1; } }), /--key-file is required/);
     assert.equal(fetched, 0);
   });
@@ -290,18 +380,29 @@ describe('talk-agent-apply', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-agent-'));
     try {
       const keyFile = path.join(dir, 'el.key');
+      const secretFile = path.join(dir, 'talk-llm.secret');
       fs.writeFileSync(keyFile, `${KEY}\n`, { mode: 0o600 });
       const api = fakeApi({ clientEvents: ['client_tool_call'] });
       const lines = [];
-      const out = await main(['--key-file', keyFile], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
+      const out = await main(['--key-file', keyFile, '--llm-secret-file', secretFile], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
       assert.equal(out.agentId, 'agent_new0000000001');
-      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with tools ask_agent tool_ask000001, show_emotion tool_ask000002.'), lines[0]);
+      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with tools ask_agent tool_ask000001, show_emotion tool_ask000002 and custom-LLM secret secret_00000001 (created).'), lines[0]);
       assert.ok(lines.includes('Set POLYGRAM_TALK_AGENT_ID=agent_new0000000001 for polygram-talk.'));
       assert.ok(!lines.join('\n').includes(KEY));
+      // A missing secret file is created owner-only; ElevenLabs got exactly
+      // its value, which is never printed.
+      assert.equal(fs.statSync(secretFile).mode & 0o777, 0o600);
+      const secret = fs.readFileSync(secretFile, 'utf8').trim();
+      assert.match(secret, /^[0-9a-f]{64}$/);
+      assert.equal(api.secrets.get('secret_00000001').value, secret);
+      assert.ok(!lines.join('\n').includes(secret));
       // A bare --tool-id is the ask_agent tool, as the recovery hint of older runs printed it.
       const reuse = fakeApi({ clientEvents: ['client_tool_call'], tools: { tool_known000001: { id: 'tool_known000001', tool_config: { type: 'client', name: 'ask_agent' } } } });
-      const again = await main(['--key-file', keyFile, '--tool-id', 'tool_known000001'], { fetchImpl: reuse.fetchImpl, log() {} });
+      const again = await main(['--key-file', keyFile, '--llm-secret-file', secretFile, '--tool-id', 'tool_known000001'], { fetchImpl: reuse.fetchImpl, log() {} });
       assert.equal(again.toolIds.ask_agent, 'tool_known000001');
+      // A group-readable secret file is refused.
+      fs.chmodSync(secretFile, 0o640);
+      await assert.rejects(main(['--key-file', keyFile, '--llm-secret-file', secretFile], { fetchImpl: api.fetchImpl, log: () => {} }), /must be mode 0600/);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
