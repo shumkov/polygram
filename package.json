@@ -11,7 +11,8 @@
     "polygram-codex-hook-artifacts": "scripts/codex-hook-artifacts.js",
     "polygram-build-codex-hook-bundle": "scripts/build-codex-hook-bundle.js",
     "polygram-talk": "scripts/polygram-talk.js",
-    "polygram-talk-agent": "scripts/talk-agent-apply.js"
+    "polygram-talk-agent": "scripts/talk-agent-apply.js",
+    "polygram-talk-persona": "scripts/talk-persona-build.js"
   },
   "files": [
     "polygram.js",
@@ -24,9 +25,11 @@
     "scripts/codex-hook-artifacts.js",
     "scripts/polygram-talk.js",
     "scripts/talk-agent-apply.js",
+    "scripts/talk-persona-build.js",
     "voice-call/web/",
     "voice-call/agent.json",
     "voice-call/ask-agent-tool.json",
+    "voice-call/show-emotion-tool.json",
     "skills/",
     "commands/",
     ".claude-plugin/",

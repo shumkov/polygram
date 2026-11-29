@@ -2,22 +2,28 @@
 // Layout check of the voice call page in headless Chrome at phone sizes,
 // portrait and landscape. For each size it opens the page the way Telegram
 // does (initData in the hash), lets the call start against a stub voice
-// client (by itself, else with a tap of the orb; the result says which), drives the orb at full voice level as the user and as Shumabit,
-// and checks that:
-//   - nothing the orb draws touches the canvas edge (a hard cut-off line);
-//   - the orb canvas lies inside the viewport, with no horizontal scroll;
-//   - the orb and the status line sit above the call buttons.
-// A screenshot of each size goes to --out.
+// client (by itself, else with a tap of the orb; the result says which),
+// drives the stage at full voice level as the user and as the agent (with
+// --persona, also with a task open), and checks that:
+//   - nothing the stage draws touches the canvas edge (a hard cut-off line);
+//   - the canvas (and the persona's portal) lies inside the viewport, with
+//     no horizontal scroll;
+//   - the stage, the status line and an open task's chip sit above the
+//     call buttons;
+//   - with --persona, the persona replaced the orb.
+// A screenshot of each size goes to --out (with --persona: the working face).
 //
 // Not run by `npm test`: it needs a local Chrome (Playwright's
 // chrome-headless-shell works). No network: the page, its API and the
 // voice client are served from 127.0.0.1.
 //
 //   node scripts/spikes/talk-page-layout.mjs [--chrome <path>] [--out <dir>] [--web <dir>]
+//        [--persona <persona dir>]   (build one with polygram-talk-persona)
 //
 // Exit codes: 0 all sizes pass, 1 a check failed, 2 no Chrome found.
 
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -25,6 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const { loadPersona } = createRequire(import.meta.url)('../../lib/talk/persona.js');
 const SIZES = [[320, 568], [360, 740], [390, 844], [414, 896], [430, 932]];
 const SAMPLE_MS = 1500;
 const MAX_EDGE_ALPHA = 4;
@@ -55,6 +62,7 @@ function findChrome() {
 const STUB_SDK = `
 window.ElevenLabsClient = { Conversation: { async startSession(options) {
   window.__mode = 'listening';
+  window.__tools = options.clientTools;
   window.__setMode = (mode) => { window.__mode = mode; options.onModeChange && options.onModeChange({ mode }); };
   setTimeout(() => options.onConnect && options.onConnect({ conversationId: 'stub' }), 0);
   return {
@@ -68,18 +76,25 @@ window.ElevenLabsClient = { Conversation: { async startSession(options) {
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
 
-function serve(webDir) {
+function serve(webDir, persona) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'POST') {
-      const body = url.pathname === '/api/call/start'
-        ? { conversationToken: 'stub', callId: 'stub-call', chatLabel: 'Layout check' }
-        : { ended: true };
+      const body = url.pathname === '/api/call/start' ? { conversationToken: 'stub', callId: 'stub-call', chatLabel: 'Layout check' }
+        : url.pathname === '/api/task' ? { taskId: 't1' }
+          : url.pathname === '/api/task/status' ? { state: 'pending' }
+            : { ended: true };
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
       return;
     }
     if (url.pathname.endsWith('/lib.iife.js')) {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end(STUB_SDK);
+      return;
+    }
+    if (url.pathname.startsWith('/persona/')) {
+      const file = persona?.files.get(url.pathname);
+      if (!file) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'content-type': file.type }).end(file.body);
       return;
     }
     const file = path.join(webDir, url.pathname === '/' ? 'index.html' : url.pathname);
@@ -151,40 +166,55 @@ const PAGE_CHECK = `(async () => {
   }
   const canvas = document.getElementById('orb');
   const g = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
   let edgeAlpha = 0, frames = 0;
-  for (const mode of ['listening', 'speaking']) {
-    if (window.__setMode) window.__setMode(mode);
-    const until = performance.now() + ${SAMPLE_MS};
+  const sample = async (ms) => {
+    const until = performance.now() + ms;
     while (performance.now() < until) {
       await new Promise((r) => requestAnimationFrame(r));
+      const W = canvas.width, H = canvas.height;
       for (const d of [g.getImageData(0, 0, W, 1), g.getImageData(0, H - 1, W, 1), g.getImageData(0, 0, 1, H), g.getImageData(W - 1, 0, 1, H)]) {
         for (let k = 3; k < d.data.length; k += 4) if (d.data[k] > edgeAlpha) edgeAlpha = d.data[k];
       }
       frames += 1;
     }
+  };
+  for (const mode of ['listening', 'speaking']) {
+    if (window.__setMode) window.__setMode(mode);
+    await sample(${SAMPLE_MS});
   }
   window.__setMode && window.__setMode('listening');
+  const persona = document.getElementById('orbButton').classList.contains('persona');
+  if (persona && window.__tools) {
+    await window.__tools.ask_agent({ task: 'Checking this week\\u2019s Shopify orders' });
+    await sample(600);
+  }
   await wait(300);
   const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
   const buttons = [...document.querySelectorAll('.bar .btn')].map(box);
   return JSON.stringify({
-    started, frames, edgeAlpha,
+    started, frames, edgeAlpha, persona,
     viewport: { w: innerWidth, h: innerHeight },
     scrollWidth: document.documentElement.scrollWidth,
     orb: box(canvas),
+    portal: persona ? box(document.getElementById('portal')) : null,
+    task: document.getElementById('task').hidden ? null : box(document.getElementById('task')),
     state: box(document.getElementById('state')),
     barTop: Math.min(...buttons.map((b) => b.top)),
   });
 })()`;
 
-function judge(m) {
+function judge(m, expectPersona) {
   const fails = [];
   if (m.started === 'no') fails.push('the call did not go live');
+  if (expectPersona && !m.persona) fails.push('the persona did not replace the orb');
+  const inside = (b) => b.left >= 0 && b.top >= 0 && b.right <= m.viewport.w + 0.5 && b.bottom <= m.viewport.h + 0.5;
+  if (m.portal && !inside(m.portal)) fails.push(`portal outside the viewport ${JSON.stringify(m.portal)}`);
   if (m.edgeAlpha > MAX_EDGE_ALPHA) fails.push(`orb drawing touches the canvas edge (alpha ${m.edgeAlpha})`);
   if (m.orb.left < 0 || m.orb.top < 0 || m.orb.right > m.viewport.w + 0.5 || m.orb.bottom > m.viewport.h + 0.5) fails.push(`orb outside the viewport ${JSON.stringify(m.orb)}`);
   if (m.scrollWidth > m.viewport.w) fails.push(`horizontal overflow ${m.scrollWidth} > ${m.viewport.w}`);
   if (m.state.bottom > m.barTop + 0.5) fails.push(`orb and status (bottom ${m.state.bottom.toFixed(0)}) run under the buttons (top ${m.barTop.toFixed(0)})`);
+  if (m.task && m.task.bottom > m.barTop + 0.5) fails.push(`task chip (bottom ${m.task.bottom.toFixed(0)}) runs under the buttons (top ${m.barTop.toFixed(0)})`);
+  if (expectPersona && !m.task) fails.push('the task chip did not show while a task was open');
   return fails;
 }
 
@@ -198,7 +228,9 @@ async function main() {
   const out = path.resolve(arg('--out', fs.mkdtempSync(path.join(os.tmpdir(), 'talk-layout-'))));
   fs.mkdirSync(out, { recursive: true });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-layout-profile-'));
-  const server = await serve(webDir);
+  const personaDir = arg('--persona');
+  const persona = personaDir ? loadPersona(path.resolve(personaDir)) : null;
+  const server = await serve(webDir, persona);
   const { child, wsUrl } = await launchChrome(chrome, profile);
   const browser = await cdp(wsUrl);
   let failed = 0;
@@ -222,9 +254,9 @@ async function main() {
       const shot = await send('Page.captureScreenshot', { format: 'png' });
       const file = path.join(out, `talk-${w}x${h}.png`);
       fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
-      const fails = judge(m);
+      const fails = judge(m, !!persona);
       if (fails.length) failed += 1;
-      console.log(`${fails.length ? 'FAIL' : 'PASS'} ${w}x${h} start=${m.started} frames=${m.frames} edgeAlpha=${m.edgeAlpha} orb=${Math.round(m.orb.right - m.orb.left)}px ${fails.join('; ')}`);
+      console.log(`${fails.length ? 'FAIL' : 'PASS'} ${w}x${h} start=${m.started}${persona ? ` persona=${m.persona}` : ''} frames=${m.frames} edgeAlpha=${m.edgeAlpha} orb=${Math.round(m.orb.right - m.orb.left)}px ${fails.join('; ')}`);
     }
   } finally {
     browser.close();

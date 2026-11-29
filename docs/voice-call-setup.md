@@ -29,28 +29,31 @@ tokens). Set a usage cap on the account and keep auto top-up off.
 ```sh
 # preview, sends nothing
 polygram-talk-agent --dry-run
-# create the ask_agent tool and the agent; prints both ids
+# create the client tools and the agent; prints the ids
 polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key
-# later changes to voice-call/agent.json or ask-agent-tool.json
+# later changes to voice-call/agent.json or the tool files
 polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key --agent-id <id>
 ```
 
 (From a checkout: `node scripts/talk-agent-apply.js …`.) ElevenLabs keeps
 tools as workspace resources that an agent references by id, so the script
-first creates the `ask_agent` client tool from `voice-call/ask-agent-tool.json`
-(`POST /v1/convai/tools`; on a re-run with `--agent-id` it updates the
-agent's own `ask_agent` tool in place), then creates or updates the agent
-with `prompt.tool_ids` pointing at it.
+first creates the client tools `ask_agent` (`voice-call/ask-agent-tool.json`)
+and `show_emotion` (`voice-call/show-emotion-tool.json`, the face on the
+call screen) with `POST /v1/convai/tools`; on a re-run with `--agent-id` it
+updates the agent's own tools of those names in place and creates a missing
+one. Then it creates or updates the agent with `prompt.tool_ids` pointing at
+them.
 
-It then reads both back and fails unless the agent references the tool and
-the tool is the client tool `ask_agent` with `expects_response: false`. It
-prints what ElevenLabs stored: check `auth: true`, `record_voice: false`,
-`custom_llm_extra_body: true`, `llm: claude-haiku-4-5`,
-`language: ru`, `language_presets: ["en"]`, `ask_agent_tool`,
-`client_events` with `client_tool_call`. If ElevenLabs rejects a field, it
-prints ElevenLabs' explanation; adjust the JSON and run again. If the agent
-step fails after the tool was created, the message names the tool id: pass
-`--tool-id <id>` on the next run to reuse it.
+It then reads everything back and fails unless the agent references each
+tool and each is the client tool of its name with `expects_response:
+false`. It prints what ElevenLabs stored: check `auth: true`,
+`record_voice: false`, `custom_llm_extra_body: true`, `llm:
+claude-haiku-4-5`, `language: ru`, `language_presets: ["en"]`, `tools`
+(`ask_agent` and `show_emotion`), `client_events` with `client_tool_call`.
+If ElevenLabs rejects a field, it prints ElevenLabs' explanation; adjust the
+JSON and run again. If the agent step fails after the tools were created,
+the message names their ids: pass them on the next run as `--tool-id
+ask_agent=<id> --tool-id show_emotion=<id>`.
 
 Language rule: an agent whose primary language is English must use an
 English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the
@@ -120,6 +123,7 @@ is refused at start.
 | `POLYGRAM_TALK_AGENT_ID` | the id from step 2 (required) |
 | `POLYGRAM_TALK_ELEVENLABS_KEY_FILE` | `/home/shumabit/.config/polygram/elevenlabs.key` (required, absolute) |
 | `POLYGRAM_TALK_STUB_TASKS` | `1` in Phase 0 (canned task results); unset, the task endpoints answer 501 |
+| `POLYGRAM_TALK_PERSONA_DIR` | optional, absolute: the bot's persona for the call screen (section 7); unset, the page shows the orb |
 | `POLYGRAM_IPC_DIR` | only if the daemon sets it |
 
 A bad value stops the service at start with the reason (exit 2).
@@ -208,12 +212,46 @@ On iOS and Android Telegram, in the enabled chat:
    call ends. Mute, Captions, End.
 5. An old link (over 10 minutes): "This link has expired. Send /talk in the
    chat again."
+6. With a persona (section 7): the portrait sits in the ring with the avatar
+   and name in the header; blue ripples leave the ring while you speak, the
+   ring glows warm and the portrait breathes while the talker speaks; the
+   face turns to "working" with an arc round the ring while a task runs, and
+   laughs or looks shocked when the talker shows it.
 
 The page says what went wrong: `expired`/`invalid` → send `/talk` again;
 `unavailable` → the chat's config (section 3); "voice service is unavailable"
 → the ElevenLabs key, agent id or credit (`journalctl` shows
 `ELEVENLABS_HTTP_<status>`); "Shumabit is restarting" → the daemon is down
 or the IPC directory does not match (`cause=` in the log).
+
+## 7. Persona (optional)
+
+The call screen can show the bot's character in a round portal instead of
+the orb. The artwork stays with the bot: build a persona directory from its
+stickers and point the service at it.
+
+```sh
+# as the bot's user; needs only Node (the PNG codec is built in)
+polygram-talk-persona --name Shumabit \
+  --avatar /home/shumabit/shumabit-claude/avatar-512.png \
+  --stickers /home/shumabit/shumabit-claude/stickers \
+  --out /home/shumabit/.config/polygram/talk-persona
+```
+
+- It reads `happy.png`, `laughing.png`, `shocked.png` and `working.png` from
+  `--stickers` (any of them can be given on its own, e.g. `--working
+  …/working-coffee.png`; `neutral.png` is optional and falls back to happy),
+  scales them to 768 px tall (`--height`; about 0.4–0.55 MB each), makes
+  the avatar its centred 96 px square (`--avatar-size`; shown at 32 CSS
+  px, 96 device px on 3x screens), keeps transparency, writes PNGs and
+  `persona.json`, and checks the result as the service will. Inputs must be
+  8-bit, non-interlaced PNGs.
+- Then set `POLYGRAM_TALK_PERSONA_DIR=/home/shumabit/.config/polygram/talk-persona`
+  on the `polygram-talk` unit and restart it; the start line ends with
+  `persona=Shumabit`. A bad directory stops the service with the reason.
+- After rebuilding, restart the service: image URLs carry a content hash, so
+  phones fetch the new images and keep cached ones only while they match.
+- Without the variable the page shows the orb.
 
 ## Phase 0 limits
 

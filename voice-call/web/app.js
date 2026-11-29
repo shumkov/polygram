@@ -4,10 +4,14 @@
  * Flow: the page opens → POST api/call/start (initData + start token) → the
  * microphone → start the ElevenLabs WebRTC session with the conversation
  * token (or the same steps on a tap of the orb, see startCall) → the talker
- * converses; its ask_agent tool posts api/task; the page polls
+ * converses; its ask_agent tool posts api/task, its show_emotion tool sets
+ * the persona's face; the page polls
  * api/task/status every 2 s and, at the next pause, hands a ready result to
  * the talker (context update with the result text, then the marker user
  * message). End, the agent's end_call, or leaving the app ends the call.
+ *
+ * The page shows the bot's persona (persona/persona.json, served by the
+ * talk service when the bot has one) or, without it, the orb.
  *
  * All URLs are relative: the page is served under a path prefix
  * (https://chat.umi.store/talk/). No third-party script, no cookies, no
@@ -23,6 +27,8 @@
   // How long a fresh AudioContext may take to start before the page counts
   // audio as blocked until a tap.
   const AUDIO_PROBE_MS = 500;
+  // How long the stage waits for the persona manifest before showing the orb.
+  const PERSONA_WAIT_MS = 2000;
   const MIC_NEEDED = 'Microphone access is needed. Allow it for Telegram and try again.';
 
   // ── Telegram Mini App bridge ─────────────────────────────────────────
@@ -77,6 +83,7 @@
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
     mute: $('mute'), captions: $('captions'), end: $('end'),
+    head: $('head'), avatar: $('avatar'), name: $('name'), portal: $('portal'),
   };
 
   const launch = L.parseLaunch(location.hash);
@@ -84,6 +91,9 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null,
+    // What the talker last showed with show_emotion, when it last spoke, and
+    // when the user's latest turn started (it ends the previous emotion).
+    emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
     // Bumped by every start and every end. A step that awaited something
     // checks it is still current, so an ended call's late answers (its
     // start, a task id, a result) never reach the next call.
@@ -105,6 +115,77 @@
     el.task.hidden = tasks.length === 0;
     if (tasks.length === 1) el.taskText.textContent = tasks[0].task;
     else if (tasks.length > 1) el.taskText.textContent = `${tasks.length} tasks running`;
+    showFace(Date.now());
+  }
+
+  // ── Persona ───────────────────────────────────────────────────────────
+  // The manifest, and one <img> per distinct image URL in the portal; the
+  // face on show has the "on" class and the others fade out.
+  const persona = { manifest: null, imgs: new Map(), shown: null };
+
+  function showFace(now) {
+    const m = persona.manifest;
+    if (!m) return;
+    const url = m.images[L.personaFace({
+      live: s.phase === 'live', pendingTasks: s.pending.size,
+      emotion: s.emotion, emotionAt: s.emotionAt, lastSpeakingAt: s.lastSpeakingAt, userTurnAt: s.userTurnAt, now,
+    })];
+    if (url === persona.shown) return;
+    persona.shown = url;
+    for (const [src, img] of persona.imgs) img.classList.toggle('on', src === url);
+  }
+
+  function usePersona(m) {
+    persona.manifest = m;
+    for (const url of new Set(Object.values(m.images))) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.decoding = 'async';
+      img.src = url;
+      el.portal.appendChild(img);
+      persona.imgs.set(url, img);
+    }
+    el.avatar.src = m.avatar;
+    el.avatar.hidden = false;
+    el.head.classList.add('with-avatar');
+    el.name.textContent = m.name;
+    document.title = `Talk to ${m.name}`;
+    el.canvas.width = L.PERSONA.SIZE;
+    el.canvas.height = L.PERSONA.SIZE;
+    el.orbButton.classList.add('persona');
+    el.portal.hidden = false;
+  }
+
+  // The stage stays hidden until the page decides between the persona and
+  // the orb, so the orb never flashes before a persona replaces it. The
+  // decision is made once: by the manifest's answer, or as the orb when it
+  // takes longer than PERSONA_WAIT_MS (a manifest after that is ignored, so
+  // the screen never jumps). A missing or malformed manifest keeps the orb.
+  let stageDecided = false;
+  function decideStage(m) {
+    if (stageDecided) return;
+    stageDecided = true;
+    if (L.validPersona(m)) usePersona(m);
+    el.orbButton.classList.remove('loading');
+    render();
+  }
+
+  async function loadPersona() {
+    let m = null;
+    try {
+      const res = await fetch('persona/persona.json', { credentials: 'omit', cache: 'no-cache' });
+      if (res.ok) m = await res.json();
+    } catch (e) { m = null; }
+    decideStage(m);
+  }
+
+  function showEmotion(params) {
+    const emotion = params && params.emotion;
+    if (!L.EMOTIONS.includes(emotion)) return 'Unknown emotion; nothing changed.';
+    s.emotion = emotion;
+    s.emotionAt = Date.now();
+    render();
+    return 'Shown.';
   }
 
   function notice(text) {
@@ -117,7 +198,7 @@
     if (!shown) return;
     const p = document.createElement('p');
     p.className = role === 'user' ? 'u' : 'b';
-    p.textContent = `${role === 'user' ? 'You' : 'Shumabit'}: ${shown}`;
+    p.textContent = `${role === 'user' ? 'You' : el.name.textContent}: ${shown}`;
     el.caps.appendChild(p);
     while (el.caps.children.length > MAX_CAPTIONS) el.caps.removeChild(el.caps.firstChild);
   }
@@ -195,6 +276,8 @@
       s.conversation.sendContextualUpdate(L.resultContext(item));
       s.conversation.sendUserMessage(L.resultMarker(item.taskId));
       s.thinkingSince = now;
+      // The result starts a new reply, like a user turn.
+      s.userTurnAt = now;
     } catch (e) {
       s.ready.unshift(item);
     }
@@ -307,7 +390,7 @@
         customLlmExtraBody: { callId: started.callId },
         useWakeLock: true,
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
-        clientTools: { ask_agent: askAgent },
+        clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
         onConnect: goLive,
         onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : ''); },
         onError: (message) => { if (mine() && s.phase !== 'live') notice(String(message || 'Voice connection failed.')); },
@@ -320,7 +403,11 @@
         onMessage: ({ message, role }) => {
           if (!mine()) return;
           addCaption(role, message);
-          if (role === 'user' && L.captionText(message)) { s.thinkingSince = Date.now(); render(); }
+          if (role === 'user' && L.captionText(message)) {
+            s.thinkingSince = Date.now();
+            s.userTurnAt = s.thinkingSince;
+            render();
+          }
         },
       });
     } catch (e) {
@@ -351,6 +438,7 @@
     s.thinkingSince = null;
     s.mode = 'listening';
     s.muted = false;
+    s.emotion = null;
     s.phase = phase || 'ended';
     tg.confirmClose(false);
     if (conversation) conversation.endSession().catch(() => {});
@@ -389,8 +477,8 @@
   // One orb: blue ripple with the user's voice, warm with Shumabit's, grey
   // while the talker is about to answer.
   const g = el.canvas.getContext('2d');
-  const W = el.canvas.width;
-  const H = el.canvas.height;
+  const W = L.ORB.W;
+  const H = L.ORB.H;
   const cx = W / 2;
   const cy = H / 2;
   const COLORS = {
@@ -412,12 +500,24 @@
 
   function frame(nowMs) {
     const t = (nowMs - t0) / 1000;
+    const dt = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
+    lastFrameMs = nowMs;
     const now = Date.now();
     const { input, output } = levels();
     if (!s.muted && L.isSpeech(input)) s.lastUserSoundAt = now;
+    if (s.phase === 'live' && s.mode === 'speaking') s.lastSpeakingAt = now;
     if (s.thinkingSince != null && now - s.thinkingSince >= L.THINKING_TIMEOUT_MS) { s.thinkingSince = null; render(); }
     deliverReadyResult(now);
+    if (persona.manifest) {
+      drawPersona(t, dt, now, input, output);
+      showFace(now);
+    } else {
+      drawOrb(t, input, output);
+    }
+    requestAnimationFrame(frame);
+  }
 
+  function drawOrb(t, input, output) {
     let target;
     const userTalking = s.phase === 'live' && s.mode === 'listening' && s.thinkingSince == null;
     if (s.phase !== 'live') target = { c: COLORS.user, amp: 0.03 + 0.02 * Math.sin(t * 1.5) };
@@ -468,12 +568,84 @@
         g.fill();
       }
     }
-    requestAnimationFrame(frame);
+  }
+
+  // ── Persona stage ─────────────────────────────────────────────────────
+  // The portrait sits in its portal inside a neon ring (blue → violet →
+  // red). The user's voice sends blue ripples out of the ring; the agent's
+  // voice warms the glow and makes the portrait breathe; an open task runs
+  // an arc round the ring. Geometry: L.PERSONA.
+  const RIPPLE_EVERY_MS = 140;
+  const RIPPLE_SPEED = 190; // canvas px per second
+  const ripples = [];
+  let lastRippleAt = 0;
+  let personaAmp = 0;
+  let lastFrameMs = performance.now();
+
+  function drawPersona(t, dt, now, input, output) {
+    const P = L.PERSONA;
+    const c = P.SIZE / 2;
+    const live = s.phase === 'live';
+    const speaking = live && s.mode === 'speaking';
+    const userTalking = live && s.mode === 'listening' && s.thinkingSince == null && !s.muted;
+    const working = live && s.pending.size > 0;
+    const target = speaking ? Math.min(1, output * 1.6) : userTalking ? Math.min(1, input * 1.6) : 0;
+    personaAmp = lerp(personaAmp, target, 0.2);
+
+    if (userTalking && personaAmp > 0.25 && now - lastRippleAt >= RIPPLE_EVERY_MS) {
+      ripples.push(P.RING);
+      lastRippleAt = now;
+    }
+    for (let i = ripples.length - 1; i >= 0; i -= 1) {
+      ripples[i] += RIPPLE_SPEED * dt;
+      if (ripples[i] >= P.RIPPLE_END) ripples.splice(i, 1);
+    }
+
+    g.clearRect(0, 0, P.SIZE, P.SIZE);
+    g.lineWidth = P.RIPPLE_WIDTH;
+    for (const r of ripples) {
+      g.strokeStyle = `rgba(59,167,255,${L.rippleAlpha(r).toFixed(3)})`;
+      g.beginPath();
+      g.arc(c, c, r, 0, Math.PI * 2);
+      g.stroke();
+    }
+
+    const warm = speaking ? personaAmp : working ? 0.25 : 0.08;
+    const glowR = L.personaGlowRadius(warm);
+    const glow = g.createRadialGradient(c, c, P.RING * 0.9, c, c, glowR);
+    glow.addColorStop(0, `rgba(242,120,60,${(0.15 + warm * 0.6).toFixed(3)})`);
+    glow.addColorStop(0.5, `rgba(214,60,90,${(0.08 + warm * 0.35).toFixed(3)})`);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = glow;
+    g.beginPath();
+    g.arc(c, c, glowR, 0, Math.PI * 2);
+    g.fill();
+
+    const ring = g.createLinearGradient(c - P.RING, c - P.RING, c + P.RING, c + P.RING);
+    ring.addColorStop(0, '#3ba7ff');
+    ring.addColorStop(0.5, '#8a5cff');
+    ring.addColorStop(1, '#ff5a3c');
+    g.strokeStyle = ring;
+    g.lineWidth = Math.min(P.RING_WIDTH_MAX, 6 + warm * 10);
+    g.beginPath();
+    g.arc(c, c, P.RING, 0, Math.PI * 2);
+    g.stroke();
+
+    if (working) {
+      g.strokeStyle = 'rgba(242,166,90,.9)';
+      g.lineWidth = P.ARC_WIDTH;
+      g.beginPath();
+      g.arc(c, c, P.ARC, t * 3, t * 3 + 1.2);
+      g.stroke();
+    }
+    el.portal.style.transform = `scale(${(1 + (speaking ? personaAmp * P.BREATH : 0)).toFixed(4)})`;
   }
 
   tg.ready();
   if (!launch.initData) notice('Open this from Telegram: send /talk to the bot.');
   render();
+  loadPersona();
+  setTimeout(() => decideStage(null), PERSONA_WAIT_MS);
   requestAnimationFrame(frame);
   if (launch.initData && launch.startToken && document.visibilityState !== 'hidden') startCall({ auto: true });
 }());

@@ -7,6 +7,9 @@
   --user: #8fd3ff;
   --end: #e5484d;
   --warn: #f2a65a;
+  /* Height the stage leaves for the rest: header, status line and call
+     buttons (about 170px), plus the safe areas added where it is used. */
+  --stage-reserve: 170px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -29,7 +32,10 @@ body {
   flex-direction: column;
   align-items: center;
 }
-.head { width: 100%; text-align: center; min-height: 40px; }
+.head { width: 100%; min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.head .who { min-width: 0; text-align: center; }
+.head.with-avatar .who { text-align: left; }
+.avatar { flex: none; width: 32px; height: 32px; border-radius: 50%; object-fit: cover; }
 .head .title { font-weight: 600; font-size: 15px; }
 .head .sub { font-size: 12px; opacity: .55; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orb {
@@ -39,15 +45,45 @@ body {
   border: 0;
   background: none;
   cursor: pointer;
-  /* Also bounded by the screen height (landscape): the header, the status
-     line and the call buttons take about 170px plus the safe areas, and the
+  /* Also bounded by the screen height (landscape, see --stage-reserve): the
      orb with its status must stay above the buttons. dvh where supported. */
-  width: min(320px, 86vw, (100vh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - 170px) * 8 / 7);
-  width: min(320px, 86vw, (100dvh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - 170px) * 8 / 7);
+  width: min(320px, 86vw, (100vh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - var(--stage-reserve)) * 8 / 7);
+  width: min(320px, 86vw, (100dvh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - var(--stage-reserve)) * 8 / 7);
   aspect-ratio: 640 / 560;
 }
 .orb:disabled { cursor: default; }
+/* Hidden until the page knows whether a persona replaces the orb. */
+.orb.loading { visibility: hidden; }
 .orb canvas { display: block; width: 100%; height: 100%; }
+/* The persona stage: a square canvas (ring, glow, ripples) under the round
+   portal with the portrait. The canvas fades out before its edge, so the
+   stage may use the full content width; it is bounded by height as the orb
+   is. */
+.orb.persona {
+  position: relative;
+  width: min(340px, 100vw - 32px, 100vh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - var(--stage-reserve));
+  width: min(340px, 100vw - 32px, 100dvh - max(16px, env(safe-area-inset-top)) - env(safe-area-inset-bottom) - var(--stage-reserve));
+  aspect-ratio: 1;
+}
+/* PERSONA.PORTAL / PERSONA.SIZE in call-logic.js: a 220 px radius on the
+   720 px canvas leaves (720 - 440) / 2 / 720 = 19.444% on each side. */
+.portal {
+  position: absolute;
+  inset: 19.444%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 35%, #2a2a3d, #111118 70%);
+}
+.portal img {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 118%;
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity .45s ease;
+}
+.portal img.on { opacity: 1; }
 .state { text-align: center; font-size: 15px; letter-spacing: .2px; min-height: 22px; opacity: .85; }
 .task {
   margin: 12px auto 0;
@@ -124,3 +160,9 @@ body {
 .btn.muted { background: var(--fg); color: var(--bg); }
 .btn[aria-pressed="false"]#captions { color: var(--muted-fg); }
 .btn svg { width: 24px; height: 24px; }
+/* Short screens (landscape): the header gives its room to the task chip,
+   so the stage, its status line and the chip all stay above the buttons. */
+@media (max-height: 480px) {
+  :root { --stage-reserve: 176px; }
+  .head { display: none; }
+}

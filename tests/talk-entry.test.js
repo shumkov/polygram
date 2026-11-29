@@ -6,6 +6,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const os = require('node:os');
 const path = require('node:path');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'polygram-talk.js');
@@ -32,6 +33,9 @@ test('polygram-talk refuses to start without a valid bot, key file path, agent i
     [{ ...VALID, POLYGRAM_TALK_HOST: '0.0.0.0' }, /POLYGRAM_TALK_HOST/],
     [{ ...VALID, POLYGRAM_TALK_HOST: '::' }, /POLYGRAM_TALK_HOST/],
     [{ ...VALID, POLYGRAM_TALK_HOST: 'talk.example' }, /POLYGRAM_TALK_HOST/],
+    // A broken persona shows at start, not as a broken screen in a call.
+    [{ ...VALID, POLYGRAM_TALK_PERSONA_DIR: 'relative/persona' }, /POLYGRAM_TALK_PERSONA_DIR: the persona directory must be an absolute path/],
+    [{ ...VALID, POLYGRAM_TALK_PERSONA_DIR: path.join(os.tmpdir(), 'no-such-persona-dir-xyz') }, /POLYGRAM_TALK_PERSONA_DIR: .*does not exist/],
   ];
   for (const [env, reason] of cases) {
     const out = run(env);
