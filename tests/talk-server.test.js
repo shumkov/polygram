@@ -366,6 +366,21 @@ describe('call end and the transcript hand-over', () => {
     assert.equal((await h.post('/api/call/ping', { callId: CALL_ID })).status, 404);
   });
 
+  test('a transcript whose Telegram post failed is handed over again, not lost', async (t) => {
+    let answers = ['VOICE_CALL_POST_FAILED', null];
+    const h = await harness(t, {
+      stub: false,
+      daemon: { endCall: () => { const code = answers.shift(); if (code) throw Object.assign(new Error('x'), { code }); return { duplicate: false, posted: true }; } },
+    });
+    await h.start();
+    await h.post('/api/call/end', { callId: CALL_ID });
+    await new Promise((r) => setImmediate(r));
+    h.runTimers();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.calls.end.length, 2);
+    assert.ok(h.logs.some((l) => /call handed over ref=AbCdEf/.test(l)));
+  });
+
   test('a hand-over that found the daemon away is retried with backoff; a refusal is final', async (t) => {
     let answers = ['DAEMON_UNAVAILABLE', 'DAEMON_UNAVAILABLE', null];
     const h = await harness(t, {
