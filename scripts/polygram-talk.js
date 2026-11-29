@@ -18,6 +18,8 @@
  *   POLYGRAM_TALK_AGENT_ID            required  the ElevenLabs agent id
  *   POLYGRAM_TALK_ELEVENLABS_KEY_FILE required  ElevenLabs key file (ElevenAgents read)
  *   POLYGRAM_TALK_STUB_TASKS          "1" enables the stub: canned task results (lib/talk/stub-tasks.js)
+ *   POLYGRAM_TALK_PERSONA_DIR         optional, absolute: the bot's persona for the call screen
+ *                                     (lib/talk/persona.js); without it the page shows the orb
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
  *
  * See docs/voice-call-setup.md.
@@ -32,6 +34,7 @@ const { validateBotName } = require('../lib/ipc/runtime-directory');
 const { createDaemonClient } = require('../lib/talk/daemon-client');
 const { createConversationTokenMinter } = require('../lib/talk/elevenlabs');
 const { createStubTasks } = require('../lib/talk/stub-tasks');
+const { loadPersona } = require('../lib/talk/persona');
 const { createTalkServer } = require('../lib/talk/server');
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -56,7 +59,11 @@ function readSettings(env) {
   const apiKeyFile = env.POLYGRAM_TALK_ELEVENLABS_KEY_FILE;
   if (!apiKeyFile || !path.isAbsolute(apiKeyFile)) fail('POLYGRAM_TALK_ELEVENLABS_KEY_FILE must be an absolute path');
   const stub = env.POLYGRAM_TALK_STUB_TASKS === '1';
-  return { botName, host, port, agentId, apiKeyFile, stub };
+  let persona = null;
+  if (env.POLYGRAM_TALK_PERSONA_DIR) {
+    try { persona = loadPersona(env.POLYGRAM_TALK_PERSONA_DIR); } catch (err) { fail(`POLYGRAM_TALK_PERSONA_DIR: ${err.message}`); }
+  }
+  return { botName, host, port, agentId, apiKeyFile, stub, persona };
 }
 
 function main() {
@@ -72,11 +79,12 @@ function main() {
     daemon: createDaemonClient({ botName: settings.botName }),
     minter,
     stubTasks: settings.stub ? createStubTasks() : null,
+    persona: settings.persona,
   });
   server.on('error', (err) => fail(`listen failed: ${err.code || err.message}`));
   server.listen(settings.port, settings.host, () => {
     const shown = net.isIPv6(settings.host) ? `[${settings.host}]` : settings.host;
-    console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}${settings.stub ? ' tasks=stub' : ''}`);
+    console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''}`);
   });
   const stop = () => {
     server.close(() => process.exit(0));

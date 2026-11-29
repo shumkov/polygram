@@ -120,6 +120,7 @@ is refused at start.
 | `POLYGRAM_TALK_AGENT_ID` | the id from step 2 (required) |
 | `POLYGRAM_TALK_ELEVENLABS_KEY_FILE` | `/home/shumabit/.config/polygram/elevenlabs.key` (required, absolute) |
 | `POLYGRAM_TALK_STUB_TASKS` | `1` in Phase 0 (canned task results); unset, the task endpoints answer 501 |
+| `POLYGRAM_TALK_PERSONA_DIR` | optional, absolute: the bot's persona for the call screen (section 7); unset, the page shows the orb |
 | `POLYGRAM_IPC_DIR` | only if the daemon sets it |
 
 A bad value stops the service at start with the reason (exit 2).
