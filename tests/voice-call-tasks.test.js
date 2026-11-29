@@ -292,6 +292,18 @@ describe('result capture', () => {
     assert.equal(f.db.getVoiceCallTask(callKeyOf(callId), 1).settled_at, null);
   });
 
+  test('a task already settled as failed is not queued by a retry: it would run while it reads failed', (t) => {
+    const f = fixture(t);
+    const callId = f.open();
+    const submit = f.jobs.submit;
+    f.jobs.submit = () => { throw Object.assign(new Error('full'), { code: 'EXTERNAL_JOB_QUEUE_FULL' }); };
+    assert.throws(() => f.service.submit({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'VOICE_CALL_TASK_FAILED');
+    f.jobs.submit = submit;
+    assert.throws(() => f.service.submit({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'VOICE_CALL_TASK_FAILED');
+    assert.equal(f.db.raw.prepare('SELECT COUNT(*) n FROM external_jobs').get().n, 0);
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'failed' });
+  });
+
   test('a repeat whose job submit fails leaves the first task alone', (t) => {
     const f = fixture(t);
     const callId = f.open();
