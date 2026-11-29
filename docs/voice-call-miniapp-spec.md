@@ -265,7 +265,7 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   under an old URL, and a rebuilt persona reaches clients after a service
   restart). `img-src 'self'` already covers them.
 - **Build step.** `polygram-talk-persona` turns stickers into a persona
-  directory: each state image is scaled to 512 px tall and the avatar to
+  directory: each state image is scaled to 768 px tall and the avatar to
   96 px, alpha kept (area averaging over premultiplied alpha), written as
   PNG by a small built-in codec (no native image library on the VPS), then
   checked with the service's own validator.

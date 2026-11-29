@@ -15,7 +15,7 @@ const path = require('node:path');
 
 const { decodePng, encodePng, scaleImage } = require('../lib/talk/png');
 const { loadPersona } = require('../lib/talk/persona');
-const { main } = require('../scripts/talk-persona-build');
+const { main, parseArgs } = require('../scripts/talk-persona-build');
 
 // Written by ImageMagick 7: `magick … -define png:color-type=<n>`, and the
 // expected RGBA from `magick <file> -depth 8 rgba:-`.
@@ -146,6 +146,12 @@ describe('polygram-talk-persona', () => {
     assert.deepEqual(fs.readFileSync(path.join(out, 'working.png')), encodePng(scaleImage(decodePng(fs.readFileSync(path.join(src, 'working-coffee.png'))), 20, 30)));
     assert.equal(persona.manifest.images.neutral, persona.manifest.images.happy);
     assert.match(lines.at(-1), /Set POLYGRAM_TALK_PERSONA_DIR=.*persona for polygram-talk/);
+  });
+
+  test('by default the states are 768 px tall, sharp in the portal on 3x screens', () => {
+    // A 1024×1536 sticker becomes 512×768: about 0.4–0.55 MB as PNG, under
+    // the 1 MiB cap the service enforces (the build refuses a larger file).
+    assert.equal(parseArgs(['--name', 'S', '--avatar', 'a.png', '--out', 'o']).height, 768);
   });
 
   test('a missing state or an unreadable sticker stops the build with the reason', (t) => {

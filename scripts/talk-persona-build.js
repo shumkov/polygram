@@ -5,7 +5,7 @@
  *
  *   polygram-talk-persona --name <name> --avatar <png> --stickers <dir> --out <dir>
  *        [--happy <png>] [--laughing <png>] [--shocked <png>] [--working <png>]
- *        [--neutral <png>] [--height 512] [--avatar-size 96]
+ *        [--neutral <png>] [--height 768] [--avatar-size 96]
  *
  * Each state image is <stickers>/<state>.png unless given on its own;
  * neutral is optional (the page falls back to happy). Images are scaled down
@@ -23,7 +23,9 @@ const path = require('path');
 const { decodePng, encodePng, scaleImage } = require('../lib/talk/png');
 const { loadPersona, REQUIRED_STATES, MAX_IMAGE_BYTES, MANIFEST_NAME } = require('../lib/talk/persona');
 
-const DEFAULT_HEIGHT = 512;
+// 768 px tall stays sharp in the portal on 3x screens, and a 512×768
+// sticker PNG is about 0.4–0.55 MB, well under the 1 MiB per-image cap.
+const DEFAULT_HEIGHT = 768;
 const DEFAULT_AVATAR_SIZE = 96;
 const OPTIONAL_STATES = ['neutral'];
 

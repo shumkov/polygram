@@ -241,7 +241,7 @@ polygram-talk-persona --name Shumabit \
 - It reads `happy.png`, `laughing.png`, `shocked.png` and `working.png` from
   `--stickers` (any of them can be given on its own, e.g. `--working
   …/working-coffee.png`; `neutral.png` is optional and falls back to happy),
-  scales them to 512 px tall (`--height`) and the avatar to 96 px
+  scales them to 768 px tall (`--height`; about 0.4–0.55 MB each) and the avatar to 96 px
   (`--avatar-size`), keeps transparency, writes PNGs and `persona.json`, and
   checks the result as the service will. Inputs must be 8-bit,
   non-interlaced PNGs.
