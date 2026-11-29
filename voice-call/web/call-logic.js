@@ -110,6 +110,64 @@
     return Math.min(GLOW_EDGE, ORB.BASE * 1.65 + amp * 30);
   }
 
+  // ── Persona ──────────────────────────────────────────────────────────
+  // The faces show_emotion may ask for. "working" is not one of them: the
+  // page shows it itself while a task is open.
+  const EMOTIONS = ['happy', 'laughing', 'shocked', 'neutral'];
+  const FACES = ['happy', 'laughing', 'shocked', 'working', 'neutral'];
+  // An emotion holds until this long after the talker last spoke, so a laugh
+  // lasts through the reply it belongs to and then passes.
+  const EMOTION_HOLD_MS = 4000;
+  const PERSONA_URL = /^persona\/[A-Za-z0-9][A-Za-z0-9._-]*\?v=[0-9a-f]+$/;
+
+  /**
+   * The persona's face now: working while a task is open, else the emotion
+   * the talker last showed while it holds, else happy in a call and neutral
+   * outside one.
+   */
+  function personaFace({ live, pendingTasks, emotion, emotionAt, lastSpeakingAt, now }) {
+    if (!live) return 'neutral';
+    if (pendingTasks > 0) return 'working';
+    if (EMOTIONS.includes(emotion) && now - Math.max(emotionAt || 0, lastSpeakingAt || 0) < EMOTION_HOLD_MS) return emotion;
+    return 'happy';
+  }
+
+  /**
+   * Whether a fetched persona manifest is one the page can show: a name and
+   * an image for every face, all on this origin under persona/.
+   */
+  function validPersona(m) {
+    if (!m || typeof m !== 'object' || typeof m.name !== 'string' || !m.name.trim() || m.name.length > 40) return false;
+    if (typeof m.avatar !== 'string' || !PERSONA_URL.test(m.avatar) || !m.images || typeof m.images !== 'object') return false;
+    return FACES.every((face) => typeof m.images[face] === 'string' && PERSONA_URL.test(m.images[face]));
+  }
+
+  // Persona stage geometry in pixels of its square canvas: the portal (the
+  // portrait's circle, a CSS element over the canvas) and everything drawn
+  // round it. Ripples, glow and the task arc all end inside the canvas, and
+  // the breathing portrait stays inside the ring.
+  const PERSONA = {
+    SIZE: 720,
+    PORTAL: 220,
+    RING: 240,
+    RING_WIDTH_MAX: 16,
+    RIPPLE_END: 352,
+    RIPPLE_WIDTH: 4,
+    ARC: 258,
+    ARC_WIDTH: 6,
+    BREATH: 0.035,
+  };
+
+  /** Outer radius of the warm glow; it grows with the agent's voice up to the canvas edge. */
+  function personaGlowRadius(warm) {
+    return Math.min(PERSONA.SIZE / 2 - 4, PERSONA.RING + 40 + warm * 76);
+  }
+
+  /** A ripple fades as it travels from the ring to its end. */
+  function rippleAlpha(r) {
+    return Math.max(0, Math.min(0.55, 0.55 * (1 - (r - PERSONA.RING) / (PERSONA.RIPPLE_END - PERSONA.RING))));
+  }
+
   const START_ERRORS = {
     expired: 'This link has expired. Send /talk in the chat again.',
     invalid: 'Open the call from the /talk link in Telegram.',
@@ -139,6 +197,7 @@
   return {
     parseLaunch, captionText, resultMarker, resultContext, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
+    personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
     QUIET_MS, THINKING_TIMEOUT_MS,
   };
 }));

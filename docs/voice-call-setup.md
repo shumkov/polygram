@@ -212,6 +212,11 @@ On iOS and Android Telegram, in the enabled chat:
    call ends. Mute, Captions, End.
 5. An old link (over 10 minutes): "This link has expired. Send /talk in the
    chat again."
+6. With a persona (section 7): the portrait sits in the ring with the avatar
+   and name in the header; blue ripples leave the ring while you speak, the
+   ring glows warm and the portrait breathes while the talker speaks; the
+   face turns to "working" with an arc round the ring while a task runs, and
+   laughs or looks shocked when the talker shows it.
 
 The page says what went wrong: `expired`/`invalid` → send `/talk` again;
 `unavailable` → the chat's config (section 3); "voice service is unavailable"

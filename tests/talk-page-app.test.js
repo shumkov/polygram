@@ -35,9 +35,12 @@ class FakeElement {
     this.listeners = {};
     this.width = 640;
     this.height = 560;
-    const classes = new Set();
+    this.style = {};
+    const classes = new Set(id === 'orbButton' ? ['loading'] : []);
     this.classList = {
       toggle: (c, on) => { if (on ?? !classes.has(c)) classes.add(c); else classes.delete(c); },
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
       contains: (c) => classes.has(c),
     };
   }
@@ -57,7 +60,20 @@ class FakeElement {
   }
 }
 
-const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'caps', 'notice', 'mute', 'captions', 'end'];
+const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'portal'];
+
+// What the talk service answers at persona/persona.json for a bot with a persona.
+const PERSONA = {
+  name: 'Shumabit',
+  avatar: 'persona/avatar.png?v=aaaaaaaaaaaa',
+  images: {
+    happy: 'persona/happy.png?v=111111111111',
+    laughing: 'persona/laughing.png?v=222222222222',
+    shocked: 'persona/shocked.png?v=333333333333',
+    working: 'persona/working.png?v=444444444444',
+    neutral: 'persona/happy.png?v=111111111111',
+  },
+};
 
 function permissionError() {
   return Object.assign(new Error('The request is not allowed by the user agent'), { name: 'NotAllowedError' });
@@ -67,20 +83,37 @@ function permissionError() {
  * Loads the page. `mic` is a list of outcomes for successive getUserMedia
  * calls ('ok' or 'denied'); `audio` is what a fresh AudioContext does
  * ('running' or 'suspended', which never resumes without a tap);
- * `sessionError` makes startSession throw it.
+ * `sessionError` makes startSession throw it; `persona` is the manifest the
+ * service answers (null: 404, no persona); `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', chatLabel: 'Test chat' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
+  for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
+  elements.get('name').textContent = 'Shumabit';
   const requests = [];
+  const gets = [];
+  const frames = [];
+  const timers = [];
+  let clock = 0;
+  const status = { task: taskState };
+  const levels = { input: 0, output: 0 };
   const micCalls = [];
   const sessions = [];
   const stoppedTracks = [];
   const audioContexts = [];
 
-  const fetch = async (url, init) => {
+  const fetch = async (url, init = {}) => {
+    if (!init.body) {
+      gets.push(url);
+      const found = url === 'persona/persona.json' && persona;
+      return { ok: !!found, status: found ? 200 : 404, json: async () => (found ? JSON.parse(JSON.stringify(persona)) : { error: 'not-found' }) };
+    }
     const body = JSON.parse(init.body);
     requests.push({ url, body });
-    const res = url === 'api/call/start' ? start : { status: 200, body: { ended: true } };
+    const res = url === 'api/call/start' ? start
+      : url === 'api/task' ? { status: 200, body: { taskId: `t${requests.length}` } }
+        : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.' } }
+          : { status: 200, body: { ended: true } };
     return { ok: res.status < 400, status: res.status, json: async () => res.body };
   };
 
@@ -114,8 +147,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
         if (sessionError) throw sessionError;
         const conversation = {
           endSession: async () => {},
-          getInputVolume: () => 0,
-          getOutputVolume: () => 0,
+          getInputVolume: () => levels.input,
+          getOutputVolume: () => levels.output,
           setMicMuted() {},
           sendContextualUpdate() {},
           sendUserMessage() {},
@@ -130,7 +163,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     visibilityState: 'visible',
     baseURI: 'https://chat.example/talk/',
     getElementById: (id) => elements.get(id) || null,
-    createElement: () => new FakeElement('p'),
+    createElement: (tag) => new FakeElement(tag),
     addEventListener() {},
   };
 
@@ -142,11 +175,17 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     URL,
     URLSearchParams,
     console,
-    performance: { now: () => 0 },
-    requestAnimationFrame: () => 0,
-    // Timers run at once so the audio probe's wait does not slow the suite.
-    setTimeout: (fn) => setImmediate(fn),
-    clearTimeout: () => {},
+    performance: { now: () => clock },
+    requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
+    // Short timers (the audio probe's wait) run at once; long ones (the
+    // task poll, the stage's loading fallback) wait for runTimers().
+    setTimeout: (fn, ms) => {
+      if (ms <= 500) { setImmediate(fn); return 0; }
+      const timer = { fn };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => { if (timer) timer.fn = null; },
     AudioContext: FakeAudioContext,
     ElevenLabsClient,
     addEventListener() {},
@@ -160,8 +199,16 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
   return {
     el: (id) => elements.get(id),
-    requests, micCalls, sessions, stoppedTracks, audioContexts,
+    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels,
     paths: () => requests.map((r) => r.url),
+    // The image shown in the portal (the one with the "on" class).
+    face: () => {
+      const on = elements.get('portal').children.filter((img) => img.classList.contains('on'));
+      return on.length === 1 ? on[0].src : on.map((img) => img.src);
+    },
+    runTimers: () => { for (const timer of timers.splice(0)) timer.fn?.(); },
+    // Runs animation frames 16 ms apart.
+    runFrames: (n) => { for (let i = 0; i < n; i += 1) { clock += 16; for (const fn of frames.splice(0)) fn(clock); } },
   };
 }
 
@@ -259,5 +306,99 @@ describe('voice call page: automatic start', () => {
     assert.deepEqual(page.paths(), []);
     assert.equal(page.micCalls.length, 0);
     assert.match(page.el('notice').textContent, /Open this from Telegram/);
+  });
+});
+
+describe('voice call page: persona', () => {
+  const urls = PERSONA.images;
+
+  test('with a persona the stage shows the portrait, the header the avatar and name', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    assert.deepEqual(page.gets, ['persona/persona.json']);
+    assert.ok(page.el('orbButton').classList.contains('persona'));
+    assert.ok(!page.el('orbButton').classList.contains('loading'), 'the stage shows once the persona is known');
+    assert.equal(page.el('portal').hidden, false);
+    // One image per distinct URL: neutral shares happy's.
+    assert.deepEqual(page.el('portal').children.map((img) => img.src), [urls.happy, urls.laughing, urls.shocked, urls.working]);
+    assert.equal(page.el('avatar').src, PERSONA.avatar);
+    assert.equal(page.el('avatar').hidden, false);
+    assert.equal(page.el('name').textContent, 'Shumabit');
+    assert.equal(page.el('orb').width, 720);
+    // In the call, the default face is happy.
+    assert.equal(page.el('state').textContent, 'Listening');
+    assert.equal(page.face(), urls.happy);
+  });
+
+  test('an open task shows the working face until its result is in', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    const { clientTools } = page.sessions[0];
+    assert.equal(await clientTools.ask_agent({ task: 'Check this week\'s orders' }), 'Task accepted; its result will come later in this call.');
+    assert.equal(page.face(), urls.working);
+    assert.equal(page.el('task').hidden, false);
+    // A laugh does not replace the working face while the task is open.
+    clientTools.show_emotion({ emotion: 'laughing' });
+    assert.equal(page.face(), urls.working);
+    page.status.task = 'done';
+    page.runTimers();
+    await settle();
+    assert.equal(page.el('task').hidden, true);
+    assert.equal(page.face(), urls.laughing, 'the emotion shown during the task still holds');
+  });
+
+  test('show_emotion changes the face; unknown values and "working" change nothing', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    const { clientTools } = page.sessions[0];
+    assert.equal(clientTools.show_emotion({ emotion: 'laughing' }), 'Shown.');
+    assert.equal(page.face(), urls.laughing);
+    clientTools.show_emotion({ emotion: 'shocked' });
+    assert.equal(page.face(), urls.shocked);
+    for (const bad of [{ emotion: 'working' }, { emotion: 'angry' }, {}, null]) {
+      assert.equal(clientTools.show_emotion(bad), 'Unknown emotion; nothing changed.');
+      assert.equal(page.face(), urls.shocked);
+    }
+    clientTools.show_emotion({ emotion: 'neutral' });
+    assert.equal(page.face(), urls.neutral, 'neutral falls back to the happy image');
+  });
+
+  test('ending the call drops the emotion and shows the neutral face', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    page.sessions[0].clientTools.show_emotion({ emotion: 'shocked' });
+    page.el('end').click();
+    await settle();
+    assert.equal(page.el('state').textContent, 'Call ended · tap to call again');
+    assert.equal(page.face(), urls.neutral);
+  });
+
+  test('the persona stage animates without errors, and the portrait breathes only while the agent speaks', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    const scale = () => Number(/^scale\(([\d.]+)\)$/.exec(page.el('portal').style.transform)[1]);
+    // The user talking: ripples, but the portrait stays still.
+    page.levels.input = 0.8;
+    page.runFrames(20);
+    assert.equal(scale(), 1);
+    // The agent talking: the portrait grows a little, never past the ring.
+    page.levels.input = 0;
+    page.levels.output = 0.8;
+    page.sessions[0].onModeChange({ mode: 'speaking' });
+    page.runFrames(20);
+    assert.ok(scale() > 1.02 && scale() <= 1.035, String(scale()));
+  });
+
+  test('without a persona, or with a malformed one, the page keeps the orb', async () => {
+    for (const persona of [null, { ...PERSONA, avatar: 'https://evil.example/a.png' }, { ...PERSONA, images: { happy: urls.happy } }]) {
+      const page = openPage({ persona });
+      await settle();
+      assert.ok(!page.el('orbButton').classList.contains('persona'));
+      assert.ok(!page.el('orbButton').classList.contains('loading'));
+      assert.equal(page.el('portal').hidden, true);
+      assert.equal(page.el('avatar').hidden, true);
+      assert.equal(page.el('orb').width, 640);
+      page.runFrames(3);
+    }
   });
 });

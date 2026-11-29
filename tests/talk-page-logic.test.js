@@ -138,6 +138,66 @@ describe('orb', () => {
   });
 });
 
+describe('persona', () => {
+  const NOW = 1_000_000;
+  const live = { live: true, pendingTasks: 0, emotion: null, emotionAt: 0, lastSpeakingAt: 0, now: NOW };
+
+  test('working while a task is open, else the shown emotion while it holds, else happy; neutral outside a call', () => {
+    assert.equal(L.personaFace(live), 'happy');
+    assert.equal(L.personaFace({ ...live, live: false }), 'neutral');
+    assert.equal(L.personaFace({ ...live, pendingTasks: 2, emotion: 'laughing', emotionAt: NOW }), 'working');
+    assert.equal(L.personaFace({ ...live, emotion: 'laughing', emotionAt: NOW - 1000 }), 'laughing');
+    assert.equal(L.personaFace({ ...live, emotion: 'shocked', emotionAt: NOW - 1000 }), 'shocked');
+    assert.equal(L.personaFace({ ...live, emotion: 'neutral', emotionAt: NOW - 1000 }), 'neutral');
+  });
+
+  test('an emotion lasts through the reply it belongs to, then passes', () => {
+    const shown = { ...live, emotion: 'laughing', emotionAt: NOW - 10_000 };
+    // Still speaking that reply a moment ago: it holds.
+    assert.equal(L.personaFace({ ...shown, lastSpeakingAt: NOW - 1000 }), 'laughing');
+    // The talker went quiet more than EMOTION_HOLD_MS ago: back to happy.
+    assert.equal(L.personaFace({ ...shown, lastSpeakingAt: NOW - L.EMOTION_HOLD_MS }), 'happy');
+    // A value the tool may not send never shows.
+    assert.equal(L.personaFace({ ...live, emotion: 'working', emotionAt: NOW }), 'happy');
+  });
+
+  test('the faces the page accepts are exactly the tool\'s enum', () => {
+    const tool = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'show-emotion-tool.json'), 'utf8'));
+    assert.deepEqual(L.EMOTIONS, tool.tool_config.parameters.properties.emotion.enum);
+  });
+
+  test('a manifest is used only with a name and every face, all under persona/ on this origin', () => {
+    const images = Object.fromEntries(L.FACES.map((f) => [f, `persona/${f}.png?v=abc123`]));
+    const good = { name: 'Shumabit', avatar: 'persona/avatar.png?v=00ff', images };
+    assert.equal(L.validPersona(good), true);
+    for (const bad of [
+      null, [], {}, { ...good, name: '' }, { ...good, name: 'x'.repeat(41) },
+      { ...good, avatar: 'https://evil.example/a.png' }, { ...good, avatar: '/persona/avatar.png?v=1' },
+      { ...good, images: { ...images, working: undefined } },
+      { ...good, images: { ...images, happy: 'persona/../app.js?v=1' } },
+      { ...good, images: { ...images, happy: 'javascript:alert(1)' } },
+    ]) assert.equal(L.validPersona(bad), false, JSON.stringify(bad));
+  });
+
+  test('ripples, glow, ring and task arc end inside the canvas; the breathing portrait stays inside the ring', () => {
+    const P = L.PERSONA;
+    const edge = P.SIZE / 2;
+    for (let warm = 0; warm <= 1; warm += 0.05) assert.ok(L.personaGlowRadius(warm) <= edge - 2, String(warm));
+    assert.ok(P.RIPPLE_END + P.RIPPLE_WIDTH / 2 < edge);
+    assert.equal(L.rippleAlpha(P.RIPPLE_END), 0, 'a ripple has faded out when it is removed');
+    assert.ok(L.rippleAlpha(P.RING) > 0.5);
+    assert.ok(P.ARC + P.ARC_WIDTH / 2 < edge);
+    assert.ok(P.PORTAL * (1 + P.BREATH) < P.RING - P.RING_WIDTH_MAX / 2);
+  });
+
+  test('the portal in the CSS sits where the canvas geometry expects it', () => {
+    const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
+    const inset = Number(/\.portal \{[^}]*inset: ([\d.]+)%;/.exec(css)[1]);
+    const expected = ((L.PERSONA.SIZE / 2 - L.PERSONA.PORTAL) / L.PERSONA.SIZE) * 100;
+    assert.ok(Math.abs(inset - expected) < 0.01, `${inset}% vs ${expected}%`);
+  });
+});
+
 describe('page files', () => {
   const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
@@ -190,9 +250,9 @@ describe('page files', () => {
     assert.match(ask, /if \(s\.attempt !== attempt\) return/);
   });
 
-  test('the session passes the callId as custom LLM extra body and only the ask_agent tool', () => {
+  test('the session passes the callId as custom LLM extra body and only its two client tools', () => {
     assert.match(app, /customLlmExtraBody: \{ callId: started\.callId \}/);
-    assert.match(app, /clientTools: \{ ask_agent: askAgent \}/);
+    assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);
     assert.match(app, /connectionType: 'webrtc'/);
   });
 });

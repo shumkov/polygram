@@ -268,11 +268,14 @@ and leaves private evidence beneath the supplied mode-0700 artifact directory.
 
 `talk-page-layout.mjs` checks the voice call Mini App page in headless
 Chrome at phone sizes from 320 to 430 px wide, portrait and landscape: the
-call starts by itself against a stub voice client, the orb is driven at full
-voice level, nothing it draws touches the canvas edge, and the orb and its
-status line stay inside the viewport and above the call buttons. It needs a
-local Chrome (`--chrome <path>`, `CHROME_BIN`, or Playwright's
-chrome-headless-shell) and no network; screenshots go to `--out`.
+call starts by itself against a stub voice client, the stage is driven at
+full voice level, nothing it draws touches the canvas edge, and the stage,
+its status line and an open task's chip stay inside the viewport and above
+the call buttons. With `--persona <dir>` (a directory from
+`polygram-talk-persona`) it checks the persona screen, with a task open, in
+place of the orb. It needs a local Chrome (`--chrome <path>`, `CHROME_BIN`,
+or Playwright's chrome-headless-shell) and no network; screenshots go to
+`--out`.
 
 Conventions:
 
