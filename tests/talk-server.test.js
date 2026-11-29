@@ -343,9 +343,25 @@ describe('call end and the transcript hand-over', () => {
   test('the page\'s end hands the call to the daemon once, with the reason', async (t) => {
     const h = await harness(t, { stub: false });
     await h.start();
+    h.registry.get(CALL_ID).llm.total = 1;
     assert.deepEqual((await h.post('/api/call/end', { callId: CALL_ID }).then(h.json)).body, { ended: true });
     assert.deepEqual((await h.post('/api/call/end', { callId: CALL_ID }).then(h.json)).body, { ended: false });
     assert.deepEqual(h.calls.end, [{ callId: CALL_ID, transcript: '', reason: 'page-end' }]);
+  });
+
+  test('a call the page ended before it ever talked is not-started, so its link works for the tap that follows', async (t) => {
+    // The automatic start stands down to the orb when the WebView refuses
+    // the microphone or audio before a tap; the start token is single-use.
+    const h = await harness(t, { stub: false });
+    await h.start();
+    await h.post('/api/call/end', { callId: CALL_ID });
+    assert.deepEqual(h.calls.end, [{ callId: CALL_ID, transcript: '', reason: 'not-started' }]);
+    // A call that handed over a task did start.
+    const g = await harness(t, { stub: false });
+    await g.start();
+    await g.post('/api/task', { callId: CALL_ID, task: 'x' });
+    await g.post('/api/call/end', { callId: CALL_ID });
+    assert.equal(g.calls.end[0].reason, 'page-end');
   });
 
   test('two minutes without a request ends the call; the page\'s heartbeat keeps a quiet call alive', async (t) => {
@@ -388,6 +404,7 @@ describe('call end and the transcript hand-over', () => {
       daemon: { endCall: () => { const code = answers.shift(); if (code) throw Object.assign(new Error('x'), { code }); return { duplicate: false, posted: true }; } },
     });
     await h.start();
+    h.registry.get(CALL_ID).llm.total = 1;
     await h.post('/api/call/end', { callId: CALL_ID });
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(h.timers.filter((x) => !x.cleared && x.ms).map((x) => x.ms), [2_000]);

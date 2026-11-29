@@ -486,8 +486,11 @@ calls are handed over before exit, up to 8 s). Ending drops the call at once
 (later requests are 404) and sends IPC `call_end` with the transcript; while
 the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) or the post failed
 (`VOICE_CALL_POST_FAILED`) it is retried after 2, 5, 15, 30 and 60 s. When
-ElevenLabs cannot mint a conversation token, the call is handed over as
-`not-started`, which gives its start token back.
+ElevenLabs cannot mint a conversation token, or when the page ends a call
+that never talked (no custom-LLM request, no task: the page's automatic start
+stood down to the orb button because the WebView refused the microphone or
+audio before a tap), the call is handed over as `not-started`, which gives
+its start token back, so the tap can use the same link.
 
 **Transcript text** (built by the talk service, posted by the daemon):
 

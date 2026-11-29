@@ -292,7 +292,9 @@ On iOS and Android Telegram, in the enabled chat:
    call ends, and its transcript arrives within about two minutes. Mute,
    Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
-   chat again."
+   chat again." A call that stood down to the orb before it talked (a
+   WebView that wants a tap for the microphone) does not use the link up:
+   the tap starts it.
 7. With a persona (section 7): the portrait sits in the ring with the avatar
    and name in the header; blue ripples leave the ring while you speak, the
    ring glows warm and the portrait breathes while the talker speaks; the
