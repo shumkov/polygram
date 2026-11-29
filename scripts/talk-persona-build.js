@@ -9,7 +9,8 @@
  *
  * Each state image is <stickers>/<state>.png unless given on its own;
  * neutral is optional (the page falls back to happy). Images are scaled down
- * to --height pixels tall and the avatar to --avatar-size, alpha kept, and
+ * to --height pixels tall; the avatar, shown in a circle, becomes the centred
+ * square of side --avatar-size. Alpha is kept, and
  * written as PNG with a built-in codec (lib/talk/png.js), so the build needs
  * nothing but Node. The result is checked with the service's own validator
  * (lib/talk/persona.js) before the command reports success.
@@ -20,7 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const { decodePng, encodePng, scaleImage } = require('../lib/talk/png');
+const { decodePng, encodePng, scaleImage, cropImage } = require('../lib/talk/png');
 const { loadPersona, REQUIRED_STATES, MAX_IMAGE_BYTES, MANIFEST_NAME } = require('../lib/talk/persona');
 
 // 768 px tall stays sharp in the portal on 3x screens, and a 512×768
@@ -76,15 +77,30 @@ function sources(args) {
   return out;
 }
 
-// Scales to `height` tall (never up), keeping the aspect ratio.
-function shrinkToHeight(file, height) {
-  let image;
-  try { image = decodePng(fs.readFileSync(file)); } catch (err) {
+function readPng(file) {
+  try { return decodePng(fs.readFileSync(file)); } catch (err) {
     throw new Error(`${file}: ${err.message}${err.code === 'PNG_UNSUPPORTED' ? ' (convert it to an 8-bit, non-interlaced PNG first)' : ''}`);
   }
+}
+
+// Scales to `height` tall (never up), keeping the aspect ratio.
+function shrinkToHeight(file, height) {
+  const image = readPng(file);
   if (image.height <= height) return image;
   const width = Math.max(1, Math.round((image.width * height) / image.height));
   return scaleImage(image, width, height);
+}
+
+// The page shows the avatar in a circle, scaled to cover it: the shorter
+// side becomes `size` (never scaled up) and the centred square is kept.
+function squareAvatar(file, size) {
+  const image = readPng(file);
+  const shorter = Math.min(image.width, image.height);
+  const side = Math.min(size, shorter);
+  const scaled = side < shorter
+    ? scaleImage(image, Math.max(side, Math.round((image.width * side) / shorter)), Math.max(side, Math.round((image.height * side) / shorter)))
+    : image;
+  return cropImage(scaled, Math.floor((scaled.width - side) / 2), Math.floor((scaled.height - side) / 2), side, side);
 }
 
 function writePng(dir, name, image, what) {
@@ -100,7 +116,7 @@ function build(args, { log = console.log } = {}) {
   const out = path.resolve(args.out);
   const files = sources(args);
   fs.mkdirSync(out, { recursive: true });
-  const written = [writePng(out, 'avatar.png', shrinkToHeight(args.avatar, args.avatarSize), 'the avatar')];
+  const written = [writePng(out, 'avatar.png', squareAvatar(args.avatar, args.avatarSize), 'the avatar')];
   const images = {};
   for (const [state, file] of Object.entries(files)) {
     written.push(writePng(out, `${state}.png`, shrinkToHeight(file, args.height), `the ${state} image`));

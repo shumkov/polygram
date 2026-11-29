@@ -141,7 +141,11 @@ describe('polygram-talk-persona', () => {
     assert.equal(persona.name, 'Shumabit');
     const size = (name) => { const img = decodePng(fs.readFileSync(path.join(out, name))); return [img.width, img.height]; };
     assert.deepEqual(size('happy.png'), [20, 30]);
-    assert.deepEqual(size('avatar.png'), [11, 16]);
+    // The avatar is shown in a circle: the centred square, its side --avatar-size.
+    assert.deepEqual(size('avatar.png'), [16, 16]);
+    const avatar = decodePng(fs.readFileSync(path.join(src, 'avatar.png')));
+    const expected = scaleImage(avatar, 16, 24);
+    assert.deepEqual(Buffer.from(decodePng(fs.readFileSync(path.join(out, 'avatar.png'))).data), Buffer.from(expected.data.subarray(4 * 16 * 4, 20 * 16 * 4)));
     // --working picked the coffee sticker, not working.png.
     assert.deepEqual(fs.readFileSync(path.join(out, 'working.png')), encodePng(scaleImage(decodePng(fs.readFileSync(path.join(src, 'working-coffee.png'))), 20, 30)));
     assert.equal(persona.manifest.images.neutral, persona.manifest.images.happy);

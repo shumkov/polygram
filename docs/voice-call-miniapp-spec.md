@@ -266,7 +266,7 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   restart). `img-src 'self'` already covers them.
 - **Build step.** `polygram-talk-persona` turns stickers into a persona
   directory: each state image is scaled to 768 px tall and the avatar to
-  96 px, alpha kept (area averaging over premultiplied alpha), written as
+  its centred 96 px square (shown at 32 CSS px), alpha kept (area averaging over premultiplied alpha), written as
   PNG by a small built-in codec (no native image library on the VPS), then
   checked with the service's own validator.
 - **Screen.** The character sits in a round portal inside a neon ring

@@ -241,10 +241,11 @@ polygram-talk-persona --name Shumabit \
 - It reads `happy.png`, `laughing.png`, `shocked.png` and `working.png` from
   `--stickers` (any of them can be given on its own, e.g. `--working
   …/working-coffee.png`; `neutral.png` is optional and falls back to happy),
-  scales them to 768 px tall (`--height`; about 0.4–0.55 MB each) and the avatar to 96 px
-  (`--avatar-size`), keeps transparency, writes PNGs and `persona.json`, and
-  checks the result as the service will. Inputs must be 8-bit,
-  non-interlaced PNGs.
+  scales them to 768 px tall (`--height`; about 0.4–0.55 MB each), makes
+  the avatar its centred 96 px square (`--avatar-size`; shown at 32 CSS
+  px, 96 device px on 3x screens), keeps transparency, writes PNGs and
+  `persona.json`, and checks the result as the service will. Inputs must be
+  8-bit, non-interlaced PNGs.
 - Then set `POLYGRAM_TALK_PERSONA_DIR=/home/shumabit/.config/polygram/talk-persona`
   on the `polygram-talk` unit and restart it; the start line ends with
   `persona=Shumabit`. A bad directory stops the service with the reason.
