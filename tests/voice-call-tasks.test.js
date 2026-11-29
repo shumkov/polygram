@@ -250,13 +250,31 @@ describe('result capture', () => {
     assert.equal(f.db.raw.prepare('SELECT settled_at FROM voice_call_tasks').get().settled_at, null);
   });
 
-  test('every other job passes through the observer untouched', async (t) => {
+  test('every other job passes through the observer untouched, a voice-call id on a configured route too', async (t) => {
     const f = fixture(t);
     const result = { outcome: 'succeeded', text: 'x' };
     const seen = [];
     const observed = f.service.observeDispatch(async (job, hooks) => { seen.push(hooks); return result; });
     const hooks = { onTurnId: () => {} };
-    assert.equal(await observed({ requestId: 'mailbox:12', target: { sessionKey: DM } }, hooks), result);
+    assert.equal(await observed({ routeId: 'session:42', requestId: 'mailbox:12', target: { sessionKey: DM } }, hooks), result);
     assert.equal(seen[0], hooks);
+    // An IPC client can submit to a configured route with any request id;
+    // only the implicit session route, which it cannot use, is a call's task.
+    const callId = f.open();
+    f.service.submit({ callId, taskId: 't1', task: 'x' });
+    assert.equal(await observed({ routeId: 'ops', requestId: `voice-call:${callKeyOf(callId)}:1`, target: { sessionKey: DM } }, hooks), result);
+    assert.equal(seen[1], hooks);
+    assert.equal(f.db.getVoiceCallTask(callKeyOf(callId), 1).settled_at, null);
+  });
+
+  test('a repeat whose job submit fails leaves the first task alone', (t) => {
+    const f = fixture(t);
+    const callId = f.open();
+    f.service.submit({ callId, taskId: 't1', task: 'x' });
+    const submit = f.jobs.submit;
+    f.jobs.submit = () => { throw Object.assign(new Error('full'), { code: 'EXTERNAL_JOB_QUEUE_FULL' }); };
+    assert.throws(() => f.service.submit({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'VOICE_CALL_TASK_FAILED');
+    f.jobs.submit = submit;
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending' });
   });
 });
