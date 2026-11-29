@@ -4731,15 +4731,16 @@ async function main() {
     },
     getOrSpawnForChat, sendToProcess, logEvent, logger: console,
   });
-  // Live voice calls (/talk and IPC call_validate, call_submit, call_status).
-  // Built before the external job service because it wraps that service's
-  // dispatch to capture its tasks' results. grammy's botInfo throws until
-  // getMe has run, so the username reads as unknown until then.
+  // Live voice calls (/talk and IPC call_validate, call_submit, call_status,
+  // call_end). Built before the external job service because it wraps that
+  // service's dispatch to capture its tasks' results. grammy's botInfo
+  // throws until getMe has run, so the username reads as unknown until then.
   voiceCallService = createVoiceCallService({
     config, db, getSessionKey,
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
     getBotUsername: () => { try { return bot?.botInfo?.username ?? null; } catch { return null; } },
     getJobs: () => externalJobService,
+    bot, tg, botName: BOT_NAME,
     logEvent, logger: console,
   });
   const jobPresence = createJobPresence({
