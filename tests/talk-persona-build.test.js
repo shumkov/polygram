@@ -46,6 +46,45 @@ describe('PNG codec', () => {
     assert.throws(() => decodePng(corrupt), /bad CRC in IHDR chunk/);
   });
 
+  // A PNG built chunk by chunk, for files no encoder would write.
+  function craftPng(chunks) {
+    const crcTable = Array.from({ length: 256 }, (_, n) => {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      return c >>> 0;
+    });
+    const crc = (b) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
+    for (const [type, data] of chunks) {
+      const head = Buffer.alloc(8);
+      head.writeUInt32BE(data.length, 0);
+      head.write(type, 4, 'latin1');
+      const tail = Buffer.alloc(4);
+      tail.writeUInt32BE(crc(Buffer.concat([head.subarray(4), data])), 0);
+      parts.push(head, data, tail);
+    }
+    return Buffer.concat(parts);
+  }
+  const ihdr = (width, height) => {
+    const b = Buffer.alloc(13);
+    b.writeUInt32BE(width, 0);
+    b.writeUInt32BE(height, 4);
+    b[8] = 8; b[9] = 6;
+    return b;
+  };
+
+  test('image data that inflates past the image size is refused before it fills memory', () => {
+    // A 1×1 image needs 5 bytes; this IDAT inflates to 64 MB of zeros.
+    const bomb = craftPng([['IHDR', ihdr(1, 1)], ['IDAT', require('node:zlib').deflateSync(Buffer.alloc(64 * 1024 * 1024))], ['IEND', Buffer.alloc(0)]]);
+    assert.ok(bomb.length < 200 * 1024);
+    assert.throws(() => decodePng(bomb), (err) => err.code === 'PNG_UNSUPPORTED' && /more image data than its size/.test(err.message));
+  });
+
+  test('a short IHDR is refused as unsupported, not a crash', () => {
+    const short = craftPng([['IHDR', Buffer.alloc(8)], ['IEND', Buffer.alloc(0)]]);
+    assert.throws(() => decodePng(short), (err) => err.code === 'PNG_UNSUPPORTED' && /IHDR chunk is 8 bytes/.test(err.message));
+  });
+
   test('what it encodes decodes back to the same pixels', () => {
     const width = 13;
     const height = 9;
