@@ -4481,8 +4481,9 @@ async function main() {
     // A delivered final reply: for the turn's voice reply to read aloud, and
     // for a live voice call's task whose turn it answers.
     onFinalReplyDelivered: (info) => {
-      voiceReplies?.onFinalReplyDelivered(info);
-      voiceCallService?.onFinalReplyDelivered(info);
+      // Each consumer on its own: one that throws must not starve the other.
+      try { voiceReplies?.onFinalReplyDelivered(info); } catch (err) { console.error(`[voice-reply] final-reply record failed: ${err.message}`); }
+      try { voiceCallService?.onFinalReplyDelivered(info); } catch (err) { console.error(`[voice-call] final-reply record failed: ${err.message}`); }
     },
     logEvent,
     logger: console,

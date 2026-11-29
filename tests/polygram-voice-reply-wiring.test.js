@@ -136,9 +136,10 @@ describe('voice reply wiring in main', () => {
   test('the channels dispatcher reports delivered final replies to the voice state', () => {
     const d = SRC.slice(SRC.indexOf('const channelsToolDispatcher = createChannelsToolDispatcher({'));
     const wired = d.slice(0, 4000);
-    assert.match(wired, /onFinalReplyDelivered: \(info\) => \{\s*voiceReplies\?\.onFinalReplyDelivered\(info\);/);
-    // A live voice call's task captures the reply that answers its turn.
-    assert.match(wired, /voiceCallService\?\.onFinalReplyDelivered\(info\);\s*\},/);
+    assert.match(wired, /onFinalReplyDelivered: \(info\) => \{[\s\S]*?try \{ voiceReplies\?\.onFinalReplyDelivered\(info\); \} catch/);
+    // A live voice call's task captures the reply that answers its turn,
+    // whatever the voice-reply consumer does.
+    assert.match(wired, /try \{ voiceCallService\?\.onFinalReplyDelivered\(info\); \} catch/);
   });
 
   test('without a TTS provider no synthesize function is wired, which keeps the feature off', () => {
