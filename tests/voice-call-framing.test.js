@@ -31,11 +31,15 @@ describe('the job framing', () => {
     await dispatch(job(`voice-call-end:${callKey}`, DM));
     await dispatch(job(`voice-call-end:${callKey}`, FORUM));
     await dispatch(job('voice-call:not-a-call:1', DM));
+    // An IPC client can submit to a configured route with any request id;
+    // only the implicit session route, which it cannot use, is a call's.
+    await dispatch({ ...job(`voice-call:${callKey}:1`, DM), routeId: 'ops' });
     assert.deepEqual(seen, [
       renderJobVoice({ backend: 'codex', voiceCall: 'task' }),
       renderJobVoice({ backend: 'cli', voiceCall: 'task' }),
       renderJobVoice({ backend: 'codex', voiceCall: 'end' }),
       renderJobVoice({ backend: 'cli', voiceCall: 'end' }),
+      renderJobVoice({ backend: 'codex' }),
       renderJobVoice({ backend: 'codex' }),
     ]);
     for (const backend of ['cli', 'codex']) {
