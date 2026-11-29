@@ -296,12 +296,73 @@ describe('custom LLM: the stream back', () => {
     assert.ok(h.logs.some((l) => l.includes('code=UPSTREAM_TIMEOUT')));
   });
 
-  test('a stream cut after it began ends cleanly instead of hanging', async (t) => {
-    const proxy = await fakeProxy(t, (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(chunk({ content: 'Две' })); setTimeout(() => res.destroy(), 30); });
+  test('a stream cut after it began, even mid-event, ends with complete events only', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(chunk({ content: 'Две' }) + 'data: {"id":"c1","choi');
+      setTimeout(() => res.destroy(), 30);
+    });
     const h = await harness(t, { proxy });
     const out = await (await h.llm(h.request(asked('Сколько?')))).text();
     assert.ok(out.startsWith(chunk({ content: 'Две' })), out);
+    assert.ok(!out.includes('"c1","choi'), 'the half event is dropped');
     assert.ok(out.endsWith('data: [DONE]\n\n'));
+    for (const event of out.split('\n\n').filter(Boolean)) {
+      const data = event.slice(6);
+      if (data !== '[DONE]') JSON.parse(data);
+    }
+  });
+
+  test('after [DONE] nothing more is added, whatever happens to the connection', async (t) => {
+    const parts = [chunk({ content: 'Да.' }), 'data: [DONE]\n\n'];
+    const proxy = await fakeProxy(t, (req, res) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(parts.join('')); setTimeout(() => res.destroy(), 30); });
+    const h = await harness(t, { proxy });
+    assert.equal(await (await h.llm(h.request(asked('Да?')))).text(), parts.join(''));
+  });
+
+  test('a tool call numbered after a text block is still the call: its task reaches the transcript, its end_call ends the call', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [
+      chunk({ content: 'Пока!' }),
+      chunk({ tool_calls: [{ index: 1, id: 'x', type: 'function', function: { name: 'end_call', arguments: '' } }] }),
+      chunk({ tool_calls: [{ index: 1, function: { arguments: '{"reason":"bye"}' } }] }),
+      chunk({ tool_calls: [] }),
+      chunk({}, 'tool_calls'), 'data: [DONE]\n\n',
+    ]));
+    const h = await harness(t, { proxy });
+    assert.equal((await h.llm(h.request(asked('Пока')))).status, 200);
+    assert.deepEqual(h.timers.map((x) => x.ms), [10_000]);
+    h.runTimers();
+    assert.equal(h.ends[0].reason, 'end-call');
+    assert.match(h.ends[0].transcript, /Shumabit: Пока!$/);
+  });
+
+  test('an empty tool_calls list is not an answer: a stream with nothing else still falls back when it breaks', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ role: 'assistant', tool_calls: [] })]));
+    const h = await harness(t, { proxy });
+    assert.match(await (await h.llm(h.request(asked('Привет')))).text(), /заминка/);
+  });
+
+  test('the streamed answer carries the service\'s common headers', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'ok' }), 'data: [DONE]\n\n']));
+    const h = await harness(t, { proxy });
+    const res = await h.llm(h.request(asked('x')));
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    await res.text();
+  });
+
+  test('when requests overlap, only the newest one writes the last answer of the transcript', async (t) => {
+    let first = true;
+    const proxy = await fakeProxy(t, (req, res, body) => {
+      const said = body.messages.at(-1).content;
+      const send = () => streamOk(res, [chunk({ content: `answer to ${said}` }), 'data: [DONE]\n\n']);
+      if (first) { first = false; setTimeout(send, 150); } else send();
+    });
+    const h = await harness(t, { proxy });
+    const older = h.llm(h.request(asked('old')));
+    await new Promise((r) => setTimeout(r, 30));
+    await (await h.llm(h.request(asked('new')))).text();
+    await (await older).text();
+    assert.deepEqual(h.registry.get(CALL_ID).lastReply, [{ kind: 'talker', text: 'answer to new' }]);
   });
 
   test('when ElevenLabs hangs up (a barge-in), the upstream request is aborted and it is no failure', async (t) => {
