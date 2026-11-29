@@ -4,23 +4,32 @@
 // setMyCommands. The menu must offer only commands polygram really
 // handles, put /talk exactly where a voice call is on, and leave Telegram
 // alone when it already has the right lists (a write per boot per chat
-// would spend the bot's rate limit for nothing). The menu is a
-// convenience: a failure logs and never reaches boot.
+// would spend the bot's rate limit for nothing). The session commands
+// (/new, /model, ...) do not check the sender, so in a group only admins
+// may be offered them: the menu must not invite any member to reset a
+// shared session. The menu is a convenience: a failure logs and never
+// reaches boot.
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { createCommandMenu, planCommandMenus, generalCommands } = require('../lib/telegram/bot-commands');
+const { createCommandMenu, planCommandMenus } = require('../lib/telegram/bot-commands');
 const { ADMIN_CMD_RE } = require('../lib/handlers/gate-inbound');
 const { isAbortRequest } = require('../lib/abort-detector');
 
-const names = (list) => list.map((c) => c.command);
-const scopeKey = (scope) => (scope.type === 'chat' ? `chat:${scope.chat_id}` : scope.type);
+const FULL = ['new', 'stop', 'config', 'model', 'effort', 'context', 'compact', 'reload'];
+const names = (list) => (list ? list.map((c) => c.command) : null);
+const scopeKey = (scope) => (scope.chat_id != null ? `${scope.type}:${scope.chat_id}` : scope.type);
 
 function config({ commands = true, chats = {}, bot = {}, defaults = {} } = {}) {
   return { bot: { allowConfigCommands: commands, ...bot }, defaults, chats };
+}
+
+/** The wanted command names per scope key; absent keys are not managed. */
+function plan(cfg) {
+  return Object.fromEntries(planCommandMenus(cfg).map(({ scope, want }) => [scopeKey(scope), names(want)]));
 }
 
 /** A Bot API holding command lists per scope; `fail` makes a scope's calls throw. */
@@ -48,42 +57,67 @@ function quietLogger() {
 }
 
 describe('command lists', () => {
-  test('the general list follows allowConfigCommands; /stop works on every bot', () => {
-    assert.deepEqual(names(generalCommands(config())), ['new', 'stop', 'config', 'model', 'effort', 'context', 'compact', 'reload']);
-    assert.deepEqual(names(generalCommands(config({ commands: false }))), ['stop']);
+  test('everyone sees /stop; the session commands go to private chats and group admins only', () => {
+    const p = plan(config());
+    assert.deepEqual(p.default, ['stop']);
+    assert.deepEqual(p.all_private_chats, FULL);
+    assert.deepEqual(p.all_chat_administrators, FULL);
   });
 
-  test('/talk is listed for a chat where a voice call is on, first, and nowhere else', () => {
-    const plan = planCommandMenus(config({ chats: { 100: { voiceCall: true }, 200: {}, 300: { voiceCall: false } } }));
-    assert.deepEqual(names(plan.general), ['new', 'stop', 'config', 'model', 'effort', 'context', 'compact', 'reload']);
-    assert.deepEqual(names(plan.chats.get('100')), ['talk', ...names(plan.general)]);
-    assert.equal(plan.chats.get('200'), null);
-    assert.equal(plan.chats.get('300'), null);
+  test('a bot without allowConfigCommands never lists the session commands', () => {
+    const p = plan(config({ commands: false, chats: { 5: { voiceCall: true }, '-100': { voiceCall: true } } }));
+    assert.deepEqual(p.default, ['stop']);
+    assert.equal(p.all_private_chats, null);
+    assert.equal(p.all_chat_administrators, null);
+    assert.deepEqual(p['chat:5'], ['talk', 'stop']);
+    assert.deepEqual(p['chat:-100'], ['talk', 'stop']);
+    assert.equal(p['chat_administrators:-100'], null);
+  });
+
+  test('a group with a voice call: members get /talk and /stop, its admins /talk and the full list', () => {
+    const p = plan(config({ chats: { '-100': { voiceCall: true }, '-200': {}, '-300': { voiceCall: false } } }));
+    assert.deepEqual(p['chat:-100'], ['talk', 'stop']);
+    // A chat's own list outranks the all-admins list, so its admins need one too.
+    assert.deepEqual(p['chat_administrators:-100'], ['talk', ...FULL]);
+    for (const id of ['-200', '-300']) {
+      assert.equal(p[`chat:${id}`], null);
+      assert.equal(p[`chat_administrators:${id}`], null);
+    }
+  });
+
+  test('a private chat with a voice call gets /talk and the full list, and no admins scope', () => {
+    const p = plan(config({ chats: { 5: { voiceCall: true }, 6: {} } }));
+    assert.deepEqual(p['chat:5'], ['talk', ...FULL]);
+    assert.equal(p['chat:6'], null);
+    assert.ok(!('chat_administrators:5' in p));
   });
 
   test('a forum chat with a voice call in one topic gets /talk chat-wide: topics have no list of their own', () => {
-    const plan = planCommandMenus(config({ chats: { '-1001': { isolateTopics: true, topics: { 7: { name: 'Calls', voiceCall: true }, 8: { name: 'Other' } } } } }));
-    assert.equal(plan.chats.get('-1001')[0].command, 'talk');
+    const p = plan(config({ chats: { '-1001': { isolateTopics: true, topics: { 7: { name: 'Calls', voiceCall: true }, 8: { name: 'Other' } } } } }));
+    assert.deepEqual(p['chat:-1001'], ['talk', 'stop']);
   });
 
   test('a bot-level voiceCall reaches every chat except one that turns it off', () => {
-    const plan = planCommandMenus(config({ bot: { voiceCall: true }, chats: { 1: {}, 2: { voiceCall: false } } }));
-    assert.equal(plan.chats.get('1')[0].command, 'talk');
-    assert.equal(plan.chats.get('2'), null);
+    const p = plan(config({ bot: { voiceCall: true }, chats: { '-1': {}, '-2': { voiceCall: false } } }));
+    assert.deepEqual(p['chat:-1'], ['talk', 'stop']);
+    assert.equal(p['chat:-2'], null);
   });
 
   test('config keys that are not chat ids get no scope', () => {
-    const plan = planCommandMenus(config({ chats: { 100: { voiceCall: true }, oops: { voiceCall: true } } }));
-    assert.deepEqual([...plan.chats.keys()], ['100']);
+    const p = plan(config({ chats: { 100: { voiceCall: true }, oops: { voiceCall: true } } }));
+    assert.deepEqual(Object.keys(p).filter((k) => k.includes(':')), ['chat:100']);
   });
 
+  const everyList = () => planCommandMenus(config({ chats: { 5: { voiceCall: true }, '-100': { voiceCall: true } } }))
+    .map((s) => s.want).filter(Boolean);
+
   test('every listed command is a valid Telegram command name with a description', () => {
-    const plan = planCommandMenus(config({ chats: { 100: { voiceCall: true } } }));
-    const list = plan.chats.get('100');
-    assert.ok(list.length <= 100);
-    for (const { command, description } of list) {
-      assert.match(command, /^[a-z0-9_]{1,32}$/, command);
-      assert.ok(description.length >= 1 && description.length <= 256, command);
+    for (const list of everyList()) {
+      assert.ok(list.length <= 100);
+      for (const { command, description } of list) {
+        assert.match(command, /^[a-z0-9_]{1,32}$/, command);
+        assert.ok(description.length >= 1 && description.length <= 256, command);
+      }
     }
   });
 
@@ -97,23 +131,33 @@ describe('command lists', () => {
         || slash.includes(`text === '${text}'`)
         || polygram.includes(`text === '${text}'`);
     };
-    for (const { command } of planCommandMenus(config({ chats: { 100: { voiceCall: true } } })).chats.get('100')) {
-      assert.ok(handled(command), `/${command} is in the menu but no handler recognises it`);
+    for (const list of everyList()) {
+      for (const { command } of list) assert.ok(handled(command), `/${command} is in the menu but no handler recognises it`);
     }
   });
 });
 
 describe('sync with Telegram', () => {
-  const cfg = () => config({ chats: { 100: { voiceCall: true }, 200: {} } });
+  const cfg = () => config({ chats: { '-100': { voiceCall: true }, '-200': {}, 5: {} } });
+  const ALL_SCOPES = [
+    'default', 'all_private_chats', 'all_chat_administrators',
+    'chat:5', 'chat:-100', 'chat_administrators:-100', 'chat:-200', 'chat_administrators:-200',
+  ];
 
-  test('a first sync sets the default list and the voice-call chat list', async () => {
+  test('a first sync sets the default, private, admins and voice-call group lists', async () => {
     const api = fakeApi();
     const logger = quietLogger();
     const out = await createCommandMenu({ getApi: () => api, config: cfg(), label: 'b', logger }).sync();
-    assert.deepEqual(api.writes(), ['setMyCommands default', 'setMyCommands chat:100']);
-    assert.deepEqual(names(api.lists.get('default')), names(generalCommands(cfg())));
-    assert.equal(api.lists.get('chat:100')[0].command, 'talk');
-    assert.deepEqual(out, { written: 2, unchanged: 1, failed: 0, stopped: false });
+    assert.deepEqual(api.writes(), [
+      'setMyCommands default',
+      'setMyCommands all_private_chats',
+      'setMyCommands all_chat_administrators',
+      'setMyCommands chat:-100',
+      'setMyCommands chat_administrators:-100',
+    ]);
+    assert.deepEqual(names(api.lists.get('default')), ['stop']);
+    assert.deepEqual(names(api.lists.get('chat:-100')), ['talk', 'stop']);
+    assert.deepEqual(out, { written: 5, unchanged: 3, failed: 0, stopped: false });
     assert.deepEqual(logger.lines.error, []);
   });
 
@@ -123,32 +167,42 @@ describe('sync with Telegram', () => {
     await menu.sync();
     api.calls.length = 0;
     const out = await menu.sync();
-    assert.deepEqual(api.calls, ['getMyCommands default', 'getMyCommands chat:100', 'getMyCommands chat:200']);
+    assert.deepEqual(api.calls, ALL_SCOPES.map((k) => `getMyCommands ${k}`));
     assert.equal(out.written, 0);
   });
 
   test('a changed description is written again', async () => {
-    const stale = names(generalCommands(cfg())).map((command) => ({ command, description: 'old text' }));
-    const api = fakeApi({ default: stale });
-    await createCommandMenu({ getApi: () => api, config: config(), logger: quietLogger() }).sync();
+    const api = fakeApi({ default: [{ command: 'stop', description: 'old text' }] });
+    await createCommandMenu({ getApi: () => api, config: config({ commands: false }), logger: quietLogger() }).sync();
     assert.deepEqual(api.writes(), ['setMyCommands default']);
   });
 
-  test('a chat whose voice call was turned off loses its own list', async () => {
-    const api = fakeApi({ 'chat:200': [{ command: 'talk', description: 'Start a live voice call' }] });
-    await createCommandMenu({ getApi: () => api, config: cfg(), logger: quietLogger() }).sync();
-    assert.ok(api.writes().includes('deleteMyCommands chat:200'));
-    assert.equal(api.lists.has('chat:200'), false);
+  test('lists polygram no longer wants are removed', async () => {
+    const talk = [{ command: 'talk', description: 'Start a live voice call' }];
+    const full = FULL.map((command) => ({ command, description: 'x' }));
+    const api = fakeApi({
+      'chat:-200': talk,
+      'chat_administrators:-200': talk,
+      // Left from a time when the bot allowed config commands.
+      all_private_chats: full,
+      all_chat_administrators: full,
+    });
+    await createCommandMenu({ getApi: () => api, config: config({ commands: false, chats: { '-200': {} } }), logger: quietLogger() }).sync();
+    for (const key of ['chat:-200', 'chat_administrators:-200', 'all_private_chats', 'all_chat_administrators']) {
+      assert.ok(api.writes().includes(`deleteMyCommands ${key}`), key);
+      assert.equal(api.lists.has(key), false, key);
+    }
   });
 
   test('a chat the bot has left fails alone: the other scopes still sync and nothing throws', async () => {
-    const api = fakeApi({}, { fail: { 'chat:100': Object.assign(new Error("Call to 'getMyCommands' failed! (400: Bad Request: chat not found)"), { description: 'Bad Request: chat not found' }) } });
+    const api = fakeApi({}, { fail: { 'chat:-100': Object.assign(new Error("Call to 'getMyCommands' failed! (400: Bad Request: chat not found)"), { description: 'Bad Request: chat not found' }) } });
     const logger = quietLogger();
-    const out = await createCommandMenu({ getApi: () => api, config: config({ chats: { 100: { voiceCall: true }, 300: { voiceCall: true } } }), label: 'b', logger }).sync();
-    assert.deepEqual(api.writes(), ['setMyCommands default', 'setMyCommands chat:300']);
+    const out = await createCommandMenu({ getApi: () => api, config: config({ chats: { '-100': { voiceCall: true }, '-300': { voiceCall: true } } }), label: 'b', logger }).sync();
+    assert.ok(api.writes().includes('setMyCommands chat:-300'));
+    assert.ok(api.writes().includes('setMyCommands chat_administrators:-100'));
     assert.equal(out.failed, 1);
     assert.equal(logger.lines.error.length, 1);
-    assert.match(logger.lines.error[0], /chat 100 failed: Bad Request: chat not found/);
+    assert.match(logger.lines.error[0], /chat -100 failed: Bad Request: chat not found/);
   });
 
   test('a rate limit stops the sync instead of pushing on', async () => {

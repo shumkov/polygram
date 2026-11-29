@@ -18,8 +18,7 @@ in BotFather is replaced at the next boot.
 
 ### What is listed
 
-Only commands polygram itself handles, for everyone in the chat, with English
-descriptions:
+Only commands polygram itself handles, with English descriptions:
 
 | Command | Listed when | Handled by |
 |---|---|---|
@@ -28,6 +27,15 @@ descriptions:
 | `/config`, `/model`, `/effort` | `allowConfigCommands` | config card |
 | `/context`, `/compact`, `/reload` | `allowConfigCommands` | slash commands |
 | `/talk` | `voiceCall` is on for the chat or any of its topics | voice call |
+
+Two lists come out of it:
+
+- **minimal**: `/stop`, what anyone in any chat may be offered;
+- **full**: `/new`, `/stop` and the config commands when the bot has
+  `allowConfigCommands`, else the same as minimal. These commands do not
+  check who sends them, so a group member could reset or reconfigure a shared
+  session; the full list is offered only where that is the sender's own
+  business (a private chat) or a group admin's.
 
 Not listed:
 
@@ -42,21 +50,34 @@ Not listed:
 ### Scopes
 
 Telegram uses the most specific scope that has commands set and does not
-merge scopes, so each chat scope repeats the general list.
+merge scopes. In a group the order is chat administrators of that chat (for
+admins), the chat, all chat administrators (for admins), all group chats,
+default; in a private chat it is the chat, all private chats, default.
 
-- `BotCommandScopeDefault`: the general list (`/stop` alone when
-  `allowConfigCommands` is off).
-- `BotCommandScopeChat` for each configured chat where `/talk` works: `/talk`
-  first, then the general list. Topics cannot have a scope of their own, so a
-  forum chat with `voiceCall` on in any topic gets `/talk` chat-wide; `/talk`
-  in a topic where it is off goes to the agent as text, as it does today.
-- Every other configured chat: no chat scope. A chat scope left from an
-  earlier config (`voiceCall` since turned off) is deleted.
+| Scope | List |
+|---|---|
+| `default` | minimal |
+| `all_private_chats` | full (none when it equals minimal) |
+| `all_chat_administrators` | full (none when it equals minimal) |
+| `chat`, a private chat with `/talk` | `/talk` + full |
+| `chat`, a group with `/talk` | `/talk` + minimal |
+| `chat_administrators` of a group with `/talk` | `/talk` + full (none when full equals minimal) |
+| `chat` / `chat_administrators` of any other configured chat | none |
+
+A group's own chat list outranks `all_chat_administrators`, so a `/talk`
+group needs the admins list of its own; otherwise its admins would lose the
+full list there. Telegram gives private chats positive ids and groups
+negative ones; a private chat has no admins scope.
+
+Topics cannot have a scope of their own, so a forum chat with `voiceCall` on
+in any topic gets `/talk` chat-wide; `/talk` in a topic where it is off goes
+to the agent as text, as it does today. A chat or admins list left from an
+earlier config (`voiceCall` since turned off) is deleted.
 
 ### Idempotent and rate-limit friendly
 
 For each scope: `getMyCommands`; when the list differs from the computed one,
-`setMyCommands` (or `deleteMyCommands` for a chat that needs no scope of its
+`setMyCommands` (or `deleteMyCommands` for a scope that needs no list of its
 own). A boot with no config change makes one read per scope and no writes.
 Calls run one at a time. The sync runs at boot and again after a chat
 migration (the only runtime change of `config.chats` that can move a
@@ -76,10 +97,12 @@ the other.
 
 ## Verification
 
-Unit tests with a fake Bot API: the computed lists per config (general list
-with and without `allowConfigCommands`, `/talk` for a chat, for a forum chat
-with `voiceCall` on one topic, from a bot-level default, and absent where a
-chat turns it off); command names valid for Telegram; each listed command is
-recognised by its polygram handler; no writes when Telegram already has the
-lists; a stale chat scope deleted; a failing scope logged without stopping
-the others; 429 stops the sync; the boot wiring does not await it.
+Unit tests with a fake Bot API: the computed lists per scope (minimal for
+everyone, full for private chats and admins, nothing beyond minimal without
+`allowConfigCommands`, `/talk` for a private chat and for a group with its
+admins list, for a forum chat with `voiceCall` on one topic, from a bot-level
+default, and absent where a chat turns it off); command names valid for
+Telegram; each listed command is recognised by its polygram handler; no
+writes when Telegram already has the lists; stale chat, admins and broad
+lists deleted; a failing scope logged without stopping the others; 429 stops
+the sync; the boot wiring does not await it.
