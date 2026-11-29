@@ -99,6 +99,16 @@ describe('persona manifest', () => {
     assert.throws(() => loadPersona(dir), /happy\.png must be a regular file, not a symlink/);
   });
 
+  test('a FIFO or a directory under an image name is refused at once, without blocking', (t) => {
+    const fifoDir = personaDir(t, { files: { 'happy.png': null } });
+    require('node:child_process').execFileSync('mkfifo', [path.join(fifoDir, 'happy.png')]);
+    // Opening a FIFO for reading would wait for a writer forever.
+    assert.throws(() => loadPersona(fifoDir), /happy\.png must be a regular file/);
+    const dirDir = personaDir(t, { files: { 'happy.png': null } });
+    fs.mkdirSync(path.join(dirDir, 'happy.png'));
+    assert.throws(() => loadPersona(dirDir), /happy\.png must be a regular file/);
+  });
+
   test('the directory must be absolute and exist', (t) => {
     assert.throws(() => loadPersona('relative/persona'), /must be an absolute path/);
     assert.throws(() => loadPersona(path.join(os.tmpdir(), 'no-such-persona-dir-xyz')), /does not exist/);
