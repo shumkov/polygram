@@ -2480,6 +2480,9 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     return;
   }
   if (steered.autosteered) {
+    // A voice-call task running in this session now answers this message
+    // too: its result is not read out in the call.
+    voiceCallService?.noteAutosteer(sessionKey);
     // The running turn now also answers this voice note, by voice.
     if (voiceTurn) {
       voiceReplies.noteAutosteer(sessionKey, msg.message_id, {

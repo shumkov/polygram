@@ -238,6 +238,31 @@ describe('result capture', () => {
     assert.deepEqual(status, { state: 'done', result: '' });
   });
 
+  test('a message folded into the task\'s running turn makes its answer mixed: nothing is read out, the answer is in the chat', async (t) => {
+    // Polygram autosteers a person's message into the running turn; its
+    // reply then names the job's turn (Claude CLI), or joins the job's
+    // report (Codex). Reading that out would answer the call with a reply
+    // to someone else.
+    const codex = await runTask(t, async (job, hooks, service) => {
+      service.noteAutosteer(DM);
+      return { outcome: 'succeeded', backend: 'codex', text: 'An answer to the typed message. Twelve orders.' };
+    });
+    assert.deepEqual(codex.status, { state: 'done', result: '' });
+    const cli = await runTask(t, async (job, hooks, service) => {
+      hooks.onTurnId('turn-job');
+      service.noteAutosteer(`${FORUM}:24`);
+      service.onFinalReplyDelivered({ sessionKey: `${FORUM}:24`, turnId: 'turn-job', text: 'A reply to the typed message' });
+      return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'x', channelsAcknowledged: true };
+    }, { chatId: FORUM, threadId: '24' });
+    assert.deepEqual(cli.status, { state: 'done', result: '' });
+    // Another session's fold changes nothing.
+    const other = await runTask(t, async (job, hooks, service) => {
+      service.noteAutosteer(`${FORUM}:24`);
+      return { outcome: 'succeeded', backend: 'codex', text: 'Twelve orders.' };
+    });
+    assert.deepEqual(other.status, { state: 'done', result: 'Twelve orders.' });
+  });
+
   test('a failed, interrupted or unknown turn: failed or lost, never done', async (t) => {
     assert.deepEqual((await runTask(t, async () => ({ outcome: 'failed', backend: 'codex', error: 'x' }))).status, { state: 'failed' });
     assert.deepEqual((await runTask(t, async () => ({ outcome: 'interrupted', backend: 'codex' }))).status, { state: 'failed' });

@@ -142,6 +142,12 @@ describe('voice reply wiring in main', () => {
     assert.match(wired, /try \{ voiceCallService\?\.onFinalReplyDelivered\(info\); \} catch/);
   });
 
+  test('a message folded into a running turn marks that session\'s voice-call tasks as mixed', () => {
+    const at = SRC.indexOf('if (steered.autosteered) {');
+    assert.ok(at > 0);
+    assert.match(SRC.slice(at, at + 600), /voiceCallService\?\.noteAutosteer\(sessionKey\);/);
+  });
+
   test('without a TTS provider no synthesize function is wired, which keeps the feature off', () => {
     assert.match(SRC, /const ttsProvider = resolveTtsProvider\(replyCfg\);/);
     assert.match(SRC, /synthesize: ttsProvider\s*\?[\s\S]*?: null,/);
