@@ -62,6 +62,8 @@ describe('command lists', () => {
     assert.deepEqual(p.default, ['stop']);
     assert.deepEqual(p.all_private_chats, FULL);
     assert.deepEqual(p.all_chat_administrators, FULL);
+    // A list for all group chats would outrank the minimal default.
+    assert.equal(p.all_group_chats, null);
   });
 
   test('a bot without allowConfigCommands never lists the session commands', () => {
@@ -140,7 +142,7 @@ describe('command lists', () => {
 describe('sync with Telegram', () => {
   const cfg = () => config({ chats: { '-100': { voiceCall: true }, '-200': {}, 5: {} } });
   const ALL_SCOPES = [
-    'default', 'all_private_chats', 'all_chat_administrators',
+    'default', 'all_private_chats', 'all_group_chats', 'all_chat_administrators',
     'chat:5', 'chat:-100', 'chat_administrators:-100', 'chat:-200', 'chat_administrators:-200',
   ];
 
@@ -157,7 +159,7 @@ describe('sync with Telegram', () => {
     ]);
     assert.deepEqual(names(api.lists.get('default')), ['stop']);
     assert.deepEqual(names(api.lists.get('chat:-100')), ['talk', 'stop']);
-    assert.deepEqual(out, { written: 5, unchanged: 3, failed: 0, stopped: false });
+    assert.deepEqual(out, { written: 5, unchanged: 4, failed: 0, stopped: false });
     assert.deepEqual(logger.lines.error, []);
   });
 
@@ -186,9 +188,12 @@ describe('sync with Telegram', () => {
       // Left from a time when the bot allowed config commands.
       all_private_chats: full,
       all_chat_administrators: full,
+      // Set by hand or by another tool: it would hide the default list from
+      // every group member.
+      all_group_chats: full,
     });
     await createCommandMenu({ getApi: () => api, config: config({ commands: false, chats: { '-200': {} } }), logger: quietLogger() }).sync();
-    for (const key of ['chat:-200', 'chat_administrators:-200', 'all_private_chats', 'all_chat_administrators']) {
+    for (const key of ['chat:-200', 'chat_administrators:-200', 'all_private_chats', 'all_group_chats', 'all_chat_administrators']) {
       assert.ok(api.writes().includes(`deleteMyCommands ${key}`), key);
       assert.equal(api.lists.has(key), false, key);
     }

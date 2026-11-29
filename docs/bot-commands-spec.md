@@ -58,6 +58,7 @@ default; in a private chat it is the chat, all private chats, default.
 |---|---|
 | `default` | minimal |
 | `all_private_chats` | full (none when it equals minimal) |
+| `all_group_chats` | none (group members get the default) |
 | `all_chat_administrators` | full (none when it equals minimal) |
 | `chat`, a private chat with `/talk` | `/talk` + full |
 | `chat`, a group with `/talk` | `/talk` + minimal |
@@ -72,7 +73,16 @@ negative ones; a private chat has no admins scope.
 Topics cannot have a scope of their own, so a forum chat with `voiceCall` on
 in any topic gets `/talk` chat-wide; `/talk` in a topic where it is off goes
 to the agent as text, as it does today. A chat or admins list left from an
-earlier config (`voiceCall` since turned off) is deleted.
+earlier config (`voiceCall` since turned off) is deleted, and so is a list in
+a broad scope that polygram does not want there (a hand-made
+`all_group_chats` list, or a full list after `allowConfigCommands` was
+turned off).
+
+Polygram manages the scopes above without a `language_code` only. Lists for
+a language cannot be enumerated through the API (`getMyCommands` answers for
+one scope and language at a time), so they are not managed: a list set by
+hand for a language takes precedence over polygram's list in the same scope
+for users with that language.
 
 ### Idempotent and rate-limit friendly
 
@@ -104,5 +114,6 @@ admins list, for a forum chat with `voiceCall` on one topic, from a bot-level
 default, and absent where a chat turns it off); command names valid for
 Telegram; each listed command is recognised by its polygram handler; no
 writes when Telegram already has the lists; stale chat, admins and broad
-lists deleted; a failing scope logged without stopping the others; 429 stops
-the sync; the boot wiring does not await it.
+lists deleted (including a hand-made `all_group_chats` list); a failing scope
+logged without stopping the others; 429 stops the sync; the boot wiring does
+not await it.
