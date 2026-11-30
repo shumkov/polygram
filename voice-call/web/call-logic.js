@@ -152,12 +152,13 @@
   }
 
   // Persona stage geometry in pixels of its square canvas: the portal (the
-  // portrait's circle, a CSS element over the canvas) and everything drawn
-  // round it. Ripples, glow and the task arc all end inside the canvas, and
-  // the breathing portrait stays inside the ring.
+  // sticker's box, a CSS element over the canvas, half its side here) and
+  // everything drawn round it. The sticker stands in front of the ring;
+  // ripples, glow, the task arc and the breathing sticker all end inside
+  // the canvas.
   const PERSONA = {
     SIZE: 720,
-    PORTAL: 220,
+    PORTAL: 288,
     RING: 240,
     RING_WIDTH_MAX: 16,
     RIPPLE_END: 352,

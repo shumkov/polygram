@@ -591,8 +591,8 @@
   }
 
   // ── Persona stage ─────────────────────────────────────────────────────
-  // The portrait sits in its portal inside a neon ring (blue → violet →
-  // red). The user's voice sends blue ripples out of the ring; the agent's
+  // The sticker stands in front of its portal, a dark disc inside a neon
+  // ring (blue → violet → red). The user's voice sends blue ripples out of the ring; the agent's
   // voice warms the glow and makes the portrait breathe; an open task runs
   // an arc round the ring. Geometry: L.PERSONA.
   const RIPPLE_EVERY_MS = 140;
@@ -639,6 +639,15 @@
     g.fillStyle = glow;
     g.beginPath();
     g.arc(c, c, glowR, 0, Math.PI * 2);
+    g.fill();
+
+    // The portal: a dark disc inside the ring, behind the sticker.
+    const inside = g.createRadialGradient(c, c - P.RING * 0.3, 0, c, c, P.RING);
+    inside.addColorStop(0, '#2a2a3d');
+    inside.addColorStop(0.7, '#111118');
+    g.fillStyle = inside;
+    g.beginPath();
+    g.arc(c, c, P.RING, 0, Math.PI * 2);
     g.fill();
 
     const ring = g.createLinearGradient(c - P.RING, c - P.RING, c + P.RING, c + P.RING);

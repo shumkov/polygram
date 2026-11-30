@@ -199,7 +199,7 @@ describe('persona', () => {
     ]) assert.equal(L.validPersona(bad), false, JSON.stringify(bad));
   });
 
-  test('ripples, glow, ring and task arc end inside the canvas; the breathing portrait stays inside the ring', () => {
+  test('ripples, glow, ring and task arc end inside the canvas; the breathing sticker too', () => {
     const P = L.PERSONA;
     const edge = P.SIZE / 2;
     for (let warm = 0; warm <= 1; warm += 0.05) assert.ok(L.personaGlowRadius(warm) <= edge - 2, String(warm));
@@ -207,7 +207,21 @@ describe('persona', () => {
     assert.equal(L.rippleAlpha(P.RIPPLE_END), 0, 'a ripple has faded out when it is removed');
     assert.ok(L.rippleAlpha(P.RING) > 0.5);
     assert.ok(P.ARC + P.ARC_WIDTH / 2 < edge);
-    assert.ok(P.PORTAL * (1 + P.BREATH) < P.RING - P.RING_WIDTH_MAX / 2);
+    assert.ok(P.PORTAL * (1 + P.BREATH) < edge);
+  });
+
+  test('the sticker is shown whole, centred over the ring, not cropped to a circle', () => {
+    // Ivan's screenshots on 0.62.1: the sticker sat off centre in a round
+    // crop. A sticker has its own white outline: it stands in front of the
+    // ring, scaled to fit its box, which is wider than the ring.
+    assert.ok(L.PERSONA.PORTAL > L.PERSONA.RING);
+    const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
+    const portal = /\n\.portal \{([^}]*)\}/.exec(css)[1];
+    assert.doesNotMatch(portal, /border-radius|overflow: hidden|background/);
+    const img = /\n\.portal img \{([^}]*)\}/.exec(css)[1];
+    assert.match(img, /object-fit: contain/);
+    assert.match(img, /width: 100%/);
+    assert.match(img, /height: 100%/);
   });
 
   test('the status line, the task chip and the captions each have their own row above the buttons', () => {
