@@ -280,23 +280,33 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   its centred 96 px square (shown at 32 CSS px), alpha kept (area averaging over premultiplied alpha), written as
   PNG by a small built-in codec (no native image library on the VPS), then
   checked with the service's own validator.
-- **Screen.** The sticker stands whole and centred in front of a dark
-  portal disc inside a neon ring (blue → violet → red), scaled to fit a box
-  wider than the ring (no circular crop: Ivan's screenshots on 0.62.1 showed
-  it off centre). The user's voice (`getInputVolume`) sends blue
-  ripples out of the ring; the agent's voice (`getOutputVolume`) gives the
-  ring a warm orange-red glow and the portrait a slight breathing scale.
-  While a task is open the face is `working`, an arc runs round the ring and
-  the task chip shows ask_agent's short `label` (at most 40 characters, or
-  "Working on it"; never the task text). Header, stage, status line, task
-  chip, captions and buttons are one column, each in its own row: the
-  captions take the room left above the buttons. Otherwise the face is what the talker showed with
+- **Screen.** The sticker (a transparent PNG with its own white outline)
+  stands free, whole and centred, scaled to fit its box: no ring, no disc
+  behind it (Ivan, 0.62.2: "remove the circle; waves from the sticker
+  itself"). Its glow is a CSS `drop-shadow` on the sticker, so it follows the
+  sticker's silhouette: blue and stronger with the user's voice
+  (`getInputVolume`), warm orange-red with the agent's (`getOutputVolume`),
+  a faint slow pulse when nobody speaks. Waves are the sticker's own
+  silhouette, tinted the same way and blurred, drawn on the canvas behind
+  it and scaled up from its centre while they fade, so they start at its
+  edge and spread outwards. While the agent speaks the sticker is alive: a
+  gentle breathing scale, a small bob and a slight vibration, all
+  proportional to the output level and none when it is silent. With
+  `prefers-reduced-motion` the sticker does not move and no waves spread;
+  only the glow changes. While a task is open the face is `working` and the
+  glow turns gold with a slow shimmer, and the task chip shows ask_agent's
+  short `label` (at most 40 characters, or "Working on it"; never the task
+  text). Header, stage, status line, task chip, captions and buttons are one
+  column, each in its own row: the captions take the room left above the
+  buttons. Otherwise the face is what the talker showed with
   `show_emotion` in its current reply (it ends with the user's next turn or
   a delivered task result, at the latest 4 s after the agent last spoke),
   else `happy` in a call and `neutral` outside one. Faces cross-fade. The
-  header shows the avatar and name. Everything is drawn inside the canvas
-  (glow, ripples and arc end before its edge) and the stage is sized by both
-  screen width and height, as the orb is.
+  header shows the avatar and name. Waves end inside the canvas; the glow
+  and the motion stay within the margin round the sticker's box, so neither
+  reaches the status line or scrolls the page; the stage is sized by both
+  screen width and height, as the orb is. Both engines (ElevenLabs and
+  GPT-Live) give the page the same two levels.
 - **`show_emotion` tool.** A client tool `show_emotion(emotion: happy |
   laughing | shocked | neutral)`, `expects_response: false`, managed by the
   apply script next to `ask_agent`. The talker prompt: call it at most once
