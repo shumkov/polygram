@@ -71,10 +71,11 @@ function fakeEnv() {
     close() { this.closed = true; return Promise.resolve(); }
   }
 
+  const audio = { blocked: false };
   class FakeAudio {
     constructor() { this.srcObject = null; this.plays = 0; this.attrs = {}; players.push(this); }
     setAttribute(name, value) { this.attrs[name] = value; }
-    play() { this.plays += 1; return Promise.resolve(); }
+    play() { this.plays += 1; return audio.blocked ? Promise.reject(Object.assign(new Error('tap first'), { name: 'NotAllowedError' })) : Promise.resolve(); }
   }
 
   const env = {
@@ -92,7 +93,7 @@ function fakeEnv() {
   const micTrack = { enabled: true, stop() { stopped.push('mic'); } };
   const mic = new FakeStream([micTrack]);
   return {
-    env, peers, players, levels, contexts, mic, micTrack, stopped, FakeStream,
+    env, peers, players, levels, contexts, mic, micTrack, stopped, FakeStream, audio,
     advance(ms) {
       const until = clock + ms;
       for (;;) {
@@ -109,13 +110,13 @@ function fakeEnv() {
   };
 }
 
-async function start(f, { connect, onConnect, onDisconnect, onModeChange, signal } = {}) {
+async function start(f, { connect, onConnect, onDisconnect, onModeChange, onAudioBlocked, signal } = {}) {
   const offers = [];
   const session = await TalkOpenAI.startSession({
     mic: f.mic,
     env: f.env,
     connect: connect || (async (sdp) => { offers.push(sdp); return 'v=0\r\nanswer\r\n'; }),
-    onConnect, onDisconnect, onModeChange, signal,
+    onConnect, onDisconnect, onModeChange, onAudioBlocked, signal,
   });
   return { session, offers };
 }
@@ -249,6 +250,22 @@ describe('GPT-Live on the page', () => {
     await start(h, { onDisconnect: (d) => hLost.push(d) });
     h.advance(21_000);
     assert.deepEqual(hLost, [{ reason: 'error' }]);
+  });
+
+  test('a reply the WebView refuses to play is reported once; resumeAudio plays it after a tap', async () => {
+    const f = fakeEnv();
+    f.audio.blocked = true;
+    const blocked = [];
+    const { session } = await start(f, { onAudioBlocked: () => blocked.push(1) });
+    const reply = new f.FakeStream([{ kind: 'audio' }]);
+    f.peers[0].fire('track', { streams: [reply], track: reply.tracks[0] });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(blocked, [1]);
+    f.audio.blocked = false;
+    assert.equal(await session.resumeAudio(), true);
+    assert.equal(f.players[0].plays, 2);
+    await session.endSession();
+    assert.equal(await session.resumeAudio(), false, 'nothing plays after the end');
   });
 
   test('aborting the signal while the offer is out releases the microphone and the peer at once; the start rejects', async () => {

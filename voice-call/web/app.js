@@ -105,8 +105,8 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
-    // GPT-Live: the abort for a start in progress.
-    abort: null,
+    // GPT-Live: the abort for a start in progress, and a reply waiting for a tap.
+    abort: null, audioBlocked: false,
     // What the talker last showed with show_emotion, when it last spoke, and
     // when the user's latest turn started (it ends the previous emotion).
     emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
@@ -438,6 +438,11 @@
     const Abort = window.AbortController;
     const abort = gptLive && Abort ? new Abort() : null;
     s.abort = abort;
+    const onAudioBlocked = () => {
+      if (!mine()) return;
+      s.audioBlocked = true;
+      notice(`Tap the screen to hear ${el.name.textContent}.`);
+    };
     let conversation;
     try {
       conversation = gptLive ? await window.TalkOpenAI.startSession({
@@ -447,6 +452,7 @@
         onConnect: goLive,
         onDisconnect,
         onModeChange,
+        onAudioBlocked,
       }) : await window.ElevenLabsClient.Conversation.startSession({
         conversationToken: started.conversationToken,
         connectionType: 'webrtc',
@@ -500,6 +506,7 @@
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
     if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
     if (s.abort) { s.abort.abort(); s.abort = null; }
+    s.audioBlocked = false;
     s.pending.clear();
     s.ready = [];
     s.thinkingSince = null;
@@ -542,6 +549,15 @@
 
   el.orbButton.addEventListener('click', () => startCall());
   el.end.addEventListener('click', () => endCall('end-button'));
+  // A GPT-Live reply the WebView would not play before a tap: any tap on
+  // the screen plays it.
+  document.addEventListener('click', () => {
+    if (!s.audioBlocked || !s.conversation || !s.conversation.resumeAudio) return;
+    const attempt = s.attempt;
+    s.conversation.resumeAudio().then((playing) => {
+      if (playing && s.attempt === attempt) { s.audioBlocked = false; notice(''); }
+    });
+  });
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;

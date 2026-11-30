@@ -60,7 +60,8 @@
   /**
    * Starts the call. Resolves once the answer is applied; `onConnect` runs
    * when media flows. The returned object is what app.js uses for a
-   * session: endSession, setMicMuted, getInputVolume, getOutputVolume.
+   * session: endSession, setMicMuted, getInputVolume, getOutputVolume, and
+   * resumeAudio for a reply the WebView would not play without a tap.
    * Aborting `signal` (the call ended while connecting) releases the
    * microphone and the peer at once, and the start rejects.
    *
@@ -70,6 +71,7 @@
    * @param {Function} [opts.onConnect]
    * @param {(details: { reason: string }) => void} [opts.onDisconnect]
    * @param {(mode: { mode: 'speaking'|'listening' }) => void} [opts.onModeChange]
+   * @param {Function} [opts.onAudioBlocked]  the reply cannot play until a tap (resumeAudio then)
    * @param {AbortSignal} [opts.signal]
    * @param {object} [opts.env]  window-like: RTCPeerConnection, AudioContext, Audio, MediaStream, setTimeout, clearTimeout, setInterval, clearInterval, Date
    */
@@ -130,6 +132,14 @@
       opts.signal.addEventListener('abort', () => { if (!ended) cleanup(); });
     }
 
+    // Plays the reply; a WebView that wants a tap first refuses, and the page
+    // asks for one (onAudioBlocked). Resolves whether it plays.
+    function play() {
+      let started;
+      try { started = Promise.resolve(player.play()); } catch (e) { started = Promise.reject(e); }
+      return started.then(() => true, () => false);
+    }
+
     function lost() {
       if (ended) return;
       cleanup();
@@ -156,8 +166,8 @@
         if (peer !== pc) return;
         const stream = (event.streams && event.streams[0]) || new env.MediaStream([event.track]);
         player.srcObject = stream;
-        Promise.resolve(player.play()).catch(() => {});
         outputAnalyser = analyserFor(stream);
+        play().then((playing) => { if (!playing && !ended && opts.onAudioBlocked) opts.onAudioBlocked(); });
       });
       peer.addEventListener('connectionstatechange', () => {
         if (peer !== pc || ended) return;
@@ -210,6 +220,11 @@
 
     return {
       async endSession() { if (!ended) cleanup(); },
+      resumeAudio() {
+        if (ended) return Promise.resolve(false);
+        if (audioCtx && audioCtx.state !== 'running' && audioCtx.resume) Promise.resolve(audioCtx.resume()).catch(() => {});
+        return play();
+      },
       setMicMuted(muted) {
         for (const track of opts.mic.getAudioTracks()) track.enabled = !muted;
       },

@@ -731,6 +731,18 @@ describe('voice call page: a chat on GPT-Live', () => {
     assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'hidden-timeout' }]);
   });
 
+  test('a reply the WebView will not play asks for a tap, and a tap plays it', async () => {
+    const page = await live({ playRejects: true });
+    page.replyArrives();
+    await settle();
+    assert.equal(page.el('notice').textContent, 'Tap the screen to hear Shumabit.');
+    page.audioPlay.rejects = false;
+    page.tapScreen();
+    await settle();
+    assert.equal(page.players[0].plays, 2);
+    assert.equal(page.el('notice').textContent, '');
+  });
+
   test('mute disables the microphone track; End closes the peer and tells the talk service', async () => {
     const page = await live();
     page.el('mute').click();
