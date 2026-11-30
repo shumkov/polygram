@@ -463,9 +463,16 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    for: started, sideband attached, delegated, `ask_agent` called, task id
    returned, result appended and acknowledged, result spoken, closed with
    usage. `--audio <file>` speaks a recording instead of the typed prompt
-   (needs ffmpeg); `--standby` checks whether a result appended while the
-   session is on standby is still spoken (if not, set `idleTimeoutS: 0`
-   below); `/tmp/gpt-live-probe/reply.wav` is the spoken reply.
+   (needs ffmpeg); `/tmp/gpt-live-probe/reply.wav` is the spoken reply.
+
+   `--webrtc-check` (about 15 s billed) instead sends the talk service's
+   own WebRTC create with a synthetic audio-only offer and closes the
+   session at once: it shows whether Live takes the engine's exact session
+   and an offer without a data channel. Add `--standby` to check the
+   standby fields too (`wake_policy`, `idle_timeout_s` 60): standby exists
+   only on WebRTC and SIP sessions, so the WebSocket probe cannot test it.
+   Whether a result is still spoken in standby needs a phone call with
+   `idleTimeoutS` set (step 4).
 3. **The talk service.** Add to the unit and restart `polygram-talk`; the
    start line then says `openai=on`:
 
