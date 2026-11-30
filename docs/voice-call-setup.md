@@ -81,17 +81,34 @@ when it exists, else created, with the value from `--llm-secret-file`; the
 agent's `prompt.custom_llm.api_key` references it by id. ElevenLabs sends it
 to the talk service as `Authorization: Bearer <secret>`.
 
+The voice reads with the workspace pronunciation dictionary
+`polygram_talk_pronunciation` (`/v1/pronunciation-dictionaries`), whose
+rules are `voice-call/pronunciation.json` (`--pronunciation` names another
+file): a new version with those rules when it exists, else created; the
+agent's `tts.pronunciation_dictionary_locators` names that version. The
+rules are alias rules that write Ivan's name and its case forms with a
+stress mark (Иван → Ива́н, the combining acute U+0301 after the stressed
+vowel): the voice said И́ван. An alias changes the text before the voice
+reads it, so it works with every TTS model; the talker prompt and the
+greeting write Ива́н too. Phoneme (IPA) rules are the other kind: in Russian
+only the v4 models (`eleven_v4`, `eleven_v4_turbo`) and `eleven_v3` read
+them, and the others skip them. If the phone test still says И́ван, replace
+a rule with `{ "string_to_replace": "Иван", "type": "phoneme", "phoneme":
+"ɪˈvan", "alphabet": "ipa" }` (v4 turbo only) and run the apply again.
+
 It then reads everything back and fails unless the agent references each
 tool, each is the client tool of its name with `expects_response: false`,
 the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
 secret, and the turn settings are agent.json's (`turn_timeout` 30, soft
-timeout off, no silence hang-up: otherwise the talker fills every silence).
-It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
+timeout off, no silence hang-up: otherwise the talker fills every silence),
+and the agent reads with the dictionary's new version, which holds the rules
+as sent. It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
 `record_voice: false`, `custom_llm_extra_body: true`, `llm: custom-llm`,
 `custom_llm: https://chat.umi.store/talk/llm/v1`, `custom_llm_secret`,
 `backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
 `built_in_tools` with `skip_turn`, `tools` (`ask_agent` and
-`show_emotion`), `client_events` with `client_tool_call`. A warning that
+`show_emotion`), `client_events` with `client_tool_call`,
+`pronunciation_dictionaries` with one `<id> <version>`. A warning that
 ElevenLabs does not list the agent among the secret's users yet is not a
 failure; check the agent's LLM in the dashboard. If ElevenLabs rejects a
 field, it prints ElevenLabs' explanation; adjust the JSON and run again. If
@@ -103,7 +120,7 @@ Language rule: an agent whose primary language is English must use an
 English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the
 multilingual `eleven_flash_v2_5` ElevenLabs refuses it with HTTP 400
 "English Agents must use turbo or flash v2". Russian needs the multilingual
-model, so the agent's primary language is Russian (greeting "Привет, Иван,
+model, so the agent's primary language is Russian (greeting "Привет, Ива́н,
 слушаю.") and English is a language preset with its own greeting;
 `language_detection` switches between them mid-call. Keep it that way when
 editing `agent.json`.

@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { applyAgent, createClient, main, LLM_SECRET_NAME } = require('../scripts/talk-agent-apply');
+const { applyAgent, createClient, main, LLM_SECRET_NAME, PRONUNCIATION_NAME } = require('../scripts/talk-agent-apply');
 
 const AGENT_JSON = path.join(__dirname, '..', 'voice-call', 'agent.json');
 const readJson = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', name), 'utf8'));
@@ -24,6 +24,8 @@ const agent = JSON.parse(fs.readFileSync(AGENT_JSON, 'utf8'));
 const tool = readJson('ask-agent-tool.json');
 const emotionTool = readJson('show-emotion-tool.json');
 const tools = [tool, emotionTool];
+const pronunciation = readJson('pronunciation.json');
+const STRESS = '\u0301';
 const KEY = 'sk_synthetic_agents_key';
 
 describe('voice-call/agent.json', () => {
@@ -96,6 +98,16 @@ describe('voice-call/agent.json', () => {
     // it to fill the wait.
     assert.doesNotMatch(tool.tool_config.description, /keep talking/);
     assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until the result arrives/);
+  });
+
+  test('Ivan\'s name is stressed on its second syllable: the greeting and the prompt write Ива́н, and the voice reads every case form so', () => {
+    // Ivan, 2026-11-30: the voice said И́ван, stressed on the first syllable.
+    // An alias rule changes the text before the voice reads it, so it works
+    // with every TTS model; phoneme rules in Russian need a v4 model.
+    assert.equal(cc.agent.first_message, `Привет, Ива${STRESS}н, слушаю.`);
+    assert.ok(cc.agent.prompt.prompt.includes(`In Russian, write Ivan's name with its stress mark: Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
+    const forms = ['Иван', 'Ивана', 'Ивану', 'Иваном', 'Иване'];
+    assert.deepEqual(pronunciation, { rules: forms.map((form) => ({ string_to_replace: form, type: 'alias', alias: `Ива${STRESS}${form.slice(3)}` })) });
   });
 
   test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {
@@ -195,13 +207,22 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
   const secrets = new Map(Object.entries(structuredClone(seedSecrets)));
+  const dictionaries = new Map(Object.entries(structuredClone(seedDictionaries)));
   let nextTool = 1;
   let nextSecret = 1;
+  let nextDictionary = 1;
+  let nextVersion = 1;
+  const newVersion = (found, rules) => {
+    found.latest_version_id = `pver${String(nextVersion++).padStart(8, '0')}`;
+    found.rules = structuredClone(rules);
+    if (alterRules) alterRules(found.rules);
+    found.latest_version_rules_num = found.rules.length;
+  };
   const reply = (status, obj) => new Response(JSON.stringify(obj), { status });
   const store = (id, body, existing) => {
     const next = merge(existing || { agent_id: id, conversation_config: { conversation: { client_events: [...clientEvents] } } }, body);
@@ -246,6 +267,30 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
       const usedBy = [...agents.values()].filter((a) => a.conversation_config?.agent?.prompt?.custom_llm?.api_key?.secret_id === found.secret_id).map((a) => ({ id: a.agent_id, type: 'available' }));
       return reply(200, { ...rest, used_by: { agents: usedBy } });
     }
+    const dictionaryMatch = /^\/v1\/pronunciation-dictionaries\/([^/]+?)(\/set-rules)?$/.exec(u.pathname);
+    if (u.pathname === '/v1/pronunciation-dictionaries' && init.method === 'GET') {
+      const all = [...dictionaries.values()];
+      const size = Number(u.searchParams.get('page_size') || 30);
+      const from = Number(u.searchParams.get('cursor') || 0);
+      const more = from + size < all.length;
+      return reply(200, { pronunciation_dictionaries: all.slice(from, from + size).map(({ rules, ...meta }) => meta), has_more: more, next_cursor: more ? String(from + size) : null });
+    }
+    if (u.pathname === '/v1/pronunciation-dictionaries/add-from-rules' && init.method === 'POST') {
+      const id = `pdict${String(nextDictionary++).padStart(6, '0')}`;
+      const found = { id, name: body.name };
+      newVersion(found, body.rules);
+      dictionaries.set(id, found);
+      return reply(200, { id, name: found.name, version_id: found.latest_version_id, version_rules_num: found.latest_version_rules_num });
+    }
+    if (dictionaryMatch) {
+      const found = dictionaries.get(dictionaryMatch[1]);
+      if (!found) return reply(404, { detail: 'dictionary not found' });
+      if (dictionaryMatch[2] && init.method === 'POST') {
+        newVersion(found, body.rules);
+        return reply(200, { id: found.id, version_id: found.latest_version_id, version_rules_num: found.latest_version_rules_num });
+      }
+      return reply(200, found);
+    }
     if (init.method === 'POST' && u.pathname === '/v1/convai/agents/create') {
       store('agent_new0000000001', body);
       return reply(200, { agent_id: 'agent_new0000000001' });
@@ -258,11 +303,11 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
     }
     return reply(404, { detail: 'unknown path' });
   };
-  return { calls, fetchImpl, tools, agents, secrets, steps: () => calls.map((c) => `${c.method} ${c.path}`) };
+  return { calls, fetchImpl, tools, agents, secrets, dictionaries, steps: () => calls.map((c) => `${c.method} ${c.path}`) };
 }
 
 const LLM_SECRET = 'synthetic-custom-llm-secret-0123456789';
-const run = (api, opts = {}) => applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }), ...opts });
+const run = (api, opts = {}) => applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, pronunciation, request: createClient({ apiKey: KEY, fetchImpl: api.fetchImpl }), ...opts });
 
 describe('talk-agent-apply', () => {
   test('creates both tools, then the agent referencing them by id, and reads all back', async () => {
@@ -272,6 +317,8 @@ describe('talk-agent-apply', () => {
     assert.deepEqual(api.steps(), [
       'GET /v1/convai/secrets',
       'POST /v1/convai/secrets',
+      'GET /v1/pronunciation-dictionaries',
+      'POST /v1/pronunciation-dictionaries/add-from-rules',
       'POST /v1/convai/tools',
       'POST /v1/convai/tools',
       'POST /v1/convai/agents/create',
@@ -281,21 +328,25 @@ describe('talk-agent-apply', () => {
       'GET /v1/convai/tools/tool_ask000001',
       'GET /v1/convai/tools/tool_ask000002',
       'GET /v1/convai/secrets/secret_00000001',
+      'GET /v1/pronunciation-dictionaries/pdict000001',
     ]);
     assert.deepEqual(api.calls[1].body, { type: 'new', name: LLM_SECRET_NAME, value: LLM_SECRET });
-    assert.deepEqual(api.calls[2].body, tool);
-    assert.deepEqual(api.calls[3].body, emotionTool);
-    const created = api.calls[4].body;
+    assert.deepEqual(api.calls[3].body, { name: PRONUNCIATION_NAME, rules: pronunciation.rules });
+    assert.deepEqual(api.calls[4].body, tool);
+    assert.deepEqual(api.calls[5].body, emotionTool);
+    const created = api.calls[6].body;
     assert.deepEqual(created.conversation_config.agent.prompt.tool_ids, ['tool_ask000001', 'tool_ask000002']);
     assert.deepEqual(created.conversation_config.agent.prompt.custom_llm.api_key, { secret_id: 'secret_00000001' });
+    assert.deepEqual(created.conversation_config.tts.pronunciation_dictionary_locators, [{ pronunciation_dictionary_id: 'pdict000001', version_id: 'pver00000001' }]);
     assert.equal(created.conversation_config.agent.prompt.tools, undefined);
-    // Apart from the tool and secret references, the agent is agent.json as written.
+    // Apart from the tool, secret and dictionary references, the agent is agent.json as written.
     const rest = structuredClone(created);
     delete rest.conversation_config.agent.prompt.tool_ids;
     delete rest.conversation_config.agent.prompt.custom_llm.api_key;
+    delete rest.conversation_config.tts.pronunciation_dictionary_locators;
     assert.deepEqual(rest, agent);
     // The server's other default events are kept.
-    assert.deepEqual(api.calls[6].body, { conversation_config: { conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } });
+    assert.deepEqual(api.calls[8].body, { conversation_config: { conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } });
     assert.equal(out.secretId, 'secret_00000001');
     assert.deepEqual(out.warnings, []);
     assert.equal(out.summary.custom_llm, 'https://chat.umi.store/talk/llm/v1');
@@ -306,6 +357,8 @@ describe('talk-agent-apply', () => {
       { name: 'show_emotion', id: 'tool_ask000002', type: 'client', expects_response: false },
     ]);
     assert.equal(out.summary.custom_llm_extra_body, true);
+    assert.deepEqual(out.summary.pronunciation_dictionaries, ['pdict000001 pver00000001']);
+    assert.deepEqual([out.pronunciationId, out.pronunciationCreated], ['pdict000001', true]);
     for (const c of api.calls) {
       assert.equal(c.headers['xi-api-key'], KEY);
       assert.equal(c.redirect, 'error');
@@ -334,6 +387,8 @@ describe('talk-agent-apply', () => {
     assert.deepEqual(api.steps(), [
       'GET /v1/convai/secrets',
       'POST /v1/convai/secrets',
+      'GET /v1/pronunciation-dictionaries',
+      'POST /v1/pronunciation-dictionaries/add-from-rules',
       'GET /v1/convai/agents/agent_existing00001',
       'GET /v1/convai/tools/tool_other00001',
       'GET /v1/convai/tools/tool_mine000001',
@@ -344,6 +399,7 @@ describe('talk-agent-apply', () => {
       'GET /v1/convai/tools/tool_mine000001',
       'GET /v1/convai/tools/tool_ask000001',
       'GET /v1/convai/secrets/secret_00000001',
+      'GET /v1/pronunciation-dictionaries/pdict000001',
     ]);
     assert.equal(api.tools.get('tool_mine000001').tool_config.expects_response, false);
     // The unrelated tool is dropped from this agent; the rest are ours.
@@ -357,7 +413,7 @@ describe('talk-agent-apply', () => {
     const reuse = fakeApi({ ...seed, tools: { tool_known000001: { id: 'tool_known000001', tool_config: { type: 'client', name: 'ask_agent' } } } });
     const out = await run(reuse, { toolIds: { ask_agent: 'tool_known000001' } });
     assert.equal(out.toolIds.ask_agent, 'tool_known000001');
-    assert.deepEqual(reuse.steps().slice(0, 5), ['GET /v1/convai/secrets', 'POST /v1/convai/secrets', 'PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/tools', 'POST /v1/convai/agents/create']);
+    assert.deepEqual(reuse.steps().slice(4, 7), ['PATCH /v1/convai/tools/tool_known000001', 'POST /v1/convai/tools', 'POST /v1/convai/agents/create']);
     await assert.rejects(run(fakeApi(seed), { toolIds: { ask_agnt: 'tool_known000001' } }), /--tool-id ask_agnt=…: there is no tool named ask_agnt/);
   });
 
@@ -427,6 +483,36 @@ describe('talk-agent-apply', () => {
     assert.equal(out.summary.turn_timeout, 30);
   });
 
+  test('the pronunciation dictionary is created once, then gets the new rules in place; the agent reads with its newest version', async () => {
+    // 120 other dictionaries in the workspace: ours is found on a later page.
+    const others = Object.fromEntries(Array.from({ length: 120 }, (_, i) => {
+      const id = `pother${String(i).padStart(6, '0')}`;
+      return [id, { id, name: `other ${i}`, latest_version_id: 'pverother001', rules: [] }];
+    }));
+    const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
+    const api = fakeApi({ dictionaries: others, agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['client_tool_call'] } } } } });
+    const first = await run(api, { agentId: live });
+    assert.deepEqual([first.pronunciationId, first.pronunciationCreated], ['pdict000001', true]);
+    const second = await run(api, { agentId: live });
+    assert.deepEqual([second.pronunciationId, second.pronunciationCreated], ['pdict000001', false]);
+    assert.equal(api.dictionaries.size, 121);
+    assert.ok(api.steps().includes('POST /v1/pronunciation-dictionaries/pdict000001/set-rules'));
+    assert.deepEqual(api.dictionaries.get('pdict000001').rules, pronunciation.rules);
+    assert.deepEqual(api.agents.get(live).conversation_config.tts.pronunciation_dictionary_locators, [{ pronunciation_dictionary_id: 'pdict000001', version_id: 'pver00000002' }]);
+    assert.ok(api.calls.filter((c) => c.path === '/v1/pronunciation-dictionaries').every((c) => new URL(c.url).searchParams.get('page_size') === '100'));
+  });
+
+  test('an agent stored without the dictionary, or a dictionary stored with other rules, fails the apply', async () => {
+    await assert.rejects(
+      run(fakeApi({ alterStored: (a) => { delete a.conversation_config.tts.pronunciation_dictionary_locators; } })),
+      /Agent agent_new0000000001 does not read with pronunciation dictionary pdict000001 version pver00000001/,
+    );
+    await assert.rejects(
+      run(fakeApi({ alterRules: (rules) => { rules[0].alias = 'Иван'; } })),
+      /Pronunciation dictionary pdict000001 does not keep the rules as sent: rules\[0\]\.alias Иван \(expected Ива\u0301н\)/,
+    );
+  });
+
   test('an agent stored without the custom LLM secret fails the apply: its calls would be refused', async () => {
     await assert.rejects(run(fakeApi({ dropCustomLlmKey: true })), /does not use the custom LLM as sent: .*secret none \(expected secret_00000001\)/);
   });
@@ -467,6 +553,8 @@ describe('talk-agent-apply', () => {
     assert.match(lines[0], /"tool_ids": \[\n\s+"<ask_agent tool id>",\n\s+"<show_emotion tool id>"\n\s+\]/);
     assert.match(lines[0], /"name": "show_emotion"/);
     assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/convai\/secrets if it does not exist \(value from --llm-secret-file, not shown\)/);
+    assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/pronunciation-dictionaries\/<id of polygram_talk_pronunciation>\/set-rules, or POST https:\/\/api\.elevenlabs\.io\/v1\/pronunciation-dictionaries\/add-from-rules if it does not exist/);
+    assert.match(lines[0], /"pronunciation_dictionary_locators": \[/);
     await assert.rejects(main([], { fetchImpl: async () => { fetched += 1; } }), /--key-file is required/);
     assert.equal(fetched, 0);
   });
@@ -481,7 +569,7 @@ describe('talk-agent-apply', () => {
       const lines = [];
       const out = await main(['--key-file', keyFile, '--llm-secret-file', secretFile], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
       assert.equal(out.agentId, 'agent_new0000000001');
-      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with tools ask_agent tool_ask000001, show_emotion tool_ask000002 and custom-LLM secret secret_00000001 (created).'), lines[0]);
+      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with tools ask_agent tool_ask000001, show_emotion tool_ask000002 and custom-LLM secret secret_00000001 (created), pronunciation dictionary pdict000001 (created).'), lines[0]);
       assert.ok(lines.includes('Set POLYGRAM_TALK_AGENT_ID=agent_new0000000001 for polygram-talk.'));
       assert.ok(!lines.join('\n').includes(KEY));
       // A missing secret file is created owner-only; ElevenLabs got exactly

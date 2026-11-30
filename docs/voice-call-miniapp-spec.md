@@ -396,6 +396,13 @@ identity to the system prompt, so the talker prompt states who it is.
 - `backup_llm_config` defaults to cascading to an ElevenLabs model after 4 s.
   It is `{ preference: "disabled" }`: a backup would talk without the call
   context and the result notes, and bill ElevenLabs credit.
+- Ivan's name: the voice said И́ван. The greeting and the prompt write Ива́н
+  (combining acute U+0301), and the apply keeps a pronunciation dictionary
+  (`/v1/pronunciation-dictionaries`, rules in `voice-call/pronunciation.json`,
+  named by `tts.pronunciation_dictionary_locators` at its new version) with
+  alias rules for Иван, Ивана, Ивану, Иваном, Иване. Alias rules change the
+  text before TTS and work with every model; phoneme (IPA) rules in Russian
+  only with `eleven_v4`, `eleven_v4_turbo` and `eleven_v3` (setup doc §2).
 - `skip_turn` is added to the built-in tools ("give me a second" → silence),
   with `wait_timeout_secs: -1` (silent until the caller speaks).
 - Silence (Ivan's first real call, 2026-11-30: while a task ran the talker
