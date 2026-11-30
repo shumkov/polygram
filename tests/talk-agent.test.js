@@ -113,6 +113,19 @@ describe('voice-call/agent.json', () => {
     assert.deepEqual(pronunciation, { rules: forms.map((form) => ({ string_to_replace: form, type: 'alias', alias: `Ива${STRESS}${form.slice(3)}` })) });
   });
 
+  test('the talker never speaks of an agent: the work in the background is its own', () => {
+    // Ivan, 2026-11-30: the talker said "Жду ответа от агента". To Ivan the
+    // voice is Shumabit, and so is the work it hands over.
+    const { resultNote } = require('../lib/talk/llm-shim');
+    const notes = ['done', 'failed', 'lost', 'pending'].map((state) => resultNote('t1', { task: 'orders', state, result: state === 'done' ? '12' : null }, 'Ivan'));
+    notes.push(resultNote('t1', { task: 'orders', state: 'done', result: '' }, 'Ivan'));
+    const visible = [cc.agent.prompt.prompt, tool.tool_config.description, emotionTool.tool_config.description, ...notes].join('\n')
+      .replace(/ask_agent/g, '').replace('Never mention an agent, a tool', 'Never mention a tool');
+    assert.doesNotMatch(visible, /\bagents?\b/i);
+    assert.match(cc.agent.prompt.prompt, /Never mention an agent, a tool, a system, notes or markers to Ivan: the background work is yours\./);
+    assert.match(cc.agent.prompt.prompt, /never say you are waiting for anyone/);
+  });
+
   test('no internal marker is model-visible: the talker cannot learn to say one', () => {
     // Ivan, 2026-11-30: the talker said "⟦result:pending⟧" aloud, copying the
     // marker form the ask_agent description taught it. The page's result
