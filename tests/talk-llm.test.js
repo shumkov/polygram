@@ -477,10 +477,12 @@ describe('custom LLM: the stream back', () => {
 const eventsOf = (text) => text.split('\n\n').filter((e) => e.startsWith('data: ') && e !== 'data: [DONE]').map((e) => JSON.parse(e.slice(6)));
 const SKIP_TURN = { type: 'function', function: { name: 'skip_turn', description: 'Stay silent.', parameters: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' } } } } };
 const ASK_AGENT = { type: 'function', function: { name: 'ask_agent', parameters: { type: 'object', required: ['task'], properties: { task: { type: 'string' } } } } };
-const handedOver = (question, preamble) => [
+// What the page's ask_agent answers once the talk service took the task.
+const ACCEPTED = /return '(Task accepted[^']*)'/.exec(fs.readFileSync(path.join(WEB, 'app.js'), 'utf8'))[1];
+const handedOver = (question, preamble, answer = ACCEPTED) => [
   ...asked(question),
   { role: 'assistant', content: preamble, tool_calls: [{ id: 'a1', type: 'function', function: { name: 'ask_agent', arguments: JSON.stringify({ task: 'Count this week\'s orders' }) } }] },
-  { role: 'tool', tool_call_id: 'a1', content: 'Task accepted; its result will come later in this call.' },
+  { role: 'tool', tool_call_id: 'a1', content: answer },
 ];
 
 describe('custom LLM: silence is answered without the model', () => {
@@ -525,9 +527,10 @@ describe('custom LLM: silence is answered without the model', () => {
     const still = await say(first);
     assert.equal(spoken(still), 'Всё ещё работаю над этим.');
     assert.equal(still.at(-1).choices[0].finish_reason, 'stop');
-    // Said once: the next silence is skipped.
+    // Said once: the next silence is skipped, also when the sentence was cut short.
     clock += 30_000;
     assert.ok(skipped(await say([...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: '...' }])));
+    assert.ok(skipped(await say([...first, { role: 'assistant', content: 'Всё ещё' }, { role: 'user', content: '...' }])));
     // In English after an English question.
     assert.equal(spoken(await say([...handedOver('How many orders this week?', 'Let me check.'), { role: 'user', content: '...' }])), 'Still working on it.');
     // A finished task is no reason to speak.
@@ -543,14 +546,27 @@ describe('custom LLM: silence is answered without the model', () => {
     const events = eventsOf(await (await h.llm(h.request(handedOver('Сколько заказов?', 'Секунду, уточню.'), { tools: [ASK_AGENT, SKIP_TURN] }))).text());
     assert.deepEqual(events.map((e) => e.choices[0].finish_reason), [null, 'stop']);
     assert.ok(!events.some((e) => e.choices[0].delta.content || e.choices[0].delta.tool_calls));
-    // After a skip_turn there is nothing to say either.
+    // After a skip_turn there is nothing to say either, and no second skip.
     const skippedTurn = [...asked('Подожди секунду'), { role: 'assistant', content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'skip_turn', arguments: '{"reason":"asked to wait"}' } }] }, { role: 'tool', tool_call_id: 's1', content: 'ok' }];
-    assert.ok(!eventsOf(await (await h.llm(h.request(skippedTurn, { tools: [ASK_AGENT, SKIP_TURN] }))).text()).some((e) => e.choices[0].delta.content));
+    const afterSkip = eventsOf(await (await h.llm(h.request(skippedTurn, { tools: [ASK_AGENT, SKIP_TURN] }))).text());
+    assert.deepEqual(afterSkip.map((e) => e.choices[0].finish_reason), [null, 'stop']);
+    assert.ok(!afterSkip.some((e) => e.choices[0].delta.content || e.choices[0].delta.tool_calls));
     assert.equal(proxy.seen.length, 0);
-    // A hand-over without a preamble still gets its words from the model.
-    const bare = handedOver('Сколько заказов?', null);
-    await (await h.llm(h.request(bare, { tools: [ASK_AGENT, SKIP_TURN] }))).text();
-    assert.equal(proxy.seen.length, 1);
+    // The model is asked when the talker still owes words:
+    const owed = [
+      // a hand-over without a preamble;
+      handedOver('Сколько заказов?', null),
+      // a hand-over that failed: the caller must hear it, or wait for a result that never comes;
+      handedOver('Сколько заказов?', 'Секунду, уточню.', 'The task could not be handed over right now.'),
+      // the caller spoke after the hand-over;
+      [...handedOver('Сколько заказов?', 'Секунду, уточню.').slice(0, -1), { role: 'user', content: 'И ещё вопрос' }, handedOver('Сколько заказов?', 'Секунду, уточню.').at(-1)],
+      // a face shown with an interjection: the substance comes after it.
+      [...asked('⟦result:t1⟧'), { role: 'assistant', content: 'Ого!', tool_calls: [{ id: 'e1', type: 'function', function: { name: 'show_emotion', arguments: '{"emotion":"shocked"}' } }] }, { role: 'tool', tool_call_id: 'e1', content: 'Shown.' }],
+    ];
+    for (const [i, messages] of owed.entries()) {
+      await (await h.llm(h.request(messages, { tools: [ASK_AGENT, SKIP_TURN] }))).text();
+      assert.equal(proxy.seen.length, i + 1, `case ${i}`);
+    }
   });
 
   test('silence plumbing never reaches the model or the transcript, and does not switch the language', async (t) => {

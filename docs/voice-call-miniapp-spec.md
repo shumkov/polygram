@@ -452,9 +452,13 @@ identity to the system prompt, so the talker prompt states who it is.
    answer if the agent offers no `skip_turn`), except once: when a task has
    been pending for 25 s or more and "Всё ещё работаю над этим." / "Still
    working on it." (the language of the caller's last words) was not said
-   since the caller last spoke, it says that. A request that ends on the
-   result of a `skip_turn`, or of `ask_agent` / `show_emotion` when the talker
-   already spoke with that call, gets an empty answer: one preamble, not two.
+   since the caller last spoke (also when it was cut short), it says that. A
+   request that ends on the result of a `skip_turn`, or on an `ask_agent`
+   hand-over the page accepted ("Task accepted…") when the talker said its
+   preamble with it, gets an empty answer: one preamble, not two. The model
+   still answers when nothing was said with the call, when the hand-over
+   failed (the caller must hear it), when the caller spoke since, and after
+   `show_emotion` alone (an interjection is followed by its substance).
 4. Rewrite (a whitelist; everything else ElevenLabs sent is dropped):
    - `model` = `POLYGRAM_TALK_LLM_MODEL` (default `claude-haiku-5-5`),
      `stream: true`, `reasoning_effort: "none"`, `max_tokens: 1024` (room for
