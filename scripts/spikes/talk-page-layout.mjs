@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // Layout check of the voice call page in headless Chrome at phone sizes,
-// portrait and landscape. For each size it opens the page the way Telegram
-// does (initData in the hash), lets the call start against a stub voice
-// client (by itself, else with a tap of the orb; the result says which),
-// drives the stage at full voice level as the user and as the agent (with
-// --persona, also with a task open), and checks that:
+// portrait and landscape, and in Telegram Desktop's 480×800 Mini App frame.
+// For each size it opens the page the way Telegram does (initData in the
+// hash), lets the call start against a stub voice client (by itself, else
+// with a tap of the orb; the result says which), drives the stage at full
+// voice level as the user and as the agent (with --persona, also with a
+// task open), and checks that:
 //   - nothing the stage draws touches the canvas edge (a hard cut-off line);
-//   - the canvas (and the persona's portal) lies inside the viewport, with
-//     no horizontal scroll;
-//   - the stage, the status line and an open task's chip sit above the
-//     call buttons;
-//   - with --persona, the persona replaced the orb.
-// A screenshot of each size goes to --out (with --persona: the working face).
+//   - the canvas (and the persona's sticker) lies inside the viewport, and
+//     the page does not scroll either way;
+//   - the stage ends above the status line, and the stage, the status line
+//     and an open task's chip sit above the call buttons;
+//   - with --persona, the persona replaced the orb and a voice draws waves.
+// Screenshots go to --out: talk-<size>.png at the end, and with --persona
+// one per state (talk-<size>-user.png, -agent.png, -working.png).
 //
 // Not run by `npm test`: it needs a local Chrome (Playwright's
 // chrome-headless-shell works). No network: the page, its API and the
@@ -33,6 +35,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const { loadPersona } = createRequire(import.meta.url)('../../lib/talk/persona.js');
 const SIZES = [[320, 568], [360, 740], [390, 844], [414, 896], [430, 932]];
+// Telegram Desktop opens a Mini App in a 480×800 window.
+const DESKTOP = { width: 480, height: 800, deviceScaleFactor: 2, mobile: false };
 const SAMPLE_MS = 1500;
 const MAX_EDGE_ALPHA = 4;
 
@@ -63,7 +67,8 @@ const STUB_SDK = `
 window.ElevenLabsClient = { Conversation: { async startSession(options) {
   window.__mode = 'listening';
   window.__tools = options.clientTools;
-  window.__setMode = (mode) => { window.__mode = mode; options.onModeChange && options.onModeChange({ mode }); };
+  // 'silent': listening with no voice on either side.
+  window.__setMode = (mode) => { window.__mode = mode; options.onModeChange && options.onModeChange({ mode: mode === 'silent' ? 'listening' : mode }); };
   setTimeout(() => options.onConnect && options.onConnect({ conversationId: 'stub' }), 0);
   return {
     endSession: async () => {},
@@ -152,51 +157,60 @@ function cdp(wsUrl) {
   });
 }
 
-// Runs in the page: waits for the live call, drives both voice modes at full
-// level and measures the canvas border and the layout.
-const PAGE_CHECK = `(async () => {
+// Run in the page, one step at a time so a screenshot can follow each state.
+// START waits for the live call (tapping the orb if it did not start by
+// itself); STATE(name) drives one state and samples the canvas border for a
+// while; MEASURE reads the layout.
+const PAGE_START = `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const isLive = () => !document.getElementById('end').disabled;
   for (let i = 0; i < 40 && !isLive(); i += 1) await wait(50);
-  let started = isLive() ? 'auto' : 'no';
-  if (!isLive()) {
-    document.getElementById('orbButton').click();
-    for (let i = 0; i < 60 && !isLive(); i += 1) await wait(50);
-    if (isLive()) started = 'tap';
+  if (isLive()) return 'auto';
+  document.getElementById('orbButton').click();
+  for (let i = 0; i < 60 && !isLive(); i += 1) await wait(50);
+  return isLive() ? 'tap' : 'no';
+})()`;
+
+const pageState = (name, ms) => `(async () => {
+  window.__edgeAlpha = window.__edgeAlpha || 0;
+  window.__frames = window.__frames || 0;
+  window.__painted = window.__painted || {};
+  window.__painted[${JSON.stringify(name)}] = 0;
+  if (${JSON.stringify(name)} === 'working') {
+    window.__setMode && window.__setMode('silent');
+    if (window.__tools) await window.__tools.ask_agent({ task: 'Check the orders', label: 'Checking this week\\u2019s orders' });
+  } else if (window.__setMode) {
+    window.__setMode(${JSON.stringify(name === 'user' ? 'listening' : 'speaking')});
   }
   const canvas = document.getElementById('orb');
   const g = canvas.getContext('2d');
-  let edgeAlpha = 0, frames = 0;
-  const sample = async (ms) => {
-    const until = performance.now() + ms;
-    while (performance.now() < until) {
-      await new Promise((r) => requestAnimationFrame(r));
-      const W = canvas.width, H = canvas.height;
-      for (const d of [g.getImageData(0, 0, W, 1), g.getImageData(0, H - 1, W, 1), g.getImageData(0, 0, 1, H), g.getImageData(W - 1, 0, 1, H)]) {
-        for (let k = 3; k < d.data.length; k += 4) if (d.data[k] > edgeAlpha) edgeAlpha = d.data[k];
-      }
-      frames += 1;
+  const until = performance.now() + ${ms};
+  while (performance.now() < until) {
+    await new Promise((r) => requestAnimationFrame(r));
+    const W = canvas.width, H = canvas.height;
+    for (const d of [g.getImageData(0, 0, W, 1), g.getImageData(0, H - 1, W, 1), g.getImageData(0, 0, 1, H), g.getImageData(W - 1, 0, 1, H)]) {
+      for (let k = 3; k < d.data.length; k += 4) if (d.data[k] > window.__edgeAlpha) window.__edgeAlpha = d.data[k];
     }
-  };
-  for (const mode of ['listening', 'speaking']) {
-    if (window.__setMode) window.__setMode(mode);
-    await sample(${SAMPLE_MS});
+    window.__frames += 1;
+    // How much of the canvas the stage paints (the waves, with a persona).
+    const all = g.getImageData(0, 0, W, H).data;
+    let painted = 0;
+    for (let k = 3; k < all.length; k += 16) if (all[k] > 8) painted += 1;
+    window.__painted[${JSON.stringify(name)}] = Math.max(window.__painted[${JSON.stringify(name)}], painted / (all.length / 16));
   }
-  window.__setMode && window.__setMode('listening');
-  const persona = document.getElementById('orbButton').classList.contains('persona');
-  if (persona && window.__tools) {
-    await window.__tools.ask_agent({ task: 'Checking this week\\u2019s Shopify orders' });
-    await sample(600);
-  }
-  await wait(300);
+})()`;
+
+const PAGE_MEASURE = `(() => {
   const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; };
+  const persona = document.getElementById('orbButton').classList.contains('persona');
   const buttons = [...document.querySelectorAll('.bar .btn')].map(box);
   return JSON.stringify({
-    started, frames, edgeAlpha, persona,
+    frames: window.__frames || 0, edgeAlpha: window.__edgeAlpha || 0, persona, painted: window.__painted || {},
     viewport: { w: innerWidth, h: innerHeight },
     scrollWidth: document.documentElement.scrollWidth,
-    orb: box(canvas),
-    portal: persona ? box(document.getElementById('portal')) : null,
+    scrollHeight: document.documentElement.scrollHeight,
+    orb: box(document.getElementById('orb')),
+    sticker: persona ? box(document.getElementById('sticker')) : null,
     task: document.getElementById('task').hidden ? null : box(document.getElementById('task')),
     state: box(document.getElementById('state')),
     barTop: Math.min(...buttons.map((b) => b.top)),
@@ -208,13 +222,19 @@ function judge(m, expectPersona) {
   if (m.started === 'no') fails.push('the call did not go live');
   if (expectPersona && !m.persona) fails.push('the persona did not replace the orb');
   const inside = (b) => b.left >= 0 && b.top >= 0 && b.right <= m.viewport.w + 0.5 && b.bottom <= m.viewport.h + 0.5;
-  if (m.portal && !inside(m.portal)) fails.push(`portal outside the viewport ${JSON.stringify(m.portal)}`);
+  if (m.sticker && !inside(m.sticker)) fails.push(`sticker outside the viewport ${JSON.stringify(m.sticker)}`);
   if (m.edgeAlpha > MAX_EDGE_ALPHA) fails.push(`orb drawing touches the canvas edge (alpha ${m.edgeAlpha})`);
   if (m.orb.left < 0 || m.orb.top < 0 || m.orb.right > m.viewport.w + 0.5 || m.orb.bottom > m.viewport.h + 0.5) fails.push(`orb outside the viewport ${JSON.stringify(m.orb)}`);
   if (m.scrollWidth > m.viewport.w) fails.push(`horizontal overflow ${m.scrollWidth} > ${m.viewport.w}`);
+  if (m.scrollHeight > m.viewport.h) fails.push(`vertical overflow ${m.scrollHeight} > ${m.viewport.h}`);
+  if (m.orb.bottom > m.state.top + 0.5) fails.push(`the stage (bottom ${m.orb.bottom.toFixed(0)}) runs into the status line (top ${m.state.top.toFixed(0)})`);
   if (m.state.bottom > m.barTop + 0.5) fails.push(`orb and status (bottom ${m.state.bottom.toFixed(0)}) run under the buttons (top ${m.barTop.toFixed(0)})`);
   if (m.task && m.task.bottom > m.barTop + 0.5) fails.push(`task chip (bottom ${m.task.bottom.toFixed(0)}) runs under the buttons (top ${m.barTop.toFixed(0)})`);
   if (expectPersona && !m.task) fails.push('the task chip did not show while a task was open');
+  // With a persona the canvas holds only the waves: a voice must draw some.
+  for (const state of expectPersona ? ['user', 'agent'] : []) {
+    if (!(m.painted[state] > 0.05)) fails.push(`no waves while the ${state} spoke (${((m.painted[state] || 0) * 100).toFixed(1)}% painted)`);
+  }
   return fails;
 }
 
@@ -242,21 +262,33 @@ async function main() {
     const initData = 'user=%7B%22id%22%3A1%7D&auth_date=1&start_param=LAYOUT&hash=00';
     const base = `http://127.0.0.1:${server.address().port}/`;
     const hash = `#tgWebAppData=${encodeURIComponent(initData)}`;
-    const sizes = SIZES.flatMap(([w, h]) => [[w, h], [h, w]]);
-    for (const [w, h] of sizes) {
-      await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 3, mobile: true });
+    const sizes = [
+      ...SIZES.flatMap(([w, h]) => [[w, h], [h, w]]).map(([width, height]) => ({ width, height, deviceScaleFactor: 3, mobile: true })),
+      DESKTOP,
+    ];
+    const evaluate = async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value;
+    const shoot = async (file) => {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(out, file), Buffer.from(shot.data, 'base64'));
+    };
+    for (const metrics of sizes) {
+      const name = `${metrics.width}x${metrics.height}${metrics.mobile ? '' : '-desktop'}`;
+      await send('Emulation.setDeviceMetricsOverride', metrics);
       const loaded = browser.once('Page.loadEventFired');
       // A distinct query per size: a hash-only change would not reload.
-      await send('Page.navigate', { url: `${base}?size=${w}x${h}${hash}` });
+      await send('Page.navigate', { url: `${base}?size=${name}${hash}` });
       await loaded;
-      const { result } = await send('Runtime.evaluate', { expression: PAGE_CHECK, awaitPromise: true, returnByValue: true });
-      const m = JSON.parse(result.value);
-      const shot = await send('Page.captureScreenshot', { format: 'png' });
-      const file = path.join(out, `talk-${w}x${h}.png`);
-      fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+      const started = await evaluate(PAGE_START);
+      const states = persona ? ['user', 'agent', 'working'] : ['user', 'agent'];
+      for (const state of states) {
+        await evaluate(pageState(state, state === 'working' ? 900 : SAMPLE_MS));
+        if (persona) await shoot(`talk-${name}-${state}.png`);
+      }
+      const m = { started, ...JSON.parse(await evaluate(PAGE_MEASURE)) };
+      await shoot(`talk-${name}.png`);
       const fails = judge(m, !!persona);
       if (fails.length) failed += 1;
-      console.log(`${fails.length ? 'FAIL' : 'PASS'} ${w}x${h} start=${m.started}${persona ? ` persona=${m.persona}` : ''} frames=${m.frames} edgeAlpha=${m.edgeAlpha} orb=${Math.round(m.orb.right - m.orb.left)}px ${fails.join('; ')}`);
+      console.log(`${fails.length ? 'FAIL' : 'PASS'} ${name} start=${m.started}${persona ? ` persona=${m.persona}` : ''} frames=${m.frames} edgeAlpha=${m.edgeAlpha} stage=${Math.round(m.orb.right - m.orb.left)}px painted=${Object.entries(m.painted).map(([k, v]) => `${k}:${(v * 100).toFixed(1)}%`).join(',')} ${fails.join('; ')}`);
     }
   } finally {
     browser.close();
