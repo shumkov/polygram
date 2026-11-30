@@ -110,6 +110,41 @@ describe('call_end', () => {
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
   });
 
+  test('a call that ended for silence posts one short line in its chat, once; no other end posts anything', async (t) => {
+    // A forgotten call ends by itself after its silence; the person sees
+    // why in the chat. Nothing else: no transcript, no summary.
+    const f = fixture(t);
+    const callId = f.open(PRIVATE_CLI);
+    f.failSubmits(1);
+    await assert.rejects(f.service.end({ callId, transcript: TRANSCRIPT, reason: 'silence' }), (err) => err.code === 'VOICE_CALL_END_JOB_FAILED');
+    assert.deepEqual(f.sent.map((m) => [m.method, m.params.chat_id, m.params.text, m.params.message_thread_id]),
+      [['sendMessage', PRIVATE_CLI, 'Call ended after 10 minutes of silence.', undefined]]);
+    assert.equal(f.sent[0].meta.source, 'voice-call-silence');
+    // The talk service hands it over again: the line is not posted twice.
+    const out = await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'silence' });
+    assert.equal(out.jobSubmitted, true);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).end_reason, 'silence');
+    // The End button and every other reason post nothing.
+    for (const [i, reason] of ['page-end', 'idle', 'max-duration', 'voice-ended'].entries()) {
+      // A start token per link: a fresh one each time.
+      f.setNow(NOW + (i + 1) * 1000);
+      const other = f.open(DM);
+      await f.service.end({ callId: other, transcript: TRANSCRIPT, reason });
+    }
+    assert.equal(f.sent.length, 1);
+  });
+
+  test('the line follows the chat\'s setting, and a failed post does not hold the hand-over', async (t) => {
+    const f = fixture(t, { send: async () => { throw Object.assign(new Error('Forbidden'), { code: 403 }); } });
+    f.config.chats[DM].voiceCallSilenceEndS = 300;
+    const callId = f.open(DM);
+    const out = await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'silence' });
+    assert.equal(f.sent[0].params.text, 'Call ended after 5 minutes of silence.');
+    assert.equal(out.jobSubmitted, true, 'the transcript still reached the session');
+    assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
+  });
+
   test('once only: a repeat is a duplicate and submits nothing more', async (t) => {
     const f = fixture(t);
     const callId = f.open();
@@ -240,4 +275,11 @@ describe('the end job within the 32 KB job limit', () => {
     assert.deepEqual(tailWithin('aaaa\nbb\ncc', 9), { text: 'bb\ncc', cut: true });
     assert.deepEqual(tailWithin('x'.repeat(50), 10), { text: '', cut: true });
   });
+});
+
+test('the daemon gives the voice call service its Telegram sender, for the silence line', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'polygram.js'), 'utf8');
+  const at = src.indexOf('voiceCallService = createVoiceCallService({');
+  const block = src.slice(at, src.indexOf('});', at));
+  assert.match(block, /tg, bot, botName: BOT_NAME,/);
 });
