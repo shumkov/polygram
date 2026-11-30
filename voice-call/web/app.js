@@ -286,7 +286,8 @@
     try { data = await res.json(); } catch (e) { data = null; }
     if (!res.ok) {
       const code = (data && data.error) || `http-${res.status}`;
-      throw Object.assign(new Error(code), { code, status: res.status });
+      // A call the service ended says why (`reason`, and `minutes` for silence).
+      throw Object.assign(new Error(code), { code, status: res.status, reason: data && data.reason, minutes: data && data.minutes });
     }
     return data;
   }
@@ -461,7 +462,7 @@
         api('api/call/ping', { callId: s.callId }).catch((e) => {
           // The talk service no longer has the call (it restarted, or ended
           // the call): every further turn would go unanswered.
-          if (mine() && e && e.status === 404) finish('The call has ended.', undefined, 'gone');
+          if (mine() && e && e.status === 404) finish(L.endedMessage(e), undefined, 'gone');
         });
       }, PING_MS);
       render();
@@ -483,7 +484,7 @@
         .then(() => { if (mine()) lostLine(); })
         .catch((e) => {
           if (!mine()) return;
-          if (e && e.status === 404) finish('The call has ended.', undefined, 'gone');
+          if (e && e.status === 404) finish(L.endedMessage(e), undefined, 'gone');
           else lostLine();
         });
     };
