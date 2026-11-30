@@ -255,6 +255,17 @@ describe('persona', () => {
     assert.equal(look({ level: 1, reducedMotion: true }).wave, null, 'no waves spread with reduced motion');
   });
 
+  test('with reduced motion the quiet glows hold steady instead of pulsing', () => {
+    for (const state of [{}, { working: true }]) {
+      const strengths = new Set([0, 0.4, 1.1, 2.5].map((t) => L.personaLook({ ...state, level: 0, t, reducedMotion: true }).strength));
+      assert.equal(strengths.size, 1, JSON.stringify(state));
+    }
+    // The working glow still reads stronger than the calm one.
+    const calm = L.personaLook({ level: 0, t: 1, reducedMotion: true });
+    const working = L.personaLook({ working: true, level: 0, t: 1, reducedMotion: true });
+    assert.ok(working.strength > calm.strength);
+  });
+
   test('the sticker stands free: no circle, no disc, the whole image centred in its box', () => {
     const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
     assert.doesNotMatch(css, /\.portal/);

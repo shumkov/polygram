@@ -252,7 +252,8 @@
    * colour and grows with the level; with nobody speaking it is faint and
    * slow (calm), or gold with a shimmer while a task is open. Only the
    * agent's voice moves the sticker (breathing scale, bob, vibration), in
-   * proportion to its level; nothing moves or spreads with reduced motion.
+   * proportion to its level; with reduced motion nothing moves, spreads or
+   * pulses.
    */
   function personaLook({ speaking, userTalking, working, level, t, reducedMotion }) {
     const lv = Math.max(0, Math.min(1, level || 0));
@@ -260,8 +261,9 @@
     let strength;
     if (speaking) { tone = 'agent'; strength = 0.3 + 0.7 * lv; }
     else if (userTalking && lv > VOICE_LEVEL) { tone = 'user'; strength = 0.3 + 0.7 * lv; }
-    else if (working) { tone = 'working'; strength = 0.42 + 0.16 * Math.sin(t * 3); }
-    else { tone = 'calm'; strength = 0.2 + 0.06 * Math.sin(t * 1.2); }
+    // The quiet glows pulse slowly; with reduced motion they hold steady.
+    else if (working) { tone = 'working'; strength = 0.42 + (reducedMotion ? 0 : 0.16 * Math.sin(t * 3)); }
+    else { tone = 'calm'; strength = 0.2 + (reducedMotion ? 0 : 0.06 * Math.sin(t * 1.2)); }
     const moving = speaking && !reducedMotion && lv > STILL_LEVEL;
     let wave = null;
     if (!reducedMotion && lv > VOICE_LEVEL) wave = speaking ? 'agent' : userTalking ? 'user' : null;
