@@ -251,6 +251,9 @@ describe('a GPT-Live call in progress', () => {
     await waitFor(() => conn.messages.some((m) => m.type === 'response.create'));
     const output = conn.messages.find((m) => m.type === 'response.item.create');
     assert.deepEqual(JSON.parse(output.item.output), { status: 'started', taskId: 't1', note: 'The result comes later in this call.' });
+    // The service polls GPT-Live's task itself (its page does not), and
+    // each pending answer keeps the task holding a silent call open.
+    await waitFor(() => h.registry.get(CALL_ID).tasks.get('t1').lastPolledAt > 0, 6000);
     state = { state: 'done', result: '14 новых заказов, два оптовых из Бангкока.' };
     await waitFor(() => conn.messages.some((m) => m.type === 'session.commentary.append'), 6000);
     const append = conn.messages.find((m) => m.type === 'session.commentary.append');

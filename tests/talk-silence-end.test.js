@@ -21,13 +21,15 @@ function fixture({ silenceEndS = 600 } = {}) {
   const registry = createCallRegistry({ now: () => t, onDrop: (call, reason) => dropped.push(reason) });
   const call = registry.open(CALL_ID, { silenceEndS });
   // The page's heartbeat every 30 s: the call stays open, but is not heard.
-  const advance = (ms) => {
+  // `each` runs at every step (a task's status poll, say).
+  const advance = (ms, each = () => {}) => {
     const until = t + ms;
     while (t < until) {
       t = Math.min(until, t + 30_000);
       registry.touch(registry.get(CALL_ID));
+      each(t);
+      registry.sweep();
     }
-    registry.sweep();
   };
   return { registry, call, dropped, advance, now: () => t };
 }
@@ -57,8 +59,10 @@ describe('silence end', () => {
 
   test('a pending task holds the call open; once it settles the ten minutes start again', () => {
     const f = fixture();
-    f.call.tasks.set('t1', { state: 'pending' });
-    f.advance(25 * MIN);
+    const task = { state: 'pending', submittedAt: f.now(), lastPolledAt: f.now() };
+    f.call.tasks.set('t1', task);
+    // Its status is polled all along (every 2 s on both engines).
+    f.advance(25 * MIN, (t) => { task.lastPolledAt = t; });
     assert.deepEqual(f.dropped, [], 'the agent is still working');
     f.call.tasks.get('t1').state = 'done';
     f.registry.heard(f.call);
@@ -70,9 +74,20 @@ describe('silence end', () => {
 
   test('a pending task does not lift the 60-minute cap', () => {
     const f = fixture();
-    f.call.tasks.set('t1', { state: 'pending' });
-    f.advance(60 * MIN);
+    const task = { state: 'pending', submittedAt: f.now(), lastPolledAt: f.now() };
+    f.call.tasks.set('t1', task);
+    f.advance(60 * MIN, (t) => { task.lastPolledAt = t; });
     assert.deepEqual(f.dropped, ['max-duration']);
+  });
+
+  test('a pending task nobody has polled for a minute no longer holds the call', () => {
+    // The page stopped polling (its poll failed and it gave the task up), or
+    // the daemon keeps refusing the status: the service's copy would stay
+    // pending forever and hold a forgotten call to the 60-minute cap.
+    const f = fixture();
+    f.call.tasks.set('t1', { state: 'pending', submittedAt: f.now(), lastPolledAt: f.now() });
+    f.advance(10 * MIN);
+    assert.deepEqual(f.dropped, ['silence']);
   });
 
   test('0 turns it off; another value is the chat\'s own', () => {
