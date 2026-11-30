@@ -330,6 +330,25 @@ describe('real tasks through the daemon', () => {
     assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body, { state: 'lost' });
   });
 
+  test('a pending task\'s progress reaches the page, its seconds counted on between polls; api/call/tasks lists the pending ones', async (t) => {
+    let clock = 1_000_000;
+    let state = { state: 'pending', progress: { label: 'Reading files', elapsedS: 5 } };
+    const h = await harness(t, { stub: false, now: () => clock, daemon: { taskStatus: () => state } });
+    await h.start();
+    await h.post('/api/task', { callId: CALL_ID, task: 'orders' });
+    await h.post('/api/task', { callId: CALL_ID, task: 'refunds' });
+    assert.deepEqual((await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body,
+      { state: 'pending', progress: { label: 'Reading files', elapsedS: 5 } });
+    // GPT-Live's page polls the call's list; the service keeps the tasks fresh.
+    clock += 3_000;
+    assert.deepEqual((await h.post('/api/call/tasks', { callId: CALL_ID }).then(h.json)).body,
+      { tasks: [{ taskId: 't1', progress: { label: 'Reading files', elapsedS: 8 } }, { taskId: 't2' }] });
+    state = { state: 'done', result: 'Twelve.' };
+    await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' });
+    assert.deepEqual((await h.post('/api/call/tasks', { callId: CALL_ID }).then(h.json)).body.tasks, [{ taskId: 't2' }]);
+    assert.equal((await h.post('/api/call/tasks', { callId: 'OtherCallIdOtherCallId' })).status, 404);
+  });
+
   test('30 tasks per call; an unknown call or task is 404', async (t) => {
     const h = await harness(t, { stub: false });
     await h.start();

@@ -97,6 +97,32 @@ describe('talk daemon client', () => {
     ]);
   });
 
+  test('a pending task\'s progress passes only as a short plain label and whole seconds', async (t) => {
+    // The page is public: whatever the daemon says beyond its fixed labels
+    // (a path, a command, a long text) is dropped here, not shown.
+    const options = fixture(t);
+    let progress = null;
+    await startDaemon(t, options, () => ({}), {
+      submit: () => ({ taskId: 't1' }),
+      status: () => ({ state: 'pending', progress }),
+      end: () => ({}),
+    });
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    const callId = 'AbCdEfGhIjKlMnOpQrStUv';
+    progress = { label: 'Reading files', elapsedS: 12, extra: 'dropped' };
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending', progress: { label: 'Reading files', elapsedS: 12 } });
+    progress = { label: 'Thinking…', elapsedS: 0 };
+    assert.deepEqual((await client.taskStatus({ callId, taskId: 't1' })).progress, { label: 'Thinking…', elapsedS: 0 });
+    for (const bad of [
+      { label: 'Reading /home/shumabit/.ssh', elapsedS: 1 }, { label: 'rm -rf /', elapsedS: 1 }, { label: 'x'.repeat(41), elapsedS: 1 },
+      { label: 'Reading files', elapsedS: -1 }, { label: 'Reading files', elapsedS: 1.5 }, { label: 'Reading files', elapsedS: 90_000 },
+      { label: 42, elapsedS: 1 }, 'Reading files', null,
+    ]) {
+      progress = bad;
+      assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending' }, JSON.stringify(bad));
+    }
+  });
+
   test('an unknown task state or a malformed task id is DAEMON_BAD_RESPONSE; a refusal keeps its code', async (t) => {
     const options = fixture(t);
     await startDaemon(t, options, () => ({}), {
