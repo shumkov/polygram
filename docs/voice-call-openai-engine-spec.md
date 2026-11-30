@@ -1,0 +1,249 @@
+# Voice call: OpenAI speech-to-speech engine (switchable) — spec
+
+Status: draft for review. Part of #170. Builds on phase 1 (0.62.0).
+
+## Problem
+
+Ivan compared our call with ChatGPT's voice mode: ChatGPT sounds far more
+natural. Ours is a cascade (speech → text → Claude Haiku → ElevenLabs TTS),
+so it reads text aloud. ChatGPT voice runs a native speech-to-speech model
+(GPT-Live-1.1 since 2026-10-15), which hears and speaks audio directly:
+intonation, laughter, hesitation, timing. Ivan (2026-11-29): add the GPT engine
+next to ours, switchable by a setting.
+
+## Scope
+
+- A second call engine, `openai`, beside `elevenlabs`, chosen per chat/topic by
+  `voiceCallEngine` (default `elevenlabs`). Same `/talk`, same page shell,
+  same tasks, transcript and private-chat limit.
+- Model: GPT-Live-1.1 with client delegation (OpenAI's "fast voice in front,
+  slow agent behind" mode). Fallback if Russian disappoints: gpt-realtime-2.1
+  with the same server-side setup.
+- Out of scope: speaker separation on this engine (later), persona emotions
+  (the orb/persona animates from audio levels only).
+
+## Facts (OpenAI docs, read 2026-11-29)
+
+- `POST /v1/live/sessions` (not the Realtime API). No ephemeral client token:
+  the page sends its SDP offer to our server; the server creates the session
+  with the API key and returns the SDP answer. Voice, model and delegation mode
+  are fixed for the session.
+- Client delegation: the model emits `session.delegation.created {id}` (no task
+  text); results go back with `session.commentary.append {delegation_id,
+  content}` (spoken, paraphrased, ≤500 tokens each) and silent context with
+  `session.thinking.append`. Backend work continues if the user interrupts.
+- Server sideband: `wss://api.openai.com/v1/live/sessions/{id}/attach` (replays
+  the last 3 s; dedupe by `event_id`).
+- Transcripts: `session.input_transcript.delta` / `session.output_transcript.delta`
+  with `start_ms`/`end_ms`; no turn ids.
+- Price: $0.05/min active, $0.02/min standby, plus 15 s on session create
+  (credited). ~$3/h vs ElevenLabs ~$4.8/h. Billed to the OpenAI API (not the
+  subscription).
+- Voices: presets (default `marin`); no Russian preset; Russian quality is
+  undocumented — must be auditioned.
+- No documented way to stop the page from sending events on the `oai-events`
+  data channel.
+
+## Design
+
+1. **Engine switch.** `voiceCallEngine: "elevenlabs" | "openai"` per chat/topic
+   (string override walk like `voiceCall`), surfaced in `call_validate`'s
+   answer; the page loads the matching client module. Default unchanged.
+2. **Session create (server).** `POST /talk/api/call/start` for an `openai`
+   chat also carries the page's SDP offer. polygram-talk validates the call as
+   today, then calls `POST /v1/live/sessions` with: model `gpt-live-1.1`, fixed
+   instructions (the talker prompt adapted for speech: persona, languages,
+   delegate rule, result rule, never end the call), voice (config
+   `voiceCallOpenAI.voice`, default to be chosen by audition), `delegation:
+   {type:"client", acknowledgement_delay_ms: 800}`. Returns the SDP answer. The
+   API key (file, per-call read, header only, `redirect:'error'`) and the config
+   never reach the page.
+3. **Sideband (server).** Right after creation the service attaches to
+   `/attach` and owns everything except audio:
+   - transcript: groups input/output deltas into turns (by gaps in `end_ms`),
+     keeps the call history for the chat transcript and `call_end`;
+   - delegation: on `session.delegation.created`, builds a self-contained task
+     from the last user turn(s) and the model's last words, submits it through
+     the existing `call_submit`; sends `thinking.append` ("working on it") and,
+     when `call_status` is done, `commentary.append` with the speech-form result
+     (the gist rule: top items, how many more, details in the chat);
+   - limits: 60-min cap, idle end, per-call delegation cap; ends the session
+     with the call.
+4. **Page.** A small `openai-engine.js`: getUserMedia once (auto-start as
+   today), RTCPeerConnection, offer → `call/start`, play remote audio, orb/
+   persona from WebAudio analyser levels of the local and remote tracks. It
+   ignores data-channel events except for UI state (speaking/listening); it
+   never sends events. Mitigation for the unlockable channel: the server
+   watches the sideband and ends the session on any client-originated
+   `session.update`-like change it did not make. (Try first: omit the data
+   channel from the page's offer; if Live accepts that, the page cannot send
+   events at all.)
+5. **Pause timing.** GPT-Live has no "speak at next pause" control. Send the
+   result as commentary with the instruction "deliver new results when the
+   user finishes speaking; never talk over them"; measure in real calls.
+6. **Russian audition first.** Before building the page, a probe script
+   (`scripts/talk-openai-probe.js`) creates a Live session over WebSocket,
+   feeds two recorded RU/EN utterances, and saves the spoken answers for Ivan
+   to hear with 2–3 voices. Ivan picks or rejects; rejection → fallback model.
+
+## Alternatives rejected
+
+- gpt-realtime-2.1 as the first choice: a full agent model billed per token,
+  no native delegation; pause timing would be ours. Kept as fallback.
+- Ephemeral token in the page: Live has none; Realtime's token does not lock
+  instructions or tools.
+- Running tools in the page: the key, prompts and results would cross the
+  page; sideband keeps them server-side.
+
+## Failure modes
+
+| Failure | Behaviour |
+|---|---|
+| OpenAI key missing/invalid, quota | `call/start` fails with a clear code; page says so. |
+| Sideband attach fails | End the session (no tasks/transcript without it). |
+| Result never delivered (user keeps talking) | Retry commentary at the next silence; still in the chat. |
+| Page sends events | Server ends the session (or impossible if no data channel). |
+| Russian quality poor | Ivan keeps `elevenlabs`; engine stays available for English. |
+
+## Security, privacy, cost
+
+- OpenAI key in a 0600 file, own project key with a spending limit; never in
+  env, URL, logs or the page.
+- Audio and transcripts go to OpenAI (API data not used for training by
+  default; abuse logs 30 days).
+- Same private-chat limit and prompt-only task protection Ivan accepted.
+- ~$3/h of talk billed to OpenAI.
+
+## Verification plan
+
+1. Probe: RU/EN audition files for Ivan (paid, small: a few minutes).
+2. Unit: engine switch resolution; session-create request shape (no key in
+   URL, fixed config); transcript grouping from deltas; delegation → task →
+   commentary flow with a fake sideband; limits; page module with fakes.
+3. Real call on Ivan's phone: naturalness, Russian, interruption, a task
+   round trip with the result spoken at a pause, transcript in the chat.
+
+## Review corrections (2026-11-29, binding over the sections above)
+
+1. **Russian is not a supported GPT-Live language.** The Live guide lists
+   English, Portuguese, Spanish, German, French, Hindi, Japanese, Korean. The
+   audition is therefore a hard gate before any engine code, and it covers both
+   GPT-Live-1.1 and gpt-realtime-2.1 (a separate engine: `/v1/realtime/calls`,
+   `function_call`, token billing $32/$64 per 1M audio tokens, mini $10/$20).
+2. **Pricing:** $0.05/min active, $0.02/min standby, billed per second; no
+   session-create surcharge. Standby only with `wake_policy:{type:"speech",
+   idle_timeout_s}`; the probe checks that a result appended in standby is
+   still spoken.
+3. **No "working on it" thinking append:** any append cancels pending
+   automatic acknowledgements. Rely on `acknowledgement_delay_ms`.
+4. **Task source:** `delegation.created` carries no task text. Use Responses
+   delegation with a function tool `ask_agent({task})`: the model writes the
+   task as arguments (seen on the sideband in `response.output_item.done`); the
+   server runs `call_submit` and answers with `function_call_output`
+   `{taskId}` + `response.create`; later results go out as
+   `commentary.append` with `delegation_id: null`. Fallback if that mode does
+   not fit: client delegation plus one Haiku extraction call per delegation
+   (`{action: new|status|none, task}`).
+5. **Data channel:** no watchdog (client events are not mirrored to the
+   sideband). Try omitting the data channel from the page's offer; if Live
+   rejects that, accept the risk (operator-only page; the mic already gives
+   equal control). The page drives its UI from analyser levels only.
+6. **Lifecycle:** every call end sends `session.close` over the sideband; a
+   talk-service restart closes open sessions on start (session ids persisted in
+   the state directory); the page closes its peer on a "gone" ping; sideband
+   re-attach with `event_id` dedupe.
+7. **Pause timing on the server:** result delivered when ≥600 ms passed since
+   the last input transcript delta and output audio has stopped (port of the
+   page's canDeliver).
+8. **Reuse:** daemon client, call registry, start limits, key-file pattern,
+   finaliser turn shape, page shell (launch, api, ping, orb/persona). Context
+   from `buildCallContext` goes in as startup history, not instructions.
+   Results use the existing gist rule within 500 tokens.
+9. **Cut for v1:** per-call delegation cap (daemon caps tasks) and per-topic
+   engine resolution (calls are private-chat only); voice `marin` until the
+   audition picks one.
+
+## Implementation (2026-11-30, after the audition)
+
+Ivan auditioned GPT-Live-1.1 on 2026-11-30: Russian works in practice, so the
+engine is GPT-Live-1.1 with voice `marin`. This section records the API
+facts the code relies on (OpenAI's Live reference and guides, read
+2026-11-30) and where the build differs from the sections above.
+
+### API facts
+
+- `POST /v1/live/sessions` takes JSON `{ session, transport: { type:
+  "webrtc", sdp } }` and answers 201 `{ session: { id }, transport: { sdp } }`.
+  Creating a WebRTC session bills 15 s up front, credited once it runs.
+- `session.client.data_channel.allowed_client_events: []` and
+  `allowed_server_events: []` lock the page's data channel: an empty list
+  allows nothing; the sideband is not affected. This is the documented
+  control the "Facts" section said was missing.
+- Responses delegation: `delegation: { type: "responses", responses: {
+  model, instructions, tools, tool_choice, parallel_tool_calls, reasoning,
+  max_output_tokens } }`. Backend events reach the sideband as
+  `response.event` envelopes `{ delegation_id, event }`; a finished function
+  call is the nested `response.output_item.done` whose `item` is a
+  `function_call` with `call_id`, `name` and `arguments`. The answer is
+  `response.item.create` with a `function_call_output`, then `response.create`.
+- `session.commentary.append` takes `delegation_id: null` (a non-null id is
+  refused with Responses delegation) and at most 500 tokens; it is
+  acknowledged by `session.commentary.appended` with `client_event_id`.
+- Standby: `wake_policy: { type: "speech" }` plus `idle_timeout_s` (5–60);
+  the sideband gets `session.paused` / `session.resumed`. With a wake policy
+  the model waits for speech, so it does not greet first.
+- The sideband reflects output audio (`session.output_audio.delta`, PCM16
+  24 kHz, with `start_ms`/`end_ms`) and input audio; it replays the last
+  3 s on attach, and replayed events keep their `event_id`.
+- Startup `input`: at most 128 messages and 8,192 tokens together.
+- `session.closed` carries `reason` (`close_requested`, `expired`,
+  `content`, `remote_hangup`, `connection_lost`) and final usage.
+
+### Build
+
+- **Backend model:** `gpt-6-luna`, reasoning `none`, `tool_choice: "auto"`,
+  no parallel tool calls. It is the cheapest model the Live guides name
+  ($0.10 / $0.50 per 1M tokens) and its only job is to call `ask_agent`.
+  `POLYGRAM_TALK_OPENAI_BACKEND_MODEL` overrides it.
+- **Two-step start.** The page learns the engine from `call/start`, so it
+  cannot send its offer there. `call/start` answers `{ engine: "openai",
+  callId }`; the page then posts its offer to `call/connect`, which creates
+  the Live session, attaches the sideband and returns the answer. A call
+  with no Live session yet is still "not started" (its link works again).
+  A call gets two session creates at most (each bills 15 s up front).
+- **Data channel.** The page's first offer has no data channel. If Live
+  refuses the offer (HTTP 400), `call/connect` answers `offer-rejected`
+  and the page retries once with one. Either way the session locks the
+  channel with the empty allowlists above, and the page never reads it.
+- **Settings.** Per chat, then bot, then `defaults`: `voiceCallEngine`
+  (`elevenlabs` | `openai`) and `voiceCallOpenAI: { voice, idleTimeoutS }`
+  (`marin`, 60). `idleTimeoutS: 0` keeps inference active after the first
+  wake, in case results appended in standby turn out not to be spoken. An
+  unknown value refuses the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
+- **Pause timing** on the server: a result goes out when 600 ms have passed
+  since Ivan's last voiced reflected input audio or input transcript delta
+  and since the last voiced reflected output audio or output transcript
+  delta, and not before the previous
+  result was acknowledged and had 1.5 s to start. A refused append is
+  retried at the next pause, at most three times.
+- **Transcript** for `call_end`: input and output deltas grouped into turns
+  by speaker and a gap of 1.5 s on the session timeline, plus task and
+  result lines; the finaliser is unchanged.
+- **Lifecycle.** The sideband re-attaches with backoff and drops replayed
+  events by `event_id`. A call end sends `session.close` and waits up to
+  5 s for `session.closed`; a session the sideband cannot reach is closed
+  with `POST /v1/live/sessions/{id}/hangup`, and one that will not close is
+  tried again twice within about a minute. At service stop the wait is 2 s
+  and one hangup, so it fits the 8 s stop. Session ids are saved in
+  `<state dir>/openai-sessions/` until closed, and closed on the next start
+  (so the engine needs the state directory). A call that ends while its
+  session is being created gets the session closed once it exists. A
+  `session.closed` from OpenAI ends the call.
+- **Page:** a reply the WebView will not play without a tap asks for one;
+  End while connecting releases the microphone at once and cancels
+  `call/connect`; a lost peer asks the service before saying the
+  connection was lost; no Captions button.
+- **Probe:** `scripts/talk-openai-probe.js` opens a WebSocket session with
+  the engine's own configuration and sideband code, speaks a short audio or
+  text prompt, and checks that `ask_agent` runs, its stub result is spoken,
+  and the session closes with usage.

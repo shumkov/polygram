@@ -12,6 +12,13 @@
  * one the phone killed. The End button or leaving the app ends the call (or
  * the talk service's limits do); the talker never does.
  *
+ * A chat on OpenAI's GPT-Live (call/start answers engine "openai") takes
+ * another path after the microphone: openai-engine.js sends the page's
+ * WebRTC offer through api/call/connect and plays the reply. Tasks, results
+ * and the transcript then run on the talk service's own connection, so the
+ * page has no tools, no task chip and no captions; the screen follows the
+ * audio levels.
+ *
  * The page shows the bot's persona (persona/persona.json, served by the
  * talk service when the bot has one) or, without it, the orb.
  *
@@ -98,6 +105,8 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
+    // GPT-Live: the abort for a start in progress, and a reply waiting for a tap.
+    abort: null, audioBlocked: false,
     // What the talker last showed with show_emotion, when it last spoke, and
     // when the user's latest turn started (it ends the previous emotion).
     emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
@@ -218,6 +227,7 @@
       credentials: 'omit',
       cache: 'no-store',
       keepalive: !!(opts && opts.keepalive),
+      signal: (opts && opts.signal) || undefined,
     });
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
@@ -402,9 +412,50 @@
       // The user left while the session was connecting.
       if (document.visibilityState === 'hidden') leftApp('hidden');
     };
+    const gptLive = started.engine === 'openai';
+    // GPT-Live: no captions on this engine, so no captions button.
+    el.captions.hidden = gptLive;
+    const onDisconnect = (details) => {
+      if (!mine()) return;
+      const lostLine = () => finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected');
+      if (!gptLive) { lostLine(); return; }
+      // The talk service ends a GPT-Live call by closing its session, which
+      // the peer sees as a lost connection: ask the service first.
+      api('api/call/ping', { callId: started.callId })
+        .then(() => { if (mine()) lostLine(); })
+        .catch((e) => {
+          if (!mine()) return;
+          if (e && e.status === 404) finish('The call has ended.', undefined, 'gone');
+          else lostLine();
+        });
+    };
+    const onModeChange = ({ mode }) => {
+      if (!mine()) return;
+      s.mode = mode;
+      if (mode === 'speaking') s.thinkingSince = null;
+      render();
+    };
+    // Aborted when the call ends while GPT-Live connects: the microphone and
+    // the peer go at once, and the pending call/connect is cancelled.
+    const Abort = window.AbortController;
+    const abort = gptLive && Abort ? new Abort() : null;
+    s.abort = abort;
+    const onAudioBlocked = () => {
+      if (!mine()) return;
+      s.audioBlocked = true;
+      notice(`Tap the screen to hear ${el.name.textContent}.`);
+    };
     let conversation;
     try {
-      conversation = await window.ElevenLabsClient.Conversation.startSession({
+      conversation = gptLive ? await window.TalkOpenAI.startSession({
+        mic,
+        connect: async (sdp) => (await api('api/call/connect', { callId: started.callId, sdp }, { signal: abort && abort.signal })).answer,
+        signal: abort ? abort.signal : undefined,
+        onConnect: goLive,
+        onDisconnect,
+        onModeChange,
+        onAudioBlocked,
+      }) : await window.ElevenLabsClient.Conversation.startSession({
         conversationToken: started.conversationToken,
         connectionType: 'webrtc',
         // ElevenLabs gets the call's callRef, never the callId the page's
@@ -414,14 +465,9 @@
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
         clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
         onConnect: goLive,
-        onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected'); },
+        onDisconnect,
         onError: (message) => { if (mine() && s.phase !== 'live') notice(String(message || 'Voice connection failed.')); },
-        onModeChange: ({ mode }) => {
-          if (!mine()) return;
-          s.mode = mode;
-          if (mode === 'speaking') s.thinkingSince = null;
-          render();
-        },
+        onModeChange,
         onMessage: ({ message, role }) => {
           if (!mine()) return;
           addCaption(role, message);
@@ -440,10 +486,13 @@
       finish('Could not start the voice session. Try again.', undefined, 'start-failed');
       return;
     }
-    stopStream(mic);
+    // GPT-Live sends the page's own stream for the whole call; ElevenLabs
+    // opened one of its own.
+    if (!gptLive) stopStream(mic);
     if (!mine()) { conversation.endSession().catch(() => {}); return; }
     s.conversation = conversation;
-    goLive();
+    // GPT-Live goes live when media flows (its onConnect).
+    if (!gptLive) goLive();
   }
 
   // Ends the call. 'idle' instead of 'ended' is the automatic start
@@ -458,6 +507,8 @@
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
     if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
+    if (s.abort) { s.abort.abort(); s.abort = null; }
+    s.audioBlocked = false;
     s.pending.clear();
     s.ready = [];
     s.thinkingSince = null;
@@ -500,6 +551,15 @@
 
   el.orbButton.addEventListener('click', () => startCall());
   el.end.addEventListener('click', () => endCall('end-button'));
+  // A GPT-Live reply the WebView would not play before a tap: any tap on
+  // the screen plays it.
+  document.addEventListener('click', () => {
+    if (!s.audioBlocked || !s.conversation || !s.conversation.resumeAudio) return;
+    const attempt = s.attempt;
+    s.conversation.resumeAudio().then((playing) => {
+      if (playing && s.attempt === attempt) { s.audioBlocked = false; notice(''); }
+    });
+  });
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;

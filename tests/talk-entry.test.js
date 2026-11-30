@@ -40,6 +40,8 @@ test('polygram-talk refuses to start without a valid bot, key file path, agent i
     [{ ...VALID, POLYGRAM_TALK_LLM_SECRET_FILE: '/x/s', POLYGRAM_TALK_CLIPROXY_CONFIG: 'proxy.json' }, /POLYGRAM_TALK_CLIPROXY_CONFIG/],
     [{ ...VALID, POLYGRAM_TALK_LLM_MODEL: 'claude haiku; rm' }, /POLYGRAM_TALK_LLM_MODEL/],
     [{ ...VALID, POLYGRAM_TALK_STATE_DIR: 'state' }, /POLYGRAM_TALK_STATE_DIR must be an absolute path/],
+    [{ ...VALID, POLYGRAM_TALK_OPENAI_KEY_FILE: 'openai.key' }, /POLYGRAM_TALK_OPENAI_KEY_FILE must be an absolute path/],
+    [{ ...VALID, POLYGRAM_TALK_OPENAI_KEY_FILE: '/x/openai.key', POLYGRAM_TALK_OPENAI_BACKEND_MODEL: 'gpt 6; rm' }, /POLYGRAM_TALK_OPENAI_BACKEND_MODEL/],
   ];
   for (const [env, reason] of cases) {
     const out = run(env);
@@ -68,10 +70,33 @@ test('polygram-talk listens on POLYGRAM_TALK_HOST, 127.0.0.1 by default', async 
       child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`exited ${code}: ${out}`)); });
     });
     assert.match(out, new RegExp(`listening on http://127\\.0\\.0\\.1:${port} `));
+    assert.match(out, / openai=off/);
     const health = await fetch(`http://127.0.0.1:${port}/healthz`);
     assert.equal(await health.text(), 'ok');
     const exited = new Promise((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');
     assert.equal(await exited, 0);
   }
+});
+
+test('polygram-talk warns at start when GPT-Live has no state directory to close sessions after a restart', async () => {
+  const { spawn } = require('node:child_process');
+  const net = require('node:net');
+  const port = await new Promise((resolve) => {
+    const probe = net.createServer().listen(0, '127.0.0.1', () => { const p = probe.address().port; probe.close(() => resolve(p)); });
+  });
+  const env = { PATH: process.env.PATH, ...VALID, POLYGRAM_TALK_PORT: String(port), POLYGRAM_TALK_OPENAI_KEY_FILE: '/nonexistent/openai.key' };
+  const child = spawn(process.execPath, [SCRIPT], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '';
+  let err = '';
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no listening line: ${out}${err}`)), 10_000);
+    child.stdout.on('data', (chunk) => { out += chunk; if (out.includes('listening')) { clearTimeout(timer); resolve(); } });
+  });
+  assert.match(out, / openai=on/);
+  assert.match(err, /GPT-Live sessions need POLYGRAM_TALK_STATE_DIR/);
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  await exited;
 });

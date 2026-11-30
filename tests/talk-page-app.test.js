@@ -19,6 +19,7 @@ const vm = require('node:vm');
 const WEB = path.join(__dirname, '..', 'voice-call', 'web');
 const LOGIC_SRC = fs.readFileSync(path.join(WEB, 'call-logic.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
+const OPENAI_SRC = fs.readFileSync(path.join(WEB, 'openai-engine.js'), 'utf8');
 
 const INIT_DATA = 'user=%7B%22id%22%3A42%7D&auth_date=1&start_param=TOKEN&hash=ab';
 const TELEGRAM_HASH = `#tgWebAppData=${encodeURIComponent(INIT_DATA)}&tgWebAppVersion=8.0`;
@@ -87,7 +88,7 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, playRejects = false } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -107,7 +108,18 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   const audioContexts = [];
   const intervals = [];
 
+  // call/connect may be held until releaseConnect(); an abort of its
+  // signal rejects it the way fetch does.
+  const net = { connectAborted: false, release: null };
   const fetch = async (url, init = {}) => {
+    if (url === 'api/call/connect' && connectHeld) {
+      requests.push({ url, body: JSON.parse(init.body) });
+      await new Promise((resolve, reject) => {
+        net.release = resolve;
+        init.signal?.addEventListener('abort', () => { net.connectAborted = true; reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); });
+      });
+      return { ok: connectAnswer.status < 400, status: connectAnswer.status, json: async () => connectAnswer.body };
+    }
     if (!init.body) {
       gets.push(url);
       await personaAnswered;
@@ -117,6 +129,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     const body = JSON.parse(init.body);
     requests.push({ url, body });
     const res = url === 'api/call/start' ? start
+      : url === 'api/call/connect' ? connectAnswer
+      : url === 'api/call/ping' ? { status: pingStatus, body: pingStatus === 200 ? { ok: true } : { error: 'unknown-call' } }
       : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
         : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.' } }
           : { status: 200, body: { ended: true } };
@@ -129,8 +143,9 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
         const outcome = mic[Math.min(micCalls.length, mic.length - 1)];
         micCalls.push(constraints);
         if (outcome === 'denied') throw permissionError();
-        const track = { stop() { stoppedTracks.push(micCalls.length); } };
-        return { getTracks: () => [track] };
+        const track = { enabled: true, stop() { stoppedTracks.push(micCalls.length); } };
+        micTracks.push(track);
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
       },
     },
   };
@@ -164,6 +179,30 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       },
     },
   };
+
+  // WebRTC and media fakes for the real GPT-Live module (openai-engine.js).
+  const micTracks = [];
+  const peers = [];
+  const players = [];
+  const audioPlay = { rejects: playRejects };
+  class FakePeer {
+    constructor() { this.listeners = {}; this.channels = []; this.connectionState = 'new'; this.iceGatheringState = 'new'; this.closed = false; peers.push(this); }
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn); }
+    fire(type, event = {}) { for (const fn of [...(this.listeners[type] || [])]) fn(event); }
+    addTrack() {}
+    createDataChannel(label) { this.channels.push(label); return { send() { throw new Error('never sent'); } }; }
+    async createOffer() { return { type: 'offer', sdp: 'v=0 offer' }; }
+    async setLocalDescription(desc) { this.localDescription = desc; this.iceGatheringState = 'complete'; }
+    async setRemoteDescription(desc) { this.remote = desc; }
+    close() { this.closed = true; this.connectionState = 'closed'; }
+    state(value) { this.connectionState = value; this.fire('connectionstatechange'); }
+  }
+  class FakeAudio {
+    constructor() { this.plays = 0; players.push(this); }
+    play() { this.plays += 1; return audioPlay.rejects ? Promise.reject(Object.assign(new Error('needs a tap'), { name: 'NotAllowedError' })) : Promise.resolve(); }
+  }
+  class FakeMediaStream { constructor(tracks) { this.tracks = tracks; } }
 
   const docListeners = {};
   const winListeners = {};
@@ -199,6 +238,10 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
     AudioContext: FakeAudioContext,
     ElevenLabsClient,
+    RTCPeerConnection: FakePeer,
+    Audio: FakeAudio,
+    MediaStream: FakeMediaStream,
+    AbortController,
     addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
   };
   sandbox.window = sandbox;
@@ -206,11 +249,20 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   sandbox.parent = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(LOGIC_SRC, sandbox, { filename: 'call-logic.js' });
+  vm.runInContext(OPENAI_SRC, sandbox, { filename: 'openai-engine.js' });
   vm.runInContext(APP_SRC, sandbox, { filename: 'app.js' });
 
   return {
     el: (id) => elements.get(id),
     requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages,
+    peers, players, micTracks, net, audioPlay,
+    // The GPT-Live peer's media connects (or fails).
+    peerState: (value) => peers.at(-1).state(value),
+    // The reply's track arrives on the GPT-Live peer.
+    replyArrives: () => { const track = { kind: 'audio' }; peers.at(-1).fire('track', { streams: [new FakeMediaStream([track])], track }); },
+    // The heartbeat runs once.
+    ping: () => { for (const i of intervals) if (!i.cleared && i.ms === 30_000) i.fn(); },
+    tapScreen: () => { for (const fn of docListeners.click || []) fn({ type: 'click' }); },
     paths: () => requests.map((r) => r.url),
     // The image shown in the portal (the one with the "on" class).
     face: () => {
@@ -590,5 +642,124 @@ describe('voice call page: persona', () => {
       assert.equal(page.el('orb').width, 640);
       page.runFrames(3);
     }
+  });
+});
+
+describe('voice call page: a chat on GPT-Live', () => {
+  // These run the real openai-engine.js with a fake RTCPeerConnection.
+  const OPENAI_START = { status: 200, body: { engine: 'openai', callId: 'call-1', chatLabel: 'Test chat' } };
+  const gpt = (opts = {}) => openPage({ start: OPENAI_START, ...opts });
+  const live = async (opts) => {
+    const page = gpt(opts);
+    await settle();
+    page.peerState('connected');
+    await settle();
+    return page;
+  };
+
+  test('after call/start the offer goes to call/connect with the callId; live once media flows; no ElevenLabs, no captions button', async () => {
+    const page = gpt();
+    await settle();
+    assert.deepEqual(page.paths(), ['api/call/start', 'api/call/connect']);
+    assert.deepEqual(page.requests[1].body, { callId: 'call-1', sdp: 'v=0 offer' });
+    assert.equal(page.sessions.length, 0, 'no ElevenLabs session');
+    assert.deepEqual({ ...page.peers[0].remote }, { type: 'answer', sdp: 'v=0 answer' });
+    assert.deepEqual(page.peers[0].channels, [], 'no data channel on the first offer');
+    assert.equal(page.el('state').textContent, 'Connecting…');
+    page.peerState('connected');
+    assert.equal(page.el('state').textContent, 'Listening');
+    // The page's own microphone stream is the call's: not released.
+    assert.equal(page.stoppedTracks.length, 0);
+    assert.ok(page.intervals.some((i) => i.ms === 30_000 && !i.cleared), 'the heartbeat runs');
+    assert.equal(page.el('captions').hidden, true, 'GPT-Live has no captions');
+    assert.equal(page.el('task').hidden, true);
+  });
+
+  test('End while call/connect is pending releases the microphone at once and cancels the request', async () => {
+    const page = gpt({ connectHeld: true });
+    await settle();
+    assert.equal(page.el('state').textContent, 'Connecting…');
+    page.el('end').click();
+    // Before the service answers: the microphone and the peer are gone.
+    assert.equal(page.stoppedTracks.length, 1);
+    assert.equal(page.peers[0].closed, true);
+    await settle();
+    assert.equal(page.net.connectAborted, true);
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }]);
+    assert.equal(page.el('notice').textContent, '');
+  });
+
+  test('a heartbeat answered 404 ends the call: session ended, peer closed, microphone released', async () => {
+    const page = await live({ pingStatus: 404 });
+    page.ping();
+    await settle();
+    assert.equal(page.peers[0].closed, true);
+    assert.equal(page.stoppedTracks.length, 1);
+    assert.equal(page.el('notice').textContent, 'The call has ended.');
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'gone' }]);
+  });
+
+  test('the service ending the call reads as ended, not as a lost connection; a real loss still says lost', async () => {
+    const ended = await live({ pingStatus: 404 });
+    ended.peerState('failed');
+    await settle();
+    assert.equal(ended.el('notice').textContent, 'The call has ended.');
+    assert.deepEqual(ended.ends(), [{ callId: 'call-1', trigger: 'gone' }]);
+    const lost = await live();
+    lost.peerState('failed');
+    await settle();
+    assert.equal(lost.el('notice').textContent, 'The connection was lost.');
+    assert.deepEqual(lost.ends(), [{ callId: 'call-1', trigger: 'disconnected' }]);
+    assert.equal(lost.stoppedTracks.length, 1);
+  });
+
+  test('a closing WebView ends a live call and closes the peer', async () => {
+    const page = await live();
+    page.pagehide();
+    await settle();
+    assert.equal(page.peers[0].closed, true);
+    assert.equal(page.stoppedTracks.length, 1);
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'pagehide' }]);
+  });
+
+  test('on Desktop a GPT-Live call hidden for five minutes ends and closes the peer', async () => {
+    const page = await live({ hash: `${TELEGRAM_HASH}&tgWebAppPlatform=macos` });
+    page.hide();
+    assert.ok(page.timerDelays().includes(5 * 60_000));
+    page.runTimers();
+    await settle();
+    assert.equal(page.peers[0].closed, true);
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'hidden-timeout' }]);
+  });
+
+  test('a reply the WebView will not play asks for a tap, and a tap plays it', async () => {
+    const page = await live({ playRejects: true });
+    page.replyArrives();
+    await settle();
+    assert.equal(page.el('notice').textContent, 'Tap the screen to hear Shumabit.');
+    page.audioPlay.rejects = false;
+    page.tapScreen();
+    await settle();
+    assert.equal(page.players[0].plays, 2);
+    assert.equal(page.el('notice').textContent, '');
+  });
+
+  test('mute disables the microphone track; End closes the peer and tells the talk service', async () => {
+    const page = await live();
+    page.el('mute').click();
+    assert.equal(page.micTracks[0].enabled, false);
+    page.el('end').click();
+    await settle();
+    assert.equal(page.peers[0].closed, true);
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }]);
+  });
+
+  test('a session that cannot start ends the attempt with the reason and tells the talk service', async () => {
+    const page = gpt({ connectAnswer: { status: 502, body: { error: 'voice-unavailable' } } });
+    await settle();
+    assert.equal(page.el('notice').textContent, 'Could not start the voice session. Try again.');
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'start-failed' }]);
+    assert.ok(page.stoppedTracks.length >= 1, 'the microphone is released');
+    assert.equal(page.peers[0].closed, true);
   });
 });

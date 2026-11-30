@@ -1,0 +1,343 @@
+#!/usr/bin/env node
+/**
+ * talk-openai-probe — a real GPT-Live session through the voice call's own
+ * configuration and server code, for a smoke test before a phone call.
+ *
+ *   node scripts/talk-openai-probe.js --key-file /home/shumabit/.config/polygram/openai-stt.key
+ *        [--audio prompt.m4a | --text "Check how many orders came in today."]
+ *        [--voice marin] [--backend-model gpt-6-luna] [--standby] [--out ./probe]
+ *
+ * Run on the VPS as the bot's user (the key file must be that user's, mode
+ * 0600). The browser's WebRTC is not available here, so the session is
+ * opened over the Live WebSocket (wss://api.openai.com/v1/live/sessions)
+ * with the same session configuration the talk service sends, minus what
+ * only WebRTC takes (the data-channel lock; standby unless --standby). A
+ * sideband is then attached and driven by the talk service's own code
+ * (lib/talk/openai-live.js, lib/talk/openai-call.js) with the stub tasks,
+ * so nothing reaches the daemon or a chat.
+ *
+ * The prompt: --audio (any file ffmpeg reads, streamed at real time like a
+ * microphone) or --text (default; given to the model as an instruction,
+ * since this connection has no microphone). The probe then checks, in
+ * order: the session started; the sideband attached; the model delegated;
+ * the backend called ask_agent with a task; the stub result went out as
+ * commentary and was acknowledged; the model spoke after it; the session
+ * closed with its usage. With --standby the session pauses after 5 s
+ * without speech, and the stub result is held until it has, to see whether
+ * a result appended in standby is still spoken.
+ *
+ * Cost guard: the session is closed after --max-s seconds (default 90, at
+ * most 180): about $0.05 a minute plus a few backend tokens. The key goes
+ * only into the Authorization header and is never printed. --out writes
+ * the reply as a WAV file and the events (audio replaced by its size) as
+ * JSON lines.
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const live = require('../lib/talk/openai-live');
+const { createLiveCall, speechLevel, SPEECH_RMS } = require('../lib/talk/openai-call');
+const { createStubTasks } = require('../lib/talk/stub-tasks');
+
+const PROMPTS = path.join(__dirname, '..', 'voice-call', 'openai-live.json');
+const SAMPLE_RATE = 24_000;
+const CHUNK_MS = 40;
+const HARD_MAX_S = 180;
+const DEFAULT_TEXT = 'Please check how many new orders came in today.';
+
+const DEFAULT_TIMING = {
+  connectTimeoutMs: 15_000,
+  // Silence before the prompt, then how long the probe waits for each step.
+  leadInMs: 1_500,
+  stubDelayMs: 4_000,
+  standbyStubDelayMs: 12_000,
+  standbyIdleS: 5,
+  // The model has spoken the result once its output has been quiet this long.
+  spokenQuietMs: 3_000,
+  closeWaitMs: 5_000,
+};
+
+function fail(message) {
+  throw Object.assign(new Error(message), { code: 'usage' });
+}
+
+function parseArgs(argv) {
+  const args = { keyFile: null, audio: null, text: null, voice: 'marin', backendModel: undefined, standby: false, out: null, maxS: 90 };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    const next = () => { if (i + 1 >= argv.length) fail(`${a} needs a value`); return argv[++i]; };
+    if (a === '--key-file') args.keyFile = next();
+    else if (a === '--audio') args.audio = next();
+    else if (a === '--text') args.text = next();
+    else if (a === '--voice') args.voice = next();
+    else if (a === '--backend-model') args.backendModel = next();
+    else if (a === '--standby') args.standby = true;
+    else if (a === '--out') args.out = next();
+    else if (a === '--max-s') args.maxS = Number(next());
+    else fail(`unknown argument: ${a}`);
+  }
+  if (!args.keyFile || !path.isAbsolute(args.keyFile)) fail('--key-file must be an absolute path');
+  if (args.audio && args.text) fail('give --audio or --text, not both');
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(args.voice)) fail('--voice must be a GPT-Live voice name');
+  if (args.backendModel && !/^[A-Za-z0-9._:()-]{1,80}$/.test(args.backendModel)) fail('--backend-model is not a model name');
+  if (!Number.isFinite(args.maxS) || args.maxS < 20 || args.maxS > HARD_MAX_S) fail(`--max-s must be from 20 to ${HARD_MAX_S}`);
+  if (!args.audio && !args.text) args.text = DEFAULT_TEXT;
+  return args;
+}
+
+/** Any audio file → PCM16LE mono 24 kHz, through ffmpeg. */
+function decodeAudio(file) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-f', 's16le', '-acodec', 'pcm_s16le', '-ar', String(SAMPLE_RATE), '-ac', '1', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = [];
+    let err = '';
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => { err = (err + d).slice(-500); });
+    child.on('error', () => reject(new Error('ffmpeg is needed for --audio')));
+    child.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg failed: ${err.trim().split('\n').pop()}`))));
+  });
+}
+
+function wav(pcm) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVE', 8);
+  header.write('fmt ', 12); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(SAMPLE_RATE, 24); header.writeUInt32LE(SAMPLE_RATE * 2, 28); header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+  header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+// Event log entries keep every field but audio payloads.
+function loggable(event) {
+  const copy = { ...event };
+  for (const field of ['delta', 'audio']) {
+    if (typeof copy[field] === 'string' && copy[field].length > 200) copy[field] = `<${Buffer.from(copy[field], 'base64').length} bytes>`;
+  }
+  return copy;
+}
+
+/** The primary WebSocket: JSON in and out, open resolves once connected. */
+function openPrimary(url, key, { WebSocketImpl, timeoutMs, onEvent }) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocketImpl(url, { headers: { Authorization: `Bearer ${key}` } });
+    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error(`connect timeout after ${timeoutMs} ms`)); }, timeoutMs);
+    ws.addEventListener('message', (msg) => {
+      let event;
+      try { event = JSON.parse(typeof msg.data === 'string' ? msg.data : Buffer.from(msg.data).toString('utf8')); } catch { return; }
+      onEvent(event);
+    });
+    ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('the Live WebSocket failed (check the key, model access and network)')); });
+    ws.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve({ send: (event) => { if (ws.readyState === 1) ws.send(JSON.stringify(event)); }, close: () => { try { ws.close(1000); } catch {} } });
+    });
+  });
+}
+
+const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * Runs the probe. `deps` is for tests: { WebSocket, liveUrl, sidebandBase, timing, print, now }.
+ * @returns {Promise<{ ok: boolean, checks: object[], sessionId: ?string, usageSeconds: ?number, standby?: object }>}
+ */
+async function runProbe(args, deps = {}) {
+  const WebSocketImpl = deps.WebSocket || globalThis.WebSocket;
+  if (typeof WebSocketImpl !== 'function') throw new Error('this Node has no WebSocket; use Node 22 or newer');
+  const timing = { ...DEFAULT_TIMING, ...(deps.timing || {}) };
+  const print = deps.print || ((line) => console.log(line));
+  const now = deps.now || Date.now;
+  const key = live.readOpenAIKey(args.keyFile);
+  const prompts = JSON.parse(fs.readFileSync(PROMPTS, 'utf8'));
+  const promptPcm = args.audio ? await decodeAudio(args.audio) : null;
+
+  const checks = [];
+  const check = (name, ok, detail = '') => {
+    checks.push({ name, ok, detail });
+    print(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+  };
+  const events = [];
+  const record = (from, event) => events.push({ t: now(), from, ...loggable(event) });
+  const outputAudio = [];
+
+  // The engine's own configuration, as far as a WebSocket takes it.
+  const session = live.buildSessionConfig({
+    prompts,
+    call: { callerName: 'Ivan', chatLabel: 'probe', context: '' },
+    settings: { voice: args.voice, idleTimeoutS: args.standby ? timing.standbyIdleS : 0 },
+    backendModel: args.backendModel,
+    now: now(),
+  });
+  delete session.client;
+  if (!args.standby) delete session.wake_policy;
+  session.audio = { format: { type: 'audio/pcm', rate: SAMPLE_RATE }, output: session.audio.output };
+
+  let started = null;
+  let startError = null;
+  let closedEvent = null;
+  const primary = await openPrimary(deps.liveUrl || `${live.SIDEBAND_BASE}/v1/live/sessions`, key, {
+    WebSocketImpl,
+    timeoutMs: timing.connectTimeoutMs,
+    onEvent: (event) => {
+      record('primary', event);
+      if (event.type === 'session.started') started = event;
+      else if (event.type === 'error' && !started) startError = event.error;
+      else if (event.type === 'session.closed') closedEvent = closedEvent || event;
+      else if (event.type === 'session.output_audio.delta' && typeof event.delta === 'string') outputAudio.push(Buffer.from(event.delta, 'base64'));
+    },
+  });
+
+  const deadline = now() + args.maxS * 1000;
+  let sideband = null;
+  let controller = null;
+  let micTimer = null;
+  const result = { ok: false, checks, sessionId: null, usageSeconds: null };
+  try {
+    primary.send({ type: 'session.start', session });
+    for (let waited = 0; !started && !startError && waited < timing.connectTimeoutMs; waited += 50) await delay(50);
+    if (!started) {
+      const code = startError ? [startError.code, startError.param].filter(Boolean).join(' ') : 'timeout';
+      check('session started', false, code);
+      return result;
+    }
+    result.sessionId = started.session?.id ?? null;
+    check('session started', Boolean(result.sessionId), `model ${session.model}, voice ${args.voice}, backend ${session.delegation.responses.model}`);
+
+    // The microphone never stops: silence, the prompt, silence.
+    const chunkBytes = (SAMPLE_RATE * 2 * CHUNK_MS) / 1000;
+    const silence = Buffer.alloc(chunkBytes);
+    let promptAt = null;
+    let promptOffset = 0;
+    micTimer = setInterval(() => {
+      let chunk = silence;
+      if (promptPcm && promptAt !== null && now() >= promptAt && promptOffset < promptPcm.length) {
+        chunk = promptPcm.subarray(promptOffset, promptOffset + chunkBytes);
+        promptOffset += chunkBytes;
+      }
+      primary.send({ type: 'session.input_audio.append', audio: chunk.toString('base64') });
+    }, CHUNK_MS);
+    micTimer.unref?.();
+
+    // The talk service's own sideband and call controller, with stub tasks.
+    const observed = { delegated: false, task: null, outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0, paused: false, pausedWhenAppended: null };
+    const call = { callId: 'probe-call', callerName: 'Ivan', tasks: new Map(), taskCount: 0, turns: [] };
+    const stub = createStubTasks({ delayMs: args.standby ? timing.standbyStubDelayMs : timing.stubDelayMs });
+    sideband = live.createSideband({
+      sessionId: result.sessionId, getKey: () => key, WebSocketImpl, base: deps.sidebandBase || live.SIDEBAND_BASE,
+      logger: { log: (m) => print(`  ${m}`), error: (m) => print(`  ${m}`) },
+      onEvent: (event) => {
+        record('sideband', event);
+        if (event.type === 'session.delegation.created') observed.delegated = true;
+        if (event.type === 'session.paused') observed.paused = true;
+        if (event.type === 'session.resumed') observed.paused = false;
+        if (event.type === 'session.commentary.appended' && observed.appendSent && event.client_event_id === observed.appendSent) observed.ackAt = now();
+        if (event.type === 'session.output_transcript.delta' && typeof event.delta === 'string') {
+          observed.lastOutputAt = now();
+          if (observed.ackAt || observed.appendSent) observed.spokenAfterAck += event.delta;
+        }
+        if (event.type === 'session.output_audio.delta' && speechLevel(event.delta) >= SPEECH_RMS) observed.lastOutputAt = now();
+        controller?.handleEvent(event);
+      },
+    });
+    // Watch what the controller sends without changing it.
+    const send = sideband.send.bind(sideband);
+    sideband.send = (event) => {
+      record('sent', event);
+      if (event.type === 'response.item.create') observed.outputSent = true;
+      if (event.type === 'session.commentary.append') { observed.appendSent = event.event_id; observed.pausedWhenAppended = observed.paused; }
+      return send(event);
+    };
+    controller = createLiveCall({
+      call, sideband,
+      tasks: {
+        submit: async (task) => { observed.task = task; return { taskId: stub.submit(call, task) }; },
+        refresh: async (taskId) => stub.status(call, taskId),
+      },
+      logger: { log: (m) => print(`  ${m}`), error: (m) => print(`  ${m}`) },
+      ref: 'probe',
+    });
+    try {
+      await sideband.attach();
+      check('sideband attached', true);
+    } catch (err) {
+      check('sideband attached', false, err.code || err.message);
+      return result;
+    }
+
+    await delay(timing.leadInMs);
+    if (promptPcm) {
+      promptAt = now();
+      print(`  prompt: ${(promptPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio`);
+    } else {
+      sideband.send({ type: 'session.instructions.append', event_id: 'probe_prompt', delegation_id: null, content: `Ivan just asked (typed, since this test call has no microphone): «${args.text}» Answer him now, as you would in the call.` });
+      print(`  prompt: ${args.text}`);
+    }
+
+    const waitUntil = async (predicate) => {
+      while (!predicate()) {
+        if (now() >= deadline || closedEvent) return false;
+        await delay(100);
+      }
+      return true;
+    };
+    check('the model delegated', await waitUntil(() => observed.delegated));
+    check('the backend called ask_agent with a task', await waitUntil(() => observed.task !== null), observed.task ? `${observed.task.length} chars` : '');
+    check('the backend got the task id back', await waitUntil(() => observed.outputSent));
+    check('the stub result went out as commentary', await waitUntil(() => observed.appendSent !== null), observed.pausedWhenAppended ? 'appended in standby' : '');
+    const acked = await waitUntil(() => observed.ackAt !== null);
+    check('the commentary was acknowledged', acked);
+    const spoken = await waitUntil(() => observed.spokenAfterAck.trim() && now() - observed.lastOutputAt >= timing.spokenQuietMs);
+    check('the model spoke the result', spoken, spoken ? `${observed.spokenAfterAck.trim().length} chars of transcript` : '');
+    if (args.standby) {
+      result.standby = { appendedInStandby: observed.pausedWhenAppended === true, spoken };
+      print(`  standby: result appended while ${observed.pausedWhenAppended ? 'paused' : 'active'}; spoken: ${spoken ? 'yes' : 'no'}`);
+    }
+  } finally {
+    if (micTimer) clearInterval(micTimer);
+    if (result.sessionId) {
+      const close = controller && sideband?.isOpen() ? controller.close({ waitMs: timing.closeWaitMs }) : null;
+      if (!close) primary.send({ type: 'session.close' });
+      const closed = close ? await close : null;
+      for (let waited = 0; !closedEvent && !closed?.confirmed && waited < timing.closeWaitMs; waited += 100) await delay(100);
+      const usage = closed?.confirmed ? closed.seconds : closedEvent?.usage?.seconds;
+      result.usageSeconds = Number.isFinite(usage) ? usage : null;
+      check('the session closed', Boolean(closed?.confirmed || closedEvent), result.usageSeconds !== null ? `${result.usageSeconds} s billed` : 'unconfirmed');
+    }
+    sideband?.close();
+    primary.close();
+    if (args.out) {
+      const dir = path.resolve(args.out);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'events.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+      fs.writeFileSync(path.join(dir, 'reply.wav'), wav(Buffer.concat(outputAudio)));
+      print(`  wrote ${path.join(dir, 'events.jsonl')} and reply.wav`);
+    }
+  }
+  result.ok = checks.every((c) => c.ok);
+  print(result.ok ? 'probe passed' : 'probe FAILED');
+  return result;
+}
+
+async function main(argv = process.argv.slice(2)) {
+  let args;
+  try { args = parseArgs(argv); } catch (err) {
+    console.error(err.message);
+    console.error('usage: talk-openai-probe.js --key-file <file> [--audio <file> | --text "<prompt>"] [--voice marin] [--backend-model gpt-6-luna] [--standby] [--out <dir>] [--max-s 90]');
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const result = await runProbe(args);
+    process.exitCode = result.ok ? 0 : 1;
+  } catch (err) {
+    console.error(err.code === 'OPENAI_KEY_UNAVAILABLE' ? `the key file cannot be used (${err.cause}): it must be this user's, mode 0600` : err.message);
+    process.exitCode = 1;
+  }
+}
+
+if (require.main === module) main();
+
+module.exports = { parseArgs, runProbe, DEFAULT_TEXT, HARD_MAX_S };

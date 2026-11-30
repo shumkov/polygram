@@ -35,9 +35,11 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'migrations/032-voice-calls.sql',
     'migrations/033-voice-call-tasks.sql',
     'scripts/talk-llm-probe.js',
+    'scripts/talk-openai-probe.js',
     'voice-call/web/index.html',
     'voice-call/web/app.js',
     'voice-call/web/call-logic.js',
+    'voice-call/web/openai-engine.js',
     'voice-call/web/style.css',
     'voice-call/web/vendor/elevenlabs-client/1.36.1/lib.iife.js',
     'voice-call/web/vendor/elevenlabs-client/1.36.1/worklets/rawAudioProcessor.js',
@@ -46,6 +48,11 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'voice-call/ask-agent-tool.json',
     'voice-call/show-emotion-tool.json',
     'voice-call/pronunciation.json',
+    'voice-call/openai-live.json',
+    'lib/talk/openai-live.js',
+    'lib/talk/openai-call.js',
+    'lib/talk/openai-engine.js',
+    'lib/voice-call/engine.js',
     'scripts/talk-agent-apply.js',
   ]) {
     assert.ok(files.has(shipped), `${shipped} must be published`);
@@ -54,7 +61,7 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
   assert.equal(manifest.bin['polygram-talk'], 'scripts/polygram-talk.js');
   assert.equal(manifest.bin['polygram-talk-agent'], 'scripts/talk-agent-apply.js');
   assert.equal(manifest.bin['polygram-talk-persona'], 'scripts/talk-persona-build.js');
-  for (const script of ['polygram-talk.js', 'talk-agent-apply.js', 'talk-persona-build.js', 'talk-llm-probe.js']) {
+  for (const script of ['polygram-talk.js', 'talk-agent-apply.js', 'talk-persona-build.js', 'talk-llm-probe.js', 'talk-openai-probe.js']) {
     assert.ok(fs.statSync(path.join(ROOT, 'scripts', script)).mode & 0o100, `${script} must be executable`);
   }
 });

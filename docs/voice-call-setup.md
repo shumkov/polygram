@@ -328,7 +328,8 @@ chat.umi.store {
   https://web.telegram.org`), `nosniff` and `Referrer-Policy`; site-wide
   `header` directives must not add a second CSP or `X-Frame-Options` to
   `/talk/*` (Telegram Web shows Mini Apps in an iframe).
-- WebRTC audio goes from the phone straight to ElevenLabs, not through Caddy.
+- WebRTC audio goes from the phone straight to ElevenLabs (or OpenAI, for a
+  chat on GPT-Live, section 9), not through Caddy.
 
 ## 6. Phone test (spec verification 1)
 
@@ -426,6 +427,96 @@ Russian and English plain and tool turns through the real custom-LLM
 pass-through to CLIProxy, printing the first-token time per run, the p50 per
 case, and what came back. Target: p50 ≤ 1.2 s for plain turns. Each run is
 one request on the shared subscription.
+
+## 9. OpenAI GPT-Live engine (optional, per chat)
+
+Spec: `docs/voice-call-openai-engine-spec.md`. A chat can talk to OpenAI's
+GPT-Live-1.1 instead of the ElevenLabs agent: one speech-to-speech model
+that hears and speaks audio directly. Same `/talk`, page, tasks, transcript
+and private-chat limit; ElevenLabs stays the default.
+
+How it runs: the page sends its WebRTC offer to the talk service
+(`/api/call/connect`), which creates the Live session with the key and
+returns only the answer; audio then flows between the phone and OpenAI. The
+service attaches its own WebSocket to the session (the sideband) for
+everything else: the model delegates a request to its backend
+(`gpt-6-luna`), whose one tool `ask_agent` hands the task to the chat's
+agent as today; the result is spoken at a pause; the transcript goes to the
+session at the end. The page's data channel is locked by the session (no
+events either way). A call end closes the session; a talk-service restart
+closes the sessions it left open (`<state dir>/openai-sessions/`).
+
+1. **Key.** An OpenAI project key with GPT-Live and Responses access, with a
+   spending limit on the project. For now the speech-to-text key:
+   `/home/shumabit/.config/polygram/openai-stt.key`. It must be owned by
+   `shumabit`, mode 0600 (`chmod 600`), not a symlink.
+2. **Probe** (paid, about a minute of session): as `shumabit`,
+
+   ```sh
+   node /usr/lib/node_modules/polygram/scripts/talk-openai-probe.js \
+     --key-file /home/shumabit/.config/polygram/openai-stt.key --out /tmp/gpt-live-probe
+   ```
+
+   It opens a real session over the Live WebSocket with the engine's own
+   configuration and sideband code and stub tasks (nothing reaches the
+   daemon or a chat), asks it to check today's orders, and prints PASS/FAIL
+   for: started, sideband attached, delegated, `ask_agent` called, task id
+   returned, result appended and acknowledged, result spoken, closed with
+   usage. `--audio <file>` speaks a recording instead of the typed prompt
+   (needs ffmpeg); `--standby` checks whether a result appended while the
+   session is on standby is still spoken (if not, set `idleTimeoutS: 0`
+   below); `/tmp/gpt-live-probe/reply.wav` is the spoken reply.
+3. **The talk service.** Add to the unit and restart `polygram-talk`; the
+   start line then says `openai=on`:
+
+   ```ini
+   Environment=POLYGRAM_TALK_OPENAI_KEY_FILE=/home/shumabit/.config/polygram/openai-stt.key
+   ```
+
+   The service needs its state directory (`StateDirectory=polygram-talk`,
+   set on the VPS, or `POLYGRAM_TALK_STATE_DIR`): a stop gives each open
+   session 2 s to close and one hangup, and what is left is closed at the
+   next start from `openai-sessions/` there; without it the start log warns.
+   `POLYGRAM_TALK_OPENAI_BACKEND_MODEL` overrides `gpt-6-luna`. Without the
+   key file a GPT-Live chat's call is refused ("The voice service is
+   unavailable") and its link stays usable. The service needs outbound
+   HTTPS and WebSocket to `api.openai.com`; Caddy is unchanged (the offer is
+   a few KB, under the 64 KB cap).
+4. **polygram config**, in the chat (or the bot, or `defaults`), then
+   restart the daemon:
+
+   ```json
+   "chats": { "<Ivan's chat id>": {
+     "voiceCall": true,
+     "voiceCallEngine": "openai",
+     "voiceCallOpenAI": { "voice": "marin", "idleTimeoutS": 60 }
+   } }
+   ```
+
+   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS`: seconds
+   without speech before the session pauses at the standby rate (5–60,
+   default 60); `0` keeps it active after the first wake. A value that is
+   set but not understood refuses `/talk` and the call
+   (`VOICE_CALL_NOT_CONFIGURED`).
+5. **Phone test.** `/talk`, Start call. The model waits for you to speak
+   first (no greeting: inference wakes on speech). Check Russian, an
+   interruption, and a task: the result should be spoken once you are
+   quiet. In `journalctl -u polygram-talk`: `call start … engine=openai`,
+   `openai connect … data_channel=0` (an offer without a data channel was
+   accepted; `connect failed … code=OPENAI_REJECTED … data_channel=0`
+   followed by `data_channel=1` means Live wanted one), `openai task …
+   queued`, `openai result sent … waited_ms=<how long it waited for a pause>`/`delivered`
+   (a result that waits long while you are quiet means room noise reads as
+   speech), and at the end
+   `openai session end … reason=close_requested s=<billed seconds>`.
+
+Cost: $0.05 a minute active, $0.02 on standby, billed per second to the
+OpenAI project (creating a session bills 15 s up front, credited), plus a
+few backend tokens per task. Rollback: remove `voiceCallEngine` (or set it
+to `elevenlabs`) and restart the daemon. Keep the key file and
+`POLYGRAM_TALK_OPENAI_KEY_FILE` until `/var/lib/polygram-talk/openai-sessions/`
+is empty: a session that would not close is retried for about a minute, and
+one still listed there is closed at the next start, which needs the key.
 
 ## Limits
 
