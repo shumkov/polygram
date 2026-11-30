@@ -87,7 +87,8 @@ function serve(webDir, persona) {
     if (req.method === 'POST') {
       const body = url.pathname === '/api/call/start' ? { conversationToken: 'stub', callId: 'stub-call', chatLabel: 'Layout check' }
         : url.pathname === '/api/task' ? { taskId: 't1' }
-          : url.pathname === '/api/task/status' ? { state: 'pending' }
+          : url.pathname === '/api/task/status' ? { state: 'pending', progress: { label: 'Searching the web', elapsedS: 12 } }
+            : url.pathname === '/api/call/tasks' ? { tasks: [] }
             : { ended: true };
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
       return;
@@ -179,6 +180,8 @@ const pageState = (name, ms) => `(async () => {
   if (${JSON.stringify(name)} === 'working') {
     window.__setMode && window.__setMode('silent');
     if (window.__tools) await window.__tools.ask_agent({ task: 'Check the orders', label: 'Checking this week\\u2019s orders' });
+    // The first status poll (2 s) brings the progress line.
+    await new Promise((r) => setTimeout(r, 2300));
   } else if (window.__setMode) {
     window.__setMode(${JSON.stringify(name === 'user' ? 'listening' : 'speaking')});
   }
@@ -212,6 +215,7 @@ const PAGE_MEASURE = `(() => {
     orb: box(document.getElementById('orb')),
     sticker: persona ? box(document.getElementById('sticker')) : null,
     task: document.getElementById('task').hidden ? null : box(document.getElementById('task')),
+    progress: document.getElementById('progress').hidden ? null : box(document.getElementById('progress')),
     state: box(document.getElementById('state')),
     barTop: Math.min(...buttons.map((b) => b.top)),
   });
@@ -231,6 +235,8 @@ function judge(m, expectPersona) {
   if (m.state.bottom > m.barTop + 0.5) fails.push(`orb and status (bottom ${m.state.bottom.toFixed(0)}) run under the buttons (top ${m.barTop.toFixed(0)})`);
   if (m.task && m.task.bottom > m.barTop + 0.5) fails.push(`task chip (bottom ${m.task.bottom.toFixed(0)}) runs under the buttons (top ${m.barTop.toFixed(0)})`);
   if (expectPersona && !m.task) fails.push('the task chip did not show while a task was open');
+  if (m.progress && m.progress.bottom > m.barTop + 0.5) fails.push(`task progress (bottom ${m.progress.bottom.toFixed(0)}) runs under the buttons (top ${m.barTop.toFixed(0)})`);
+  if (expectPersona && !m.progress) fails.push('the task progress did not show');
   // With a persona the canvas holds only the waves: a voice must draw some.
   for (const state of expectPersona ? ['user', 'agent'] : []) {
     if (!(m.painted[state] > 0.05)) fails.push(`no waves while the ${state} spoke (${((m.painted[state] || 0) * 100).toFixed(1)}% painted)`);
