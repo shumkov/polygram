@@ -1,6 +1,6 @@
 {
   "name": "polygram",
-  "version": "0.64.0",
+  "version": "0.65.0",
   "description": "Telegram daemon for Claude Code that preserves the OpenClaw per-chat session model. Migration path for OpenClaw users moving to Claude Code.",
   "main": "lib/ipc/client.js",
   "bin": {
@@ -85,7 +85,7 @@
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.322",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "@shumkov/orchestra": "0.13.2",
+    "@shumkov/orchestra": "0.14.0",
     "acorn": "8.18.0",
     "better-sqlite3": "^12.9.0",
     "grammy": "^1.42.0",
