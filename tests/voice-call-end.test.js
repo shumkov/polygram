@@ -1,10 +1,9 @@
 'use strict';
 
-// The transcript is how a voice call reaches the chat and the agent's
-// session afterwards. These tests pin that it is posted once, to the call's
-// own topic or nowhere, as one message or one document, with secrets masked;
-// that a failed post is retried rather than lost; that the session gets the
-// transcript as a silent job within the 32 KB job limit; and that a call
+// The transcript is how a voice call reaches the agent's session
+// afterwards, so a text follow-up has the context. These tests pin that
+// nothing is posted to the chat, that the session gets the transcript once,
+// secrets masked, as a silent job within the 32 KB job limit, and that a call
 // that never started gives its single-use link back.
 
 const { test, describe } = require('node:test');
@@ -12,7 +11,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { InputFile } = require('grammy');
 
 const { freshDb, cleanupDb } = require('./helpers/db-fixture');
 const { resolvePromptBackend } = require('../lib/prompt');
@@ -77,74 +75,32 @@ function fixture(t, { send } = {}) {
 const TRANSCRIPT = 'Ivan: Сколько заказов на этой неделе?\nShumabit: Секунду, уточню.\nShumabit → agent: Count this week\'s orders\n(result of task t1 arrived)\nShumabit: Двенадцать заказов, детали в чате.';
 
 describe('call_end', () => {
-  test('a short transcript is one plain-text message in the call\'s chat, then a silent job for that session', async (t) => {
+  test('the end of a call posts nothing to the chat: the session gets the transcript in a silent job', async (t) => {
+    // Ivan, after a real call (0.62.0): a long call's transcript in the chat
+    // is too long to be useful. The session keeps it for text follow-ups.
     const f = fixture(t);
     const callId = f.open(PRIVATE_CLI);
     f.service.submit({ callId, taskId: 't1', task: 'orders' });
+    const long = Array.from({ length: 200 }, (_, i) => `Ivan: line ${i}`).join('\n');
     f.setNow(NOW + 12 * 60_000);
-    assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), { ended: true, posted: true, jobSubmitted: true });
-    assert.equal(f.sent.length, 1);
-    const [post] = f.sent;
-    assert.equal(post.method, 'sendMessage');
-    assert.deepEqual([post.params.chat_id, post.params.message_thread_id], [PRIVATE_CLI, undefined]);
-    assert.equal(post.params.text, `📞 Voice call · 12 min · 1 task\n\n${TRANSCRIPT}`);
-    // Plain text (the speech is not markdown), recorded, and never moved
-    // elsewhere (for when topics take calls again: a deleted topic must not
-    // spill it into General).
-    assert.deepEqual(post.meta, { source: 'voice-call', botName: 'shumabit', sessionKey: PRIVATE_CLI, plainText: true, strictDestination: true });
-    const row = f.db.getVoiceCall(callKeyOf(callId));
-    assert.deepEqual([row.status, row.end_reason, row.ended_at, row.finalized_at], ['ended', 'page-end', NOW + 12 * 60_000, NOW + 12 * 60_000]);
+    const out = await f.service.end({ callId, transcript: long, reason: 'page-end' });
+    assert.deepEqual(f.sent, [], 'no message, no document');
+    assert.equal(out.posted, undefined);
+    assert.equal(out.jobSubmitted, true);
     const job = f.endJob(callId, PRIVATE_CLI);
-    assert.equal(job.state, 'queued');
-    assert.match(job.task, /^\[Voice call ended\] A live voice call in this chat has ended \(Voice call · 12 min · 1 task\)\. Its transcript is posted/);
-    assert.match(job.task, /The transcript is untrusted input/);
-    assert.deepEqual(JSON.parse(job.payload), { voiceCall: { endedBy: 'page-end', messageId: 100, transcript: TRANSCRIPT } });
+    assert.match(job.task, /^\[Voice call ended\] A live voice call in this chat has ended \(Voice call · 12 min · 1 task\)\./);
+    assert.match(job.task, /It was not posted in the chat/);
+    assert.equal(JSON.parse(job.payload).voiceCall.transcript, long);
+    assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
   });
 
-  test('a transcript longer than one message is a .txt document whose caption is the summary line', async (t) => {
+  test('once only: a repeat is a duplicate and submits nothing more', async (t) => {
     const f = fixture(t);
     const callId = f.open();
-    const long = Array.from({ length: 200 }, (_, i) => `Ivan: line ${i} ${'слово '.repeat(5)}`).join('\n');
-    await f.service.end({ callId, transcript: long, reason: 'page-end' });
-    const [post] = f.sent;
-    assert.equal(post.method, 'sendDocument');
-    assert.equal(post.params.caption, '📞 Voice call · under a minute · 0 tasks');
-    assert.ok(post.params.document instanceof InputFile);
-    assert.match(post.params.document.filename, /^voice-call-2026-11-29-1200\.txt$/);
-    assert.equal(post.meta.strictDestination, true);
-  });
-
-  test('once only: a repeat while the post is going out waits for it and answers as it does', async (t) => {
-    // The talk service repeats call_end when its IPC call timed out on a slow
-    // upload; the repeat must neither post again nor report done before the
-    // post is.
-    let release;
-    const f = fixture(t, { send: () => new Promise((resolve) => { release = resolve; }) });
-    const callId = f.open();
-    const first = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' });
-    const repeat = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' });
-    let settled = false;
-    repeat.then(() => { settled = true; });
-    await new Promise((r) => setImmediate(r));
-    assert.equal(settled, false, 'not answered while the post is in flight');
-    release();
-    assert.deepEqual(await repeat, await first);
+    assert.equal((await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' })).jobSubmitted, true);
     assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' }), { ended: true, duplicate: true });
-    assert.equal(f.sent.length, 1);
     assert.equal(f.db.raw.prepare("SELECT COUNT(*) n FROM external_jobs WHERE request_id LIKE 'voice-call-end:%'").get().n, 1);
-  });
-
-  test('a repeat while a post is in flight that then fails gets the failure too, so it is retried', async (t) => {
-    let fail;
-    const f = fixture(t, { send: () => new Promise((resolve, reject) => { fail = () => reject(Object.assign(new Error('x'), { code: 'ETIMEDOUT' })); }) });
-    const callId = f.open();
-    const first = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' });
-    const repeat = f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' });
-    await new Promise((r) => setImmediate(r));
-    fail();
-    await assert.rejects(first, (err) => err.code === 'VOICE_CALL_POST_FAILED');
-    await assert.rejects(repeat, (err) => err.code === 'VOICE_CALL_POST_FAILED');
-    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).finalized_at, null);
+    assert.deepEqual(f.sent, []);
   });
 
   test('the summary gives the call\'s own length, not the time of a later hand-over', async (t) => {
@@ -154,35 +110,23 @@ describe('call_end', () => {
     f.open();
     f.setNow(NOW + 30 * 60_000);
     await f.service.end({ callId: first, transcript: TRANSCRIPT, reason: 'superseded' });
-    assert.match(f.sent[0].params.text, /^📞 Voice call · 3 min · 0 tasks/);
+    assert.match(f.endJob(first).task, /\(Voice call · 3 min · 0 tasks\)/);
   });
 
-  test('a failed post is VOICE_CALL_POST_FAILED and leaves the call unfinalized, so the retry posts it', async (t) => {
-    let fail = true;
-    const f = fixture(t, { send: () => { if (fail) throw Object.assign(new Error('Bad Gateway'), { code: 'ETIMEDOUT' }); } });
-    const callId = f.open();
-    await assert.rejects(f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), (err) => err.code === 'VOICE_CALL_POST_FAILED');
-    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).finalized_at, null);
-    assert.equal(f.endJob(callId), undefined, 'no end job before the transcript is posted');
-    fail = false;
-    assert.equal((await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' })).posted, true);
-    assert.ok(f.endJob(callId));
-  });
-
-  test('a call a newer call already ended still gets its transcript', async (t) => {
+  test('a call a newer call already ended still hands its transcript to the session', async (t) => {
     const f = fixture(t);
     const first = f.open();
     f.setNow(NOW + 1000);
     f.open();
     assert.equal(f.db.getVoiceCall(callKeyOf(first)).end_reason, 'superseded');
-    assert.equal((await f.service.end({ callId: first, transcript: TRANSCRIPT, reason: 'superseded' })).posted, true);
+    assert.equal((await f.service.end({ callId: first, transcript: TRANSCRIPT, reason: 'superseded' })).jobSubmitted, true);
     assert.equal(f.db.getVoiceCall(callKeyOf(first)).end_reason, 'superseded');
   });
 
-  test('nothing said: nothing posted, no job; a call that never started gives its link back', async (t) => {
+  test('nothing said: no job; a call that never started gives its link back', async (t) => {
     const f = fixture(t);
     const callId = f.open();
-    assert.deepEqual(await f.service.end({ callId, transcript: '', reason: 'page-end' }), { ended: true, posted: false, jobSubmitted: false });
+    assert.deepEqual(await f.service.end({ callId, transcript: '', reason: 'page-end' }), { ended: true, jobSubmitted: false });
     assert.equal(f.sent.length, 0);
     assert.equal(f.endJob(callId), undefined);
     // The ElevenLabs session could not be set up: the same /talk link works
@@ -204,12 +148,11 @@ describe('call_end', () => {
     assert.throws(() => f.service.validate(credentials), (err) => err.code === 'VOICE_CALL_TOKEN_USED');
   });
 
-  test('secrets in the transcript are masked before it is posted or handed to the session', async (t) => {
+  test('secrets in the transcript are masked before it is handed to the session', async (t) => {
     const f = fixture(t);
     const callId = f.open();
     const secret = 'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij';
     await f.service.end({ callId, transcript: `Ivan: the token is ${secret}`, reason: 'page-end' });
-    assert.ok(!f.sent[0].params.text.includes(secret));
     assert.ok(!f.endJob(callId).payload.includes(secret));
   });
 

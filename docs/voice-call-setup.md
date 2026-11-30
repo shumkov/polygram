@@ -3,14 +3,15 @@
 How to switch on the live voice call (spec: `docs/voice-call-miniapp-spec.md`,
 issue #170) for one bot. Phase 1: the talker is Claude Haiku on the
 subscription, through the talk service's custom-LLM pass-through to CLIProxy;
-`ask_agent` tasks go to the chat's real agent as voice-call jobs, and the call's
-transcript is posted to the chat at the end.
+`ask_agent` tasks go to the chat's real agent as voice-call jobs, and at the
+end the call's transcript goes to the chat's session (it is not posted to the
+chat).
 
 Pieces:
 
 | Piece | Where |
 |---|---|
-| `/talk`, start tokens, IPC `call_validate` / `call_submit` / `call_status` / `call_end`, `voice_calls` and `voice_call_tasks` rows, transcript post | the polygram daemon (`lib/voice-call/`) |
+| `/talk`, start tokens, IPC `call_validate` / `call_submit` / `call_status` / `call_end`, `voice_calls` and `voice_call_tasks` rows, transcript hand-over to the session | the polygram daemon (`lib/voice-call/`) |
 | page + API (`/api/call/*`, `/api/task*`), custom LLM `/llm/v1/chat/completions` | `polygram-talk` (`scripts/polygram-talk.js`, `lib/talk/`, `voice-call/web/`) |
 | the talker's voice and turn-taking | ElevenLabs agent from `voice-call/agent.json` |
 | the talker's words | CLIProxy (`/etc/polygram/<bot>-claude-proxy.json`), Claude Haiku 5.5, thinking off |
@@ -299,12 +300,11 @@ On iOS and Android Telegram, in the enabled chat:
    the chat, at your next pause, it speaks a one- or two-sentence result and
    says the details are in the chat.
 4. Say goodbye: it says goodbye and keeps listening (only you end a call);
-   press End. The chat gets
-   `📞 Voice call · N min · M tasks` with the transcript (a `.txt` file when
-   long); then type a follow-up that needs the call ("the second one, in
-   detail"): the agent has the transcript.
+   press End. Nothing is posted to the chat; type a follow-up that needs
+   the call ("the second one, in detail"): the agent has the transcript.
 5. Swipe down: the app must not close. Lock the screen or leave the app: the
-   call ends, and its transcript arrives within about two minutes. Mute,
+   call ends, and its transcript reaches the session within about two
+   minutes. Mute,
    Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
    chat again." A call that stood down to the orb before it talked (a

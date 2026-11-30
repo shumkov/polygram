@@ -21,9 +21,9 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
 - v1: Ivan only, one Claude-backed chat or topic on the VPS `shumabit` bot
   (his DM is Codex-backed; which chat is decided before the first call).
 - Designed for later: any chat or forum topic (role topics) and more people,
-  enabled per chat/topic by config. Group topics are public: the transcript and
-  the agent's replies are visible to members (privacy decision before enabling
-  one).
+  enabled per chat/topic by config. Group topics are public: the agent's
+  replies to a call's tasks are visible to members (privacy decision before
+  enabling one).
 - Russian and English, switching freely.
 - Out of scope: Google Meet, phone/SIP, recognising who is speaking (Later).
 
@@ -43,8 +43,9 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
   the chat as the agent's normal reply.
 - Nothing outward-facing, paid or destructive happens from the call: such steps
   wait for confirmation in the chat.
-- After the call the chat gets the transcript and the agent session has it, so
-  Ivan can continue in text.
+- After the call the agent session has the transcript, so Ivan can continue
+  in text. Nothing is posted to the chat at the end: a long call's transcript
+  is too long to read there.
 - The page disables Telegram's swipe-to-close and keeps the screen awake;
   leaving the app ends the call (iOS cuts the mic in the background).
 
@@ -128,12 +129,10 @@ result capture, transcript delivery
     tick).
   - `call_status({ callId, taskId })`: `pending` / `done` with the result in
     speech form / `failed`.
-  - `call_end({ callId, transcript })`: posts the transcript to the chat (as a
-    `.txt` document if longer than one message, plus a one-line summary
-    message, both recorded) and submits a silent job `voice-call-end:<callId>`
-    carrying the transcript tail (capped to fit the 32 KB job limit) and the
-    message ids, so the live session has it; the agent replies `NO_REPLY`
-    unless a follow-up is needed.
+  - `call_end({ callId, transcript })`: posts nothing to the chat; submits a
+    silent job `voice-call-end:<callId>` carrying the transcript tail (capped
+    to fit the 32 KB job limit), so the live session has it; the agent
+    replies `NO_REPLY`.
 - **Job framing.** `renderJobVoice` gets a voice-call variant per backend instead
   of "no person in this chat wrote to you": Ivan asked this by voice in a live
   call; answer in the chat; open with a 1–3 sentence summary because it will be
@@ -301,7 +300,7 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
 | ElevenLabs down / out of credit | Session fails or drops; page says so. |
 | Agent busy | Job queues; talker says Shumabit is still on something. |
 | Task fails | Short spoken note; details in the chat. |
-| Page killed by iOS / no End | Finaliser ends the call after 3 min without shim requests; transcript still delivered. |
+| Page killed by iOS / no End | Finaliser ends the call after 3 min without shim requests; transcript still handed to the session. |
 | Daemon restarts mid-call | Call rows persist; IPC retries after re-reading the secret. |
 | talk service restarts mid-call | Shim history lost: transcript partial; call ends. |
 
@@ -334,15 +333,15 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
    `start_param` mismatch, missing `start_param` refused), start
    token HMAC/expiry, chat requirements, `call_submit` requestId and route,
    result capture for Codex and Claude CLI job turns, `call_end` transcript as
-   document + silent job within 32 KB, call rows surviving a restart.
+   a silent job within 32 KB (nothing posted), call rows surviving a restart.
 3. talk service tests: shim auth, unknown callId, marker replacement, upstream
    abort on disconnect, request cap, finaliser on silence, with fake IPC,
    fake CLIProxy and fake ElevenLabs token endpoint.
 4. Latency on the VPS: shim first token for RU/EN, plain and tool-call turns;
    target p50 ≤ 1.2 s for plain turns.
 5. Phase 1 on real phones: a task round trip ("what are this week's orders?")
-   spoken back and visible in the chat, transcript at the end, and a text
-   follow-up that uses the call context.
+   spoken back and visible in the chat, and a text follow-up after the call
+   that uses the call's transcript.
 
 
 ## Phase 1 design (implementation notes)
@@ -491,8 +490,8 @@ spoken), a newer call of the same caller (`call_validate` returns the call
 keys it ended), the registry's eviction, or service stop (open
 calls are handed over before exit, up to 8 s). Ending drops the call at once
 (later requests are 404) and sends IPC `call_end` with the transcript; while
-the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) or the post failed
-(`VOICE_CALL_POST_FAILED`) it is retried after 2, 5, 15, 30 and 60 s. With a
+the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) it is retried after
+2, 5, 15, 30 and 60 s. With a
 state directory (`POLYGRAM_TALK_STATE_DIR`, else systemd's
 `$STATE_DIRECTORY`), each hand-over is first written there as one
 owner-only file (callId, reason, transcript), removed once delivered or
@@ -504,7 +503,8 @@ stood down to the orb button because the WebView refused the microphone or
 audio before a tap), the call is handed over as `not-started`, which gives
 its start token back, so the tap can use the same link.
 
-**Transcript text** (built by the talk service, posted by the daemon):
+**Transcript text** (built by the talk service, handed to the session by
+the daemon):
 
 ```
 Shumabit: Привет, Иван, слушаю.
@@ -556,18 +556,16 @@ result, created_at, settled_at)`. An older polygram runs on it unchanged.
   its answer, if any, will be in the chat, and does not hand it over again).
 - `call_end({ callId, transcript, reason })`: ends the row (unless a newer
   call did) at once, so the call takes no more tasks. `not-started` gives the
-  start token back when the call handed over no task. An empty transcript
-  posts nothing. Otherwise, under an in-memory claim (a repeat while posting
-  is a duplicate), the transcript, secrets masked, goes to the call's own
-  chat or topic with `strictDestination` (a deleted topic never spills it into
-  a forum's General): one plain-text message `📞 Voice call · 12 min · 2
-  tasks` + transcript, or, over 4000 characters, one `.txt` document with
-  that line as its caption (one recorded message instead of a document plus
-  a summary message). Only then is the row finalized and a silent job
-  `voice-call-end:<callKey>` submitted, carrying the transcript tail (cut at
-  a line start to fit 28 KB of the 32 KB job limit) and the posted message
-  id. A failed post answers `VOICE_CALL_POST_FAILED` and the talk service
-  retries.
+  start token back when the call handed over no task. Nothing is posted to
+  the chat: Ivan's first real call showed a long call's transcript is too
+  long to be useful there. A non-empty transcript, secrets masked, goes to
+  the call's own session as a silent job `voice-call-end:<callKey>`; its
+  task line carries the summary (`Voice call · 12 min · 2 tasks`) and its
+  payload the transcript tail (cut at a line start to fit 28 KB of the
+  32 KB job limit). Then the row is finalized; a repeat is a duplicate. If
+  the job is refused, the call is still finalized and `voice-call-ended`
+  logs `ok: false`: the transcript is context for text follow-ups, not an
+  archive, and is kept nowhere else.
 
 **Job framing.** `renderJobVoice` gets `voiceCall: 'task' | 'end'`, chosen in
 the dispatch from the request-id prefix:
@@ -579,7 +577,8 @@ the dispatch from the request-id prefix:
   outward-facing, paid or destructive step because of a call: describe it and
   ask for confirmation in the chat; only the caller's own typed message in
   this chat is a go, never a yes said in the call or relayed.
-- end: the call ended, its transcript is posted; keep it as context for what
+- end: the call ended, its transcript is in the data (not posted in the
+  chat); keep it as context for what
   the caller types next; take no action because of it (whatever the call
   asked for came as its own tasks); post nothing (Codex: exactly
   `NO_REPLY`). This is stricter than v3's "unless a follow-up is needed":
@@ -647,9 +646,8 @@ Codex lease.
   topic scope, `call_submit` route/request id/payload/limits/age/idempotency,
   `call_status` states, capture for Codex and Claude CLI job turns (wrong turn
   id, no turn id, raw result text, flagged secrets), framing per backend,
-  `call_end` message vs document, strict destination, once only, failed post
-  retried, silent job within 32 KB, token given back for `not-started`, task
-  rows surviving a reopen.
+  `call_end` posting nothing, once only, silent job within 32 KB, token given
+  back for `not-started`, task rows surviving a reopen.
 - Talk service: auth (missing/wrong/right, header shape logged once), unknown
   call and the callId in place of the callRef, body cap, rewrite (system
   prompt, context escaping, markers, notes, whitelist, `reasoning_effort`),

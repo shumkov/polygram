@@ -69,7 +69,7 @@ async function harness(t, { proxy, cliproxy, llmOverrides = {}, now, context = '
       validateCall: async () => ({ callId: CALL_ID, chatLabel: 'Ivan DM', callerName: 'Ivan', context, superseded: [] }),
       submitTask: async ({ taskId }) => ({ taskId }),
       taskStatus: async () => ({ state: 'done', result: 'Twelve orders, two unpaid.' }),
-      endCall: async (input) => { ends.push(input); return { duplicate: false, posted: true }; },
+      endCall: async (input) => { ends.push(input); return { duplicate: false, jobSubmitted: true }; },
     },
     minter: { mint: async () => 'conversation-token' },
     llm: { secretFile, cliproxyConfigFile, prompt: PROMPT, model: 'claude-haiku-5-5', timeZone: 'UTC', ...llmOverrides },

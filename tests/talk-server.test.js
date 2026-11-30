@@ -53,7 +53,7 @@ async function harness(t, { validateCall, mint, stub = true, now, daemon = {} } 
       },
       submitTask: async (input) => { calls.submit.push(input); return daemon.submitTask ? daemon.submitTask(input) : { taskId: input.taskId }; },
       taskStatus: async (input) => { calls.status.push(input); return daemon.taskStatus ? daemon.taskStatus(input) : { state: 'pending' }; },
-      endCall: async (input) => { calls.end.push(input); return daemon.endCall ? daemon.endCall(input) : { duplicate: false, posted: true }; },
+      endCall: async (input) => { calls.end.push(input); return daemon.endCall ? daemon.endCall(input) : { duplicate: false, jobSubmitted: true }; },
     },
     minter: {
       mint: async () => {
@@ -382,26 +382,11 @@ describe('call end and the transcript hand-over', () => {
     assert.equal((await h.post('/api/call/ping', { callId: CALL_ID })).status, 404);
   });
 
-  test('a transcript whose Telegram post failed is handed over again, not lost', async (t) => {
-    let answers = ['VOICE_CALL_POST_FAILED', null];
-    const h = await harness(t, {
-      stub: false,
-      daemon: { endCall: () => { const code = answers.shift(); if (code) throw Object.assign(new Error('x'), { code }); return { duplicate: false, posted: true }; } },
-    });
-    await h.start();
-    await h.post('/api/call/end', { callId: CALL_ID });
-    await new Promise((r) => setImmediate(r));
-    h.runTimers();
-    await new Promise((r) => setImmediate(r));
-    assert.equal(h.calls.end.length, 2);
-    assert.ok(h.logs.some((l) => /call handed over ref=AbCdEf/.test(l)));
-  });
-
   test('a hand-over that found the daemon away is retried with backoff; a refusal is final', async (t) => {
     let answers = ['DAEMON_UNAVAILABLE', 'DAEMON_UNAVAILABLE', null];
     const h = await harness(t, {
       stub: false,
-      daemon: { endCall: () => { const code = answers.shift(); if (code) throw Object.assign(new Error('x'), { code }); return { duplicate: false, posted: true }; } },
+      daemon: { endCall: () => { const code = answers.shift(); if (code) throw Object.assign(new Error('x'), { code }); return { duplicate: false, jobSubmitted: true }; } },
     });
     await h.start();
     h.registry.get(CALL_ID).llm.total = 1;

@@ -4744,7 +4744,6 @@ async function main() {
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
     getBotUsername: () => { try { return bot?.botInfo?.username ?? null; } catch { return null; } },
     getJobs: () => externalJobService,
-    bot, tg, botName: BOT_NAME,
     logEvent, logger: console,
   });
   const jobPresence = createJobPresence({
