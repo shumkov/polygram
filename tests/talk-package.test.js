@@ -38,6 +38,7 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'voice-call/web/index.html',
     'voice-call/web/app.js',
     'voice-call/web/call-logic.js',
+    'voice-call/web/openai-engine.js',
     'voice-call/web/style.css',
     'voice-call/web/vendor/elevenlabs-client/1.36.1/lib.iife.js',
     'voice-call/web/vendor/elevenlabs-client/1.36.1/worklets/rawAudioProcessor.js',

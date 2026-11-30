@@ -87,7 +87,7 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -117,6 +117,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     const body = JSON.parse(init.body);
     requests.push({ url, body });
     const res = url === 'api/call/start' ? start
+      : url === 'api/call/connect' ? connectAnswer
       : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
         : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.' } }
           : { status: 200, body: { ended: true } };
@@ -165,6 +166,23 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     },
   };
 
+  // The GPT-Live module: it posts an offer through `connect` and reports
+  // the media connecting when the test says so (openaiConnected()).
+  const openaiSessions = [];
+  const TalkOpenAI = {
+    async startSession(options) {
+      const session = { options, ended: false, answer: null, muted: null };
+      openaiSessions.push(session);
+      session.answer = await options.connect('v=0 offer');
+      return {
+        endSession: async () => { session.ended = true; },
+        getInputVolume: () => levels.input,
+        getOutputVolume: () => levels.output,
+        setMicMuted(muted) { session.muted = muted; },
+      };
+    },
+  };
+
   const docListeners = {};
   const winListeners = {};
   const document = {
@@ -199,6 +217,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
     AudioContext: FakeAudioContext,
     ElevenLabsClient,
+    TalkOpenAI,
     addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
   };
   sandbox.window = sandbox;
@@ -210,7 +229,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
   return {
     el: (id) => elements.get(id),
-    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages,
+    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages, openaiSessions,
+    openaiConnected: () => openaiSessions.at(-1).options.onConnect(),
     paths: () => requests.map((r) => r.url),
     // The image shown in the portal (the one with the "on" class).
     face: () => {
@@ -590,5 +610,61 @@ describe('voice call page: persona', () => {
       assert.equal(page.el('orb').width, 640);
       page.runFrames(3);
     }
+  });
+});
+
+describe('voice call page: a chat on GPT-Live', () => {
+  const OPENAI_START = { status: 200, body: { engine: 'openai', callId: 'call-1', chatLabel: 'Test chat' } };
+
+  test('after call/start the offer goes to call/connect with the callId; ElevenLabs is never started', async () => {
+    const page = openPage({ start: OPENAI_START });
+    await settle();
+    assert.deepEqual(page.paths(), ['api/call/start', 'api/call/connect']);
+    assert.deepEqual(page.requests[1].body, { callId: 'call-1', sdp: 'v=0 offer' });
+    assert.equal(page.sessions.length, 0, 'no ElevenLabs session');
+    assert.equal(page.openaiSessions.length, 1);
+    assert.equal(page.openaiSessions[0].answer, 'v=0 answer');
+    // The page's own microphone stream is the call's: not released.
+    assert.equal(page.stoppedTracks.length, 0);
+    // Live only once media flows.
+    assert.equal(page.el('state').textContent, 'Connecting…');
+    page.openaiConnected();
+    assert.equal(page.el('state').textContent, 'Listening');
+    assert.deepEqual(page.intervals.map((i) => [i.ms, i.cleared]), [[30_000, false]]);
+  });
+
+  test('the screen follows the reply\'s level; mute and End reach the session; End tells the talk service', async () => {
+    const page = openPage({ start: OPENAI_START });
+    await settle();
+    page.openaiConnected();
+    page.openaiSessions[0].options.onModeChange({ mode: 'speaking' });
+    assert.equal(page.el('state').textContent, 'Speaking');
+    page.el('mute').click();
+    assert.equal(page.openaiSessions[0].muted, true);
+    page.el('end').click();
+    await settle();
+    assert.equal(page.openaiSessions[0].ended, true);
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }]);
+    // No task chip and no task polling on this engine.
+    assert.equal(page.el('task').hidden, true);
+    assert.ok(!page.paths().includes('api/task/status'));
+  });
+
+  test('a session that cannot start ends the attempt with the reason and tells the talk service', async () => {
+    const page = openPage({ start: OPENAI_START, connectAnswer: { status: 502, body: { error: 'voice-unavailable' } } });
+    await settle();
+    assert.equal(page.el('notice').textContent, 'Could not start the voice session. Try again.');
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'start-failed' }]);
+    assert.equal(page.stoppedTracks.length, 1, 'the microphone is released');
+  });
+
+  test('a lost peer ends the call as disconnected', async () => {
+    const page = openPage({ start: OPENAI_START });
+    await settle();
+    page.openaiConnected();
+    page.openaiSessions[0].options.onDisconnect({ reason: 'error' });
+    await settle();
+    assert.equal(page.el('notice').textContent, 'The connection was lost.');
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'disconnected' }]);
   });
 });

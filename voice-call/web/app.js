@@ -12,6 +12,13 @@
  * one the phone killed. The End button or leaving the app ends the call (or
  * the talk service's limits do); the talker never does.
  *
+ * A chat on OpenAI's GPT-Live (call/start answers engine "openai") takes
+ * another path after the microphone: openai-engine.js sends the page's
+ * WebRTC offer through api/call/connect and plays the reply. Tasks, results
+ * and the transcript then run on the talk service's own connection, so the
+ * page has no tools, no task chip and no captions; the screen follows the
+ * audio levels.
+ *
  * The page shows the bot's persona (persona/persona.json, served by the
  * talk service when the bot has one) or, without it, the orb.
  *
@@ -402,9 +409,23 @@
       // The user left while the session was connecting.
       if (document.visibilityState === 'hidden') leftApp('hidden');
     };
+    const onDisconnect = (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected'); };
+    const onModeChange = ({ mode }) => {
+      if (!mine()) return;
+      s.mode = mode;
+      if (mode === 'speaking') s.thinkingSince = null;
+      render();
+    };
+    const gptLive = started.engine === 'openai';
     let conversation;
     try {
-      conversation = await window.ElevenLabsClient.Conversation.startSession({
+      conversation = gptLive ? await window.TalkOpenAI.startSession({
+        mic,
+        connect: async (sdp) => (await api('api/call/connect', { callId: started.callId, sdp })).answer,
+        onConnect: goLive,
+        onDisconnect,
+        onModeChange,
+      }) : await window.ElevenLabsClient.Conversation.startSession({
         conversationToken: started.conversationToken,
         connectionType: 'webrtc',
         // ElevenLabs gets the call's callRef, never the callId the page's
@@ -414,14 +435,9 @@
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
         clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
         onConnect: goLive,
-        onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected'); },
+        onDisconnect,
         onError: (message) => { if (mine() && s.phase !== 'live') notice(String(message || 'Voice connection failed.')); },
-        onModeChange: ({ mode }) => {
-          if (!mine()) return;
-          s.mode = mode;
-          if (mode === 'speaking') s.thinkingSince = null;
-          render();
-        },
+        onModeChange,
         onMessage: ({ message, role }) => {
           if (!mine()) return;
           addCaption(role, message);
@@ -440,10 +456,13 @@
       finish('Could not start the voice session. Try again.', undefined, 'start-failed');
       return;
     }
-    stopStream(mic);
+    // GPT-Live sends the page's own stream for the whole call; ElevenLabs
+    // opened one of its own.
+    if (!gptLive) stopStream(mic);
     if (!mine()) { conversation.endSession().catch(() => {}); return; }
     s.conversation = conversation;
-    goLive();
+    // GPT-Live goes live when media flows (its onConnect).
+    if (!gptLive) goLive();
   }
 
   // Ends the call. 'idle' instead of 'ended' is the automatic start
