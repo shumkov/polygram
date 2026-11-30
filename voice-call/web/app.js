@@ -474,10 +474,9 @@
   const leftApp = (trigger) => { if (s.phase === 'live' && L.endsWhenHidden(launch.platform)) endCall(trigger); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); });
   window.addEventListener('pagehide', () => endCall('pagehide'));
-  tg.onEvent((type, data) => {
-    if (type === 'visibility_changed' && data && data.is_visible === false) leftApp('hidden');
-    else if (type === 'deactivated') leftApp('deactivated');
-  });
+  // Telegram's "deactivated" (the Mini App minimized inside Telegram) is
+  // not leaving: the app stays in the foreground with its microphone.
+  tg.onEvent((type, data) => { if (type === 'visibility_changed' && data && data.is_visible === false) leftApp('hidden'); });
 
   el.orbButton.addEventListener('click', () => startCall());
   el.end.addEventListener('click', () => endCall('end-button'));

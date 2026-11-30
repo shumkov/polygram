@@ -378,8 +378,8 @@ fallback sentence), `code=CLIPROXY_DISABLED` / `CLIPROXY_NOT_LOOPBACK`
 caller's turn number, and how many requests in a row ElevenLabs sent for
 the same turn: each `again` is a whole new generation the caller waits
 through), `call end … trigger=` (what
-ended it on the page: `end-button`, `pagehide`, `hidden` or `deactivated`
-on a phone, `disconnected`, `gone`, a failed start), `call handed over` /
+ended it on the page: `end-button`, `pagehide`, `hidden` on a phone,
+`disconnected`, `gone`, a failed start), `call handed over` /
 `hand-over retry` / `hand-over failed` (the transcript).
 
 ## 7. Persona (optional)

@@ -34,8 +34,8 @@
   }
 
   /**
-   * Whether leaving Telegram (the page hidden, Telegram's visibility_changed
-   * or deactivated) ends the call on this platform. On a phone the system
+   * Whether leaving Telegram (the page hidden, Telegram's visibility_changed)
+   * ends the call on this platform. On a phone the system
    * takes the microphone from an app in the background, so the call is
    * over. On Desktop and the web clients the Mini App is a panel whose
    * focus and visibility change with screenshots and window switches while

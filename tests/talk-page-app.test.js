@@ -363,7 +363,6 @@ describe('voice call page: what ends a call', () => {
     for (const [platform, leave, trigger] of [
       ['ios', (p) => p.hide(), 'hidden'],
       ['android', (p) => p.telegram('visibility_changed', { is_visible: false }), 'hidden'],
-      ['ios', (p) => p.telegram('deactivated', {}), 'deactivated'],
     ]) {
       const page = opened(platform);
       await settle();
@@ -371,6 +370,13 @@ describe('voice call page: what ends a call', () => {
       await settle();
       assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger }], platform);
     }
+    // A Mini App minimized inside Telegram (deactivated) keeps the app in
+    // the foreground and the microphone: the call goes on.
+    const minimized = opened('ios');
+    await settle();
+    minimized.telegram('deactivated', {});
+    await settle();
+    assert.deepEqual(minimized.ends(), []);
   });
 
   test('a lost session or a call the service dropped ends with its reason', async () => {
