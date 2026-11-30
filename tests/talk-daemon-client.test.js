@@ -117,6 +117,9 @@ describe('talk daemon client', () => {
       { label: 'Reading /home/shumabit/.ssh', elapsedS: 1 }, { label: 'rm -rf /', elapsedS: 1 }, { label: 'x'.repeat(41), elapsedS: 1 },
       { label: 'Reading files', elapsedS: -1 }, { label: 'Reading files', elapsedS: 1.5 }, { label: 'Reading files', elapsedS: 90_000 },
       { label: 42, elapsedS: 1 }, 'Reading files', null,
+      // Plain words, but not one of the daemon's labels: the text of a turn
+      // shaped like a label must not reach the page either.
+      { label: 'Checking Ivan\'s bank account', elapsedS: 1 }, { label: 'Reading files…', elapsedS: 1 },
     ]) {
       progress = bad;
       assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending' }, JSON.stringify(bad));
