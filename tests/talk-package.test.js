@@ -49,6 +49,8 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'voice-call/openai-live.json',
     'lib/talk/openai-live.js',
     'lib/talk/openai-call.js',
+    'lib/talk/openai-engine.js',
+    'lib/voice-call/engine.js',
     'scripts/talk-agent-apply.js',
   ]) {
     assert.ok(files.has(shipped), `${shipped} must be published`);

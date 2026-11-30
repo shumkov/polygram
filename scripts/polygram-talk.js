@@ -27,10 +27,15 @@
  *   POLYGRAM_TALK_STUB_TASKS          "1" enables the stub: canned task results (lib/talk/stub-tasks.js)
  *   POLYGRAM_TALK_PERSONA_DIR         optional, absolute: the bot's persona for the call screen
  *                                     (lib/talk/persona.js); without it the page shows the orb
+ *   POLYGRAM_TALK_OPENAI_KEY_FILE     the OpenAI API key for chats on GPT-Live (voiceCallEngine
+ *                                     "openai"; absolute, owner-only); unset, such a call is
+ *                                     refused as voice-unavailable
+ *   POLYGRAM_TALK_OPENAI_BACKEND_MODEL  default gpt-6-luna: the Responses model GPT-Live
+ *                                     delegates ask_agent to
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
  *
  * The talker prompt is `prompt.prompt` of voice-call/agent.json, the text the
- * ElevenLabs agent stores too.
+ * ElevenLabs agent stores too. GPT-Live's prompts are voice-call/openai-live.json.
  *
  * See docs/voice-call-setup.md.
  */
@@ -47,11 +52,13 @@ const { createConversationTokenMinter } = require('../lib/talk/elevenlabs');
 const { createStubTasks } = require('../lib/talk/stub-tasks');
 const { loadPersona } = require('../lib/talk/persona');
 const { createTalkServer } = require('../lib/talk/server');
+const { createOpenAIEngine } = require('../lib/talk/openai-engine');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8790;
 const STATIC_DIR = path.join(__dirname, '..', 'voice-call', 'web');
 const AGENT_CONFIG = path.join(__dirname, '..', 'voice-call', 'agent.json');
+const OPENAI_PROMPTS = path.join(__dirname, '..', 'voice-call', 'openai-live.json');
 const MODEL_SHAPE = /^[A-Za-z0-9._:()-]{1,80}$/;
 
 function fail(message) {
@@ -84,7 +91,13 @@ function readSettings(env) {
   if (model && !MODEL_SHAPE.test(model)) fail('POLYGRAM_TALK_LLM_MODEL is not a model name');
   const stateDir = env.POLYGRAM_TALK_STATE_DIR || env.STATE_DIRECTORY || null;
   if (stateDir && !path.isAbsolute(stateDir)) fail('POLYGRAM_TALK_STATE_DIR must be an absolute path');
-  return { botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model, stateDir };
+  const openaiKeyFile = env.POLYGRAM_TALK_OPENAI_KEY_FILE || null;
+  if (openaiKeyFile && !path.isAbsolute(openaiKeyFile)) fail('POLYGRAM_TALK_OPENAI_KEY_FILE must be an absolute path');
+  const openaiBackendModel = env.POLYGRAM_TALK_OPENAI_BACKEND_MODEL || undefined;
+  if (openaiBackendModel && !MODEL_SHAPE.test(openaiBackendModel)) fail('POLYGRAM_TALK_OPENAI_BACKEND_MODEL is not a model name');
+  return {
+    botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model, stateDir, openaiKeyFile, openaiBackendModel,
+  };
 }
 
 function readTalkerPrompt() {
@@ -110,6 +123,19 @@ function main() {
     prompt: readTalkerPrompt(),
     model: settings.model,
   } : null;
+  let openai = null;
+  if (settings.openaiKeyFile) {
+    try {
+      openai = createOpenAIEngine({
+        keyFile: settings.openaiKeyFile,
+        prompts: JSON.parse(fs.readFileSync(OPENAI_PROMPTS, 'utf8')),
+        backendModel: settings.openaiBackendModel,
+        stateDir: settings.stateDir ? path.join(settings.stateDir, 'openai-sessions') : null,
+      });
+    } catch (err) {
+      fail(`GPT-Live engine: ${err.message}`);
+    }
+  }
   const { server, shutdown } = createTalkServer({
     staticDir: STATIC_DIR,
     daemon: createDaemonClient({ botName: settings.botName }),
@@ -117,13 +143,15 @@ function main() {
     stubTasks: settings.stub ? createStubTasks() : null,
     persona: settings.persona,
     llm,
+    openai,
     stateDir: settings.stateDir ? path.join(settings.stateDir, 'handovers') : null,
   });
   server.on('error', (err) => fail(`listen failed: ${err.code || err.message}`));
   server.listen(settings.port, settings.host, () => {
     const shown = net.isIPv6(settings.host) ? `[${settings.host}]` : settings.host;
     console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}`
-      + `${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''} llm=${llm ? 'on' : 'off'}`);
+      + `${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''} llm=${llm ? 'on' : 'off'}`
+      + ` openai=${openai ? 'on' : 'off'}`);
   });
   let stopping = false;
   // Open calls end and their transcripts go to the daemon before exit.

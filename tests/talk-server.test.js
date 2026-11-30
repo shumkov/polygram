@@ -126,7 +126,8 @@ describe('POST /api/call/start', () => {
     const h = await harness(t);
     const res = await h.start();
     assert.equal(res.status, 200);
-    assert.deepEqual(Object.keys(res.body).sort(), ['callId', 'callRef', 'chatLabel', 'conversationToken']);
+    assert.deepEqual(Object.keys(res.body).sort(), ['callId', 'callRef', 'chatLabel', 'conversationToken', 'engine']);
+    assert.equal(res.body.engine, 'elevenlabs');
     assert.deepEqual([res.body.conversationToken, res.body.callId, res.body.chatLabel], [CONVERSATION_TOKEN, CALL_ID, 'Ivan DM']);
     // ElevenLabs gets the callRef; it is not the callId and opens no /api route.
     assert.match(res.body.callRef, /^[A-Za-z0-9_-]{22}$/);

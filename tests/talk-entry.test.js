@@ -40,6 +40,8 @@ test('polygram-talk refuses to start without a valid bot, key file path, agent i
     [{ ...VALID, POLYGRAM_TALK_LLM_SECRET_FILE: '/x/s', POLYGRAM_TALK_CLIPROXY_CONFIG: 'proxy.json' }, /POLYGRAM_TALK_CLIPROXY_CONFIG/],
     [{ ...VALID, POLYGRAM_TALK_LLM_MODEL: 'claude haiku; rm' }, /POLYGRAM_TALK_LLM_MODEL/],
     [{ ...VALID, POLYGRAM_TALK_STATE_DIR: 'state' }, /POLYGRAM_TALK_STATE_DIR must be an absolute path/],
+    [{ ...VALID, POLYGRAM_TALK_OPENAI_KEY_FILE: 'openai.key' }, /POLYGRAM_TALK_OPENAI_KEY_FILE must be an absolute path/],
+    [{ ...VALID, POLYGRAM_TALK_OPENAI_KEY_FILE: '/x/openai.key', POLYGRAM_TALK_OPENAI_BACKEND_MODEL: 'gpt 6; rm' }, /POLYGRAM_TALK_OPENAI_BACKEND_MODEL/],
   ];
   for (const [env, reason] of cases) {
     const out = run(env);
@@ -68,6 +70,7 @@ test('polygram-talk listens on POLYGRAM_TALK_HOST, 127.0.0.1 by default', async 
       child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`exited ${code}: ${out}`)); });
     });
     assert.match(out, new RegExp(`listening on http://127\\.0\\.0\\.1:${port} `));
+    assert.match(out, / openai=off/);
     const health = await fetch(`http://127.0.0.1:${port}/healthz`);
     assert.equal(await health.text(), 'ok');
     const exited = new Promise((resolve) => child.once('exit', resolve));
