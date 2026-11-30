@@ -214,6 +214,26 @@ describe('starting a GPT-Live call', () => {
 });
 
 describe('a GPT-Live call in progress', () => {
+  test('the sideband\'s words move the call\'s silence clock; its audio levels do not', async (t) => {
+    // The call ends after its silence (calls.js). A room with noise and no
+    // words must not keep it alive, so only transcripts count.
+    const h = await harness(t);
+    await h.start();
+    await h.connect();
+    const conn = sidebandConn(h);
+    const call = h.registry.get(CALL_ID);
+    call.heardAt = 0;
+    const voiced = Buffer.alloc(960 * 2);
+    for (let i = 0; i < 960; i += 1) voiced.writeInt16LE(i % 2 ? 4000 : -4000, i * 2);
+    conn.send({ type: 'session.input_audio.append', event_id: 'a1', audio: voiced.toString('base64') });
+    conn.send({ type: 'session.output_audio.delta', event_id: 'a2', delta: voiced.toString('base64') });
+    conn.send({ type: 'session.output_transcript.delta', event_id: 'a3', delta: '  ' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(call.heardAt, 0, 'noise and blank transcripts are not heard');
+    conn.send({ type: 'session.input_transcript.delta', event_id: 'a4', delta: 'Алло', start_ms: 0, end_ms: 400 });
+    await waitFor(() => call.heardAt > 0);
+  });
+
   test('the model\'s ask_agent reaches the daemon, its result is spoken, and the end hands the transcript over and closes the session', async (t) => {
     let state = { state: 'pending' };
     const h = await harness(t, { daemon: { taskStatus: async () => state } });

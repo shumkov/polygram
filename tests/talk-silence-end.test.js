@@ -1,0 +1,93 @@
+'use strict';
+
+// A forgotten call must not run for an hour: it ends by itself after its
+// silence (voiceCallSilenceEndS, ten minutes by default) with no words from
+// the caller, no speech from the talker and no task pending. Only what the
+// server hears moves the clock (calls.js heard()); the page's heartbeat
+// keeps a call open but does not make it heard, so a phone left in a room
+// with noise and no words still ends.
+
+const { test, describe } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createCallRegistry } = require('../lib/talk/calls');
+
+const MIN = 60_000;
+const CALL_ID = 'AbCdEfGhIjKlMnOpQrStUv';
+
+function fixture({ silenceEndS = 600 } = {}) {
+  let t = 1_000_000;
+  const dropped = [];
+  const registry = createCallRegistry({ now: () => t, onDrop: (call, reason) => dropped.push(reason) });
+  const call = registry.open(CALL_ID, { silenceEndS });
+  // The page's heartbeat every 30 s: the call stays open, but is not heard.
+  const advance = (ms) => {
+    const until = t + ms;
+    while (t < until) {
+      t = Math.min(until, t + 30_000);
+      registry.touch(registry.get(CALL_ID));
+    }
+    registry.sweep();
+  };
+  return { registry, call, dropped, advance, now: () => t };
+}
+
+describe('silence end', () => {
+  test('after ten minutes with nothing heard the call ends with reason silence, and the reason is remembered', () => {
+    const f = fixture();
+    f.advance(10 * MIN - 30_000);
+    assert.deepEqual(f.dropped, [], 'still open just before');
+    f.advance(30_000);
+    assert.deepEqual(f.dropped, ['silence']);
+    assert.deepEqual(f.registry.ended(CALL_ID), { reason: 'silence', silenceEndS: 600 });
+    // Remembered for a while for the page, then forgotten.
+    f.advance(16 * MIN);
+    assert.equal(f.registry.ended(CALL_ID), null);
+  });
+
+  test('a word, the talker speaking or a result restarts the ten minutes', () => {
+    const f = fixture();
+    f.advance(9 * MIN);
+    f.registry.heard(f.call);
+    f.advance(9 * MIN);
+    assert.deepEqual(f.dropped, []);
+    f.advance(1 * MIN);
+    assert.deepEqual(f.dropped, ['silence']);
+  });
+
+  test('a pending task holds the call open; once it settles the ten minutes start again', () => {
+    const f = fixture();
+    f.call.tasks.set('t1', { state: 'pending' });
+    f.advance(25 * MIN);
+    assert.deepEqual(f.dropped, [], 'the agent is still working');
+    f.call.tasks.get('t1').state = 'done';
+    f.registry.heard(f.call);
+    f.advance(9 * MIN);
+    assert.deepEqual(f.dropped, []);
+    f.advance(1 * MIN);
+    assert.deepEqual(f.dropped, ['silence']);
+  });
+
+  test('a pending task does not lift the 60-minute cap', () => {
+    const f = fixture();
+    f.call.tasks.set('t1', { state: 'pending' });
+    f.advance(60 * MIN);
+    assert.deepEqual(f.dropped, ['max-duration']);
+  });
+
+  test('0 turns it off; another value is the chat\'s own', () => {
+    const off = fixture({ silenceEndS: 0 });
+    off.advance(59 * MIN);
+    assert.deepEqual(off.dropped, []);
+    const five = fixture({ silenceEndS: 300 });
+    five.advance(5 * MIN);
+    assert.deepEqual(five.dropped, ['silence']);
+    assert.deepEqual(five.registry.ended(CALL_ID), { reason: 'silence', silenceEndS: 300 });
+  });
+
+  test('another end is remembered with its own reason', () => {
+    const f = fixture();
+    f.registry.end(CALL_ID, 'page-end');
+    assert.deepEqual(f.registry.ended(CALL_ID), { reason: 'page-end', silenceEndS: 600 });
+  });
+});

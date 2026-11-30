@@ -781,3 +781,54 @@ describe('custom LLM: limits and the end of the call', () => {
     assert.equal(bounded.at(-1), many.at(-1), 'the newest turns are kept');
   });
 });
+
+describe('silence end on ElevenLabs', () => {
+  // A forgotten call ends after ten minutes with no words, no talker speech
+  // and no task pending. On ElevenLabs the server hears the call through
+  // the custom LLM: a request with a new caller turn, or an answer with
+  // text. The page's heartbeat and ElevenLabs' turn-timeout requests (a
+  // user message of dots) keep the call open but are not words.
+  async function silent(t) {
+    let clock = 1_700_000_000_000;
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Слушаю.' }), chunk({}, 'stop'), 'data: [DONE]\n\n']));
+    const h = await harness(t, { proxy, now: () => clock });
+    const ping = () => fetch(`${h.base}/api/call/ping`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) })
+      .then(async (res) => ({ status: res.status, body: await res.json() }));
+    // Minutes pass with the page's heartbeat every minute.
+    const wait = async (minutes) => { for (let i = 0; i < minutes; i += 1) { clock += 60_000; await ping(); } };
+    return { h, proxy, ping, wait, advance: (ms) => { clock += ms; } };
+  }
+
+  test('ten minutes after the last words the call ends with reason silence, and the page is told why', async (t) => {
+    const s = await silent(t);
+    assert.equal((await s.h.llm(s.h.request(asked('Привет')))).status, 200);
+    await s.wait(5);
+    // ElevenLabs' turn timeout: dots, not a caller turn.
+    await (await s.h.llm(s.h.request([...asked('Привет'), { role: 'assistant', content: 'Слушаю.' }, { role: 'user', content: '...' }]))).text();
+    await s.wait(4);
+    assert.equal((await s.ping()).status, 200, 'still open after nine minutes');
+    await s.wait(1);
+    const gone = await s.ping();
+    assert.deepEqual([gone.status, gone.body], [404, { error: 'ended', reason: 'silence', minutes: 10 }]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.h.ends.map((e) => e.reason), ['silence']);
+    assert.ok(s.h.logs.some((l) => /call end ref=\S+ reason=silence /.test(l)), s.h.logs.join('\n'));
+  });
+
+  test('the caller\'s next words restart the ten minutes', async (t) => {
+    const s = await silent(t);
+    await (await s.h.llm(s.h.request(asked('Привет')))).text();
+    await s.wait(8);
+    await (await s.h.llm(s.h.request([...asked('Привет'), { role: 'assistant', content: 'Слушаю.' }, { role: 'user', content: 'Сколько заказов?' }]))).text();
+    await s.wait(9);
+    assert.equal((await s.ping()).status, 200);
+    await s.wait(1);
+    assert.equal((await s.ping()).status, 404);
+  });
+
+  test('a call ended any other way answers the page as before: unknown-call', async (t) => {
+    const s = await silent(t);
+    await fetch(`${s.h.base}/api/call/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) });
+    assert.deepEqual(await s.ping(), { status: 404, body: { error: 'unknown-call' } });
+  });
+});
