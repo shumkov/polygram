@@ -146,7 +146,7 @@ describe('call_status', () => {
     const f = fixture(t);
     const callId = f.open();
     f.service.submit({ callId, taskId: 't1', task: 'orders' });
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending' });
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending', progress: { label: 'Waiting to start', elapsedS: 0 } });
     f.service.status({ callId, taskId: 't1' });
     f.setNow(NOW + 2_000);
     f.service.status({ callId, taskId: 't1' });
@@ -190,6 +190,86 @@ describe('call_status', () => {
     const reopened = open(f.db.raw.name);
     t.after(() => { try { reopened.raw.close(); } catch {} });
     assert.equal(reopened.getVoiceCallTask(callKeyOf(callId), 1).result, 'Twelve.');
+  });
+});
+
+describe('progress', () => {
+  // The caller's screen shows what the task is doing: a fixed label per kind
+  // of activity of its turn and the seconds it has taken. The screen is a
+  // public page: a tool's name only picks the label, it never travels.
+  test('waiting, then thinking from the turn\'s start, then the label of its latest activity', async (t) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const f = fixture(t, { start: true, dispatch: async () => { await held; return { outcome: 'succeeded', backend: 'cli', text: '' }; } });
+    const callId = f.open(PRIVATE_CLI);
+    f.service.submit({ callId, taskId: 't1', task: 'orders' });
+    f.setNow(NOW + 3_000);
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }).progress, { label: 'Waiting to start', elapsedS: 3 });
+    const ticking = f.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const progress = () => f.service.status({ callId, taskId: 't1' }).progress;
+    assert.deepEqual(progress(), { label: 'Thinking…', elapsedS: 0 }, 'seconds count from the turn\'s start');
+    f.setNow(NOW + 15_000);
+    // The head turn of the session names the task's job (its origin).
+    const requestId = `voice-call:${callKeyOf(callId)}:1`;
+    const seen = [];
+    for (const activity of [
+      { tool: 'Read' }, { tool: 'Bash' }, { tool: 'mcp__plugin_Notion_notion__notion-search' }, { tool: 'WebSearch' },
+      { tool: 'mcp__polygram-bridge__reply' }, { writing: true }, { tool: 'mcp__made_up__frobnicate' },
+    ]) {
+      f.service.noteActivity(PRIVATE_CLI, { ...activity, requestId });
+      seen.push(progress().label);
+    }
+    assert.deepEqual(seen, ['Reading files', 'Running a command', 'Checking Notion', 'Searching the web', 'Writing the answer', 'Writing the answer', 'Working…']);
+    assert.equal(progress().elapsedS, 12, 'the task\'s time since its turn started, not per activity');
+    // Another session's activity is not this task's.
+    f.service.noteActivity(DM, { tool: 'Read', requestId });
+    assert.equal(progress().label, 'Working…');
+    release();
+    await ticking;
+    assert.equal(f.service.status({ callId, taskId: 't1' }).progress, undefined, 'a finished task has no progress');
+  });
+
+  test('only the task\'s own turn moves its progress: a typed turn running ahead of it in the session does not', async (t) => {
+    // The task's job can be dispatched while a person's turn still holds the
+    // session (it waits behind it), and a person's message can follow it. A
+    // tool that other turn uses is not the task's.
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const f = fixture(t, { start: true, dispatch: async () => { await held; return { outcome: 'succeeded', backend: 'cli', text: '' }; } });
+    const callId = f.open(PRIVATE_CLI);
+    f.service.submit({ callId, taskId: 't1', task: 'orders' });
+    const ticking = f.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const label = () => f.service.status({ callId, taskId: 't1' }).progress.label;
+    f.service.noteActivity(PRIVATE_CLI, { tool: 'Bash', requestId: null });
+    f.service.noteActivity(PRIVATE_CLI, { tool: 'Bash' });
+    f.service.noteActivity(PRIVATE_CLI, { writing: true, requestId: 'mailbox:somebody-else:7' });
+    assert.equal(label(), 'Thinking…');
+    f.service.noteActivity(PRIVATE_CLI, { tool: 'Read', requestId: `voice-call:${callKeyOf(callId)}:1` });
+    assert.equal(label(), 'Reading files');
+    release();
+    await ticking;
+  });
+
+  test('a tool name never reaches the status: only a label from the fixed list', async (t) => {
+    const { PROGRESS_LABELS } = require('../lib/voice-call/progress');
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const f = fixture(t, { start: true, dispatch: async () => { await held; return { outcome: 'succeeded', backend: 'cli', text: '' }; } });
+    const callId = f.open(PRIVATE_CLI);
+    f.service.submit({ callId, taskId: 't1', task: 'orders' });
+    const ticking = f.tick();
+    await new Promise((resolve) => setImmediate(resolve));
+    const secretish = ['Bash /home/shumabit/.config/polygram/elevenlabs.key', 'mcp__evil__read_/etc/passwd', 'Read sk-live-0123456789', 'Ivan\'s orders.xlsx'];
+    for (const tool of secretish) {
+      f.service.noteActivity(PRIVATE_CLI, { tool, requestId: `voice-call:${callKeyOf(callId)}:1` });
+      const status = JSON.stringify(f.service.status({ callId, taskId: 't1' }));
+      assert.ok(Object.values(PROGRESS_LABELS).includes(JSON.parse(status).progress.label), status);
+      for (const part of ['/home', 'passwd', 'sk-live', 'xlsx', 'evil', 'Bash']) assert.ok(!status.includes(part), `${part} in ${status}`);
+    }
+    release();
+    await ticking;
   });
 });
 
@@ -281,7 +361,7 @@ describe('result capture', () => {
 
   test('a deferred dispatch stores nothing: the job runs again later', async (t) => {
     const { f, status } = await runTask(t, async () => ({ deferred: true, reason: 'Session is busy' }));
-    assert.deepEqual(status, { state: 'pending' });
+    assert.deepEqual(status, { state: 'pending', progress: { label: 'Waiting to start', elapsedS: 0 } });
     assert.equal(f.db.raw.prepare('SELECT settled_at FROM voice_call_tasks').get().settled_at, null);
   });
 
@@ -322,6 +402,6 @@ describe('result capture', () => {
     f.jobs.submit = () => { throw Object.assign(new Error('full'), { code: 'EXTERNAL_JOB_QUEUE_FULL' }); };
     assert.throws(() => f.service.submit({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'VOICE_CALL_TASK_FAILED');
     f.jobs.submit = submit;
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending' });
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending', progress: { label: 'Waiting to start', elapsedS: 0 } });
   });
 });

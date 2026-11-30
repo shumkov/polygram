@@ -276,33 +276,105 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   under an old URL, and a rebuilt persona reaches clients after a service
   restart). `img-src 'self'` already covers them.
 - **Build step.** `polygram-talk-persona` turns stickers into a persona
-  directory: each state image is scaled to 768 px tall and the avatar to
+  directory: each state image is trimmed to its figure (2% margin kept for
+  the outline) and scaled to fit 640 px on its longer side, and the avatar to
   its centred 96 px square (shown at 32 CSS px), alpha kept (area averaging over premultiplied alpha), written as
   PNG by a small built-in codec (no native image library on the VPS), then
   checked with the service's own validator.
-- **Screen.** The sticker stands whole and centred in front of a dark
-  portal disc inside a neon ring (blue → violet → red), scaled to fit a box
-  wider than the ring (no circular crop: Ivan's screenshots on 0.62.1 showed
-  it off centre). The user's voice (`getInputVolume`) sends blue
-  ripples out of the ring; the agent's voice (`getOutputVolume`) gives the
-  ring a warm orange-red glow and the portrait a slight breathing scale.
-  While a task is open the face is `working`, an arc runs round the ring and
-  the task chip shows ask_agent's short `label` (at most 40 characters, or
-  "Working on it"; never the task text). Header, stage, status line, task
-  chip, captions and buttons are one column, each in its own row: the
-  captions take the room left above the buttons. Otherwise the face is what the talker showed with
+- **Screen.** The sticker (a transparent PNG with its own white outline)
+  stands free, whole and centred, scaled to fit its box: no ring, no disc
+  behind it (Ivan, 0.62.2: "remove the circle; waves from the sticker
+  itself"). Its glow is a CSS `drop-shadow` on the sticker, so it follows the
+  sticker's silhouette: blue and stronger with the user's voice
+  (`getInputVolume`), warm orange-red with the agent's (`getOutputVolume`),
+  a faint slow pulse when nobody speaks. Waves are the sticker's own
+  silhouette, tinted the same way and blurred, drawn on the canvas behind
+  it and scaled up from its centre while they fade, so they start at its
+  edge and spread outwards. While the agent speaks the sticker is alive: a
+  gentle breathing scale, a small bob and a slight vibration, all
+  proportional to the output level and none when it is silent. With
+  `prefers-reduced-motion` the sticker does not move and no waves spread;
+  only the glow changes. While a task is open the face is `working` and the
+  glow turns gold with a slow shimmer, and the task chip shows ask_agent's
+  short `label` (at most 40 characters, or "Working on it"; never the task
+  text). Header, stage, status line, task chip, captions and buttons are one
+  column, each in its own row: the captions take the room left above the
+  buttons. Otherwise the face is what the talker showed with
   `show_emotion` in its current reply (it ends with the user's next turn or
   a delivered task result, at the latest 4 s after the agent last spoke),
   else `happy` in a call and `neutral` outside one. Faces cross-fade. The
-  header shows the avatar and name. Everything is drawn inside the canvas
-  (glow, ripples and arc end before its edge) and the stage is sized by both
-  screen width and height, as the orb is.
+  header shows the avatar and name. Waves end inside the canvas; the glow
+  and the motion stay within the margin round the sticker's box, so neither
+  reaches the status line or scrolls the page; the stage is sized by both
+  screen width and height, as the orb is. Both engines (ElevenLabs and
+  GPT-Live) give the page the same two levels.
 - **`show_emotion` tool.** A client tool `show_emotion(emotion: happy |
   laughing | shocked | neutral)`, `expects_response: false`, managed by the
   apply script next to `ask_agent`. The talker prompt: call it at most once
   per reply, only when the mood clearly changes, never mention it. The page
   ignores unknown values; `working` is the page's own state, never the
   model's.
+
+### 8. Live status
+
+Ivan on a call: the screen said only "Listening" while Shumabit worked. The
+page now shows what is happening, as Telegram's status reactions do.
+
+- **Talker line** (both engines): Listening, Thinking…, Speaking. Thinking
+  starts when the caller's turn goes to the talker: on ElevenLabs its user
+  transcript (the moment it sends the turn to the custom LLM; the page has
+  no push channel from the shim, and the transcript marks the same moment
+  the shim request starts); on GPT-Live, which tells the page nothing
+  between turns, when the caller's voice falls quiet for 600 ms after at
+  least 300 ms of speech. It ends when the talker's voice starts, the
+  caller speaks again, or after 15 s. Result delivery keeps its own 4 s
+  wait.
+- **Task progress.** The source is the job turn the task runs in: the
+  process callbacks polygram already uses for Telegram's status reactions,
+  `onToolUse` (Claude SDK and CLI; the hook's tool name) and
+  `onStreamChunk` (any backend). An event counts for a task only when the
+  session's head turn runs that task's job: the head turn's dispatch origin
+  carries the job's request id, so a person's turn ahead of the task (or
+  after it) never moves its progress. The voice-call task tracker keeps,
+  per running task, its turn's start time and the kind of its latest
+  activity. `call_status` for a pending task adds `progress: { label,
+  elapsedS }`. `elapsedS` is the task's time, not the current activity's:
+  before its turn starts it counts from the hand-over ("Waiting to start"),
+  then from the start of its turn, whatever the label says now. Codex
+  sends no tool events: a Codex task reads Thinking…, then Writing the
+  answer.
+
+  | Activity (tool name, case-insensitive) | Label |
+  |---|---|
+  | no activity yet | Thinking… |
+  | polygram's `reply` / `stream` / `edit_message`, `send_message`, streamed text | Writing the answer |
+  | polygram's `ask` | Asking you in the chat |
+  | contains `notion` | Checking Notion |
+  | `gmail`, `mail` | Checking email |
+  | `calendar` | Checking the calendar |
+  | `search` (not ToolSearch) | Searching the web |
+  | `fetch`, `browser`, `navigate`, `playwright` | Reading a web page |
+  | `bash`, `shell`, `exec`, `command`, `terminal` | Running a command |
+  | `Task`, `Agent` (a subagent) | Asking a helper |
+  | `todo`, `TaskCreate` / `TaskUpdate` / `TaskList` / `TaskGet` | Planning |
+  | `skill` | Using a skill |
+  | `read`, `grep`, `glob` | Reading files |
+  | `write`, `edit`, `notebook`, `patch`, `filechange` | Editing files |
+  | anything else | Working… |
+
+  The first matching row wins (services before the verbs their tool names
+  share).
+- **Privacy.** The page is on a public origin, so progress is a label from
+  that fixed list and a whole number of seconds: never a tool's name, its
+  arguments, a path, a command or any text of the turn. The talk service
+  passes on only a label from that list and whole seconds; anything else is
+  dropped.
+- **Cadence.** The page polls every 2 s while a task is open: on
+  ElevenLabs `api/task/status` per pending task (as before), on GPT-Live
+  `api/call/tasks`, which lists the call's pending tasks with their
+  progress (the service hands GPT-Live tasks over itself, so the page has no
+  ids of its own). Between polls the page counts the seconds itself. The
+  task chip shows the progress under its label ("Reading files · 12 s").
 
 ## Failure modes
 

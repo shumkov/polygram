@@ -358,11 +358,16 @@ On iOS and Android Telegram, in the enabled chat:
    chat again." A call that stood down to the orb before it talked (a
    WebView that wants a tap for the microphone) does not use the link up:
    the tap starts it.
-7. With a persona (section 7): the portrait sits in the ring with the avatar
-   and name in the header; blue ripples leave the ring while you speak, the
-   ring glows warm and the portrait breathes while the talker speaks; the
-   face turns to "working" with an arc round the ring while a task runs, and
-   laughs or looks shocked when the talker shows it.
+7. With a persona (section 7): the sticker stands free in the middle, the
+   avatar and name in the header; its glow turns blue and blue waves spread
+   from its edge while you speak; it glows warm, sends warm waves and moves
+   a little (breathes, bobs) while the talker speaks; it turns to "working"
+   with a slow gold shimmer while a task runs, and laughs or looks shocked
+   when the talker shows it.
+8. The status line says Listening, Thinking… (after you finish, until the
+   talker starts speaking) or Speaking, on both engines. While a task runs,
+   the line under its chip says what Shumabit is doing ("Reading files ·
+   12 s", "Searching the web", "Writing the answer"…).
 
 The page says what went wrong: `expired`/`invalid` → send `/talk` again;
 `unavailable` → the chat's config (section 3); "voice service is unavailable"
@@ -401,7 +406,9 @@ polygram-talk-persona --name Shumabit \
 - It reads `happy.png`, `laughing.png`, `shocked.png` and `working.png` from
   `--stickers` (any of them can be given on its own, e.g. `--working
   …/working-coffee.png`; `neutral.png` is optional and falls back to happy),
-  scales them to 768 px tall (`--height`; about 0.4–0.55 MB each), makes
+  trims each to its figure (the transparent margin round it cut, 2% kept
+  for the outline) and scales it to fit 640 px on its longer side
+  (`--height`; about 0.5–0.75 MB each), makes
   the avatar its centred 96 px square (`--avatar-size`; shown at 32 CSS
   px, 96 device px on 3x screens), keeps transparency, writes PNGs and
   `persona.json`, and checks the result as the service will. Inputs must be

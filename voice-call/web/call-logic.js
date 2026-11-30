@@ -16,6 +16,12 @@
   const MARKER = /⟦(?:result|refused):[^⟧]*⟧/g;
   const QUIET_MS = 600;
   const THINKING_TIMEOUT_MS = 4000;
+  // How long "Thinking…" may show with no voice from the talker (it may
+  // choose not to answer); result delivery keeps THINKING_TIMEOUT_MS.
+  const THINKING_SHOW_MS = 15_000;
+  // GPT-Live tells the page nothing between turns: at least this much of the
+  // caller's speech, then QUIET_MS of quiet, is the caller's turn ending.
+  const MIN_TURN_MS = 300;
   const SPEECH_LEVEL = 0.06;
 
   /**
@@ -139,6 +145,39 @@
     return Math.min(GLOW_EDGE, ORB.BASE * 1.65 + amp * 30);
   }
 
+  /**
+   * The caller's turn, from their own voice (GPT-Live). `track` is the
+   * previous tracker (or null); returns the next one and whether a turn of
+   * at least MIN_TURN_MS of speech just ended with QUIET_MS of quiet.
+   */
+  function voiceTurn(track, speech, now) {
+    const t = track || { startedAt: null, lastAt: null };
+    if (speech) return { track: { startedAt: t.startedAt == null ? now : t.startedAt, lastAt: now }, ended: false };
+    if (t.startedAt != null && now - t.lastAt >= QUIET_MS) {
+      return { track: { startedAt: null, lastAt: null }, ended: t.lastAt - t.startedAt >= MIN_TURN_MS };
+    }
+    return { track: t, ended: false };
+  }
+
+  /**
+   * The line under the task chip, in two parts: what the task's turn is
+   * doing (label) and for how long (time, " · 12 s"), its seconds counted on
+   * since the status arrived (`at`). Empty parts without a progress. Only
+   * the label is announced; the time changes every second.
+   */
+  function progressParts(progress, now) {
+    if (!progress || typeof progress.label !== 'string' || !Number.isInteger(progress.elapsedS)) return { label: '', time: '' };
+    const secs = progress.elapsedS + Math.max(0, Math.floor((now - (progress.at != null ? progress.at : now)) / 1000));
+    const time = secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`;
+    return { label: progress.label, time: ` · ${time}` };
+  }
+
+  /** The progress line as one string ("Reading files · 12 s"). */
+  function progressText(progress, now) {
+    const { label, time } = progressParts(progress, now);
+    return label + time;
+  }
+
   // ── Persona ──────────────────────────────────────────────────────────
   // The faces show_emotion may ask for. "working" is not one of them: the
   // page shows it itself while a task is open.
@@ -175,31 +214,100 @@
     return FACES.every((face) => typeof m.images[face] === 'string' && PERSONA_URL.test(m.images[face]));
   }
 
-  // Persona stage geometry in pixels of its square canvas: the portal (the
-  // sticker's box, a CSS element over the canvas, half its side here) and
-  // everything drawn round it. The sticker stands in front of the ring;
-  // ripples, glow, the task arc and the breathing sticker all end inside
-  // the canvas.
+  // Persona stage geometry and motion. Lengths are pixels of the stage's
+  // square canvas (SIZE) or, for the glow and the motion, shares of the
+  // stage's side. The sticker's box (a CSS element over the canvas) is
+  // centred with STICKER as half its side, which leaves a margin of
+  // (SIZE / 2 - STICKER) round it. Waves are the sticker's silhouette,
+  // blurred by WAVE_BLUR and scaled up from the centre to 1 + WAVE_GROW while
+  // they fade, so they start at its edge and end inside the canvas; the glow
+  // (a drop-shadow up to GLOW_MAX) and the motion (BREATH, BOB, SHAKE at full
+  // level) stay within the margin.
   const PERSONA = {
     SIZE: 720,
-    PORTAL: 288,
-    RING: 240,
-    RING_WIDTH_MAX: 16,
-    RIPPLE_END: 352,
-    RIPPLE_WIDTH: 4,
-    ARC: 258,
-    ARC_WIDTH: 6,
-    BREATH: 0.035,
+    STICKER: 260,
+    WAVE_GROW: 0.26,
+    WAVE_BLUR: 6,
+    WAVE_MS: 1300,
+    WAVE_EVERY_MS: 260,
+    GLOW_MAX: 0.04,
+    BREATH: 0.03,
+    BOB: 0.006,
+    SHAKE: 0.003,
   };
+  const LOOK_COLORS = {
+    user: [59, 167, 255],
+    agent: [242, 120, 60],
+    working: [242, 190, 90],
+    calm: [150, 160, 235],
+  };
+  // Smoothed levels (0..1) above which a voice colours the glow and sends
+  // waves, and below which the sticker holds still.
+  const VOICE_LEVEL = 0.08;
+  const STILL_LEVEL = 0.02;
 
-  /** Outer radius of the warm glow; it grows with the agent's voice up to the canvas edge. */
-  function personaGlowRadius(warm) {
-    return Math.min(PERSONA.SIZE / 2 - 4, PERSONA.RING + 40 + warm * 76);
+  /**
+   * How the persona looks this frame. level is the smoothed level (0..1) of
+   * whoever speaks, t the time in seconds. The glow takes the speaker's
+   * colour and grows with the level; with nobody speaking it is faint and
+   * slow (calm), or gold with a shimmer while a task is open. Only the
+   * agent's voice moves the sticker (breathing scale, bob, vibration), in
+   * proportion to its level; with reduced motion nothing moves, spreads or
+   * pulses.
+   */
+  function personaLook({ speaking, userTalking, working, level, t, reducedMotion }) {
+    const lv = Math.max(0, Math.min(1, level || 0));
+    let tone;
+    let strength;
+    if (speaking) { tone = 'agent'; strength = 0.3 + 0.7 * lv; }
+    else if (userTalking && lv > VOICE_LEVEL) { tone = 'user'; strength = 0.3 + 0.7 * lv; }
+    // The quiet glows pulse slowly; with reduced motion they hold steady.
+    else if (working) { tone = 'working'; strength = 0.42 + (reducedMotion ? 0 : 0.16 * Math.sin(t * 3)); }
+    else { tone = 'calm'; strength = 0.2 + (reducedMotion ? 0 : 0.06 * Math.sin(t * 1.2)); }
+    // In steps of 0.05, so the glow's style changes a few times a second at
+    // most rather than on every frame (a filter repaint on mobile WebKit).
+    strength = Math.round(strength * 20) / 20;
+    const moving = speaking && !reducedMotion && lv > STILL_LEVEL;
+    let wave = null;
+    if (!reducedMotion && lv > VOICE_LEVEL) wave = speaking ? 'agent' : userTalking ? 'user' : null;
+    return {
+      tone,
+      color: LOOK_COLORS[tone],
+      strength,
+      glow: PERSONA.GLOW_MAX * (0.35 + 0.65 * strength),
+      scale: moving ? 1 + PERSONA.BREATH * lv * (0.65 + 0.35 * Math.sin(t * 2.4)) : 1,
+      dx: moving ? PERSONA.SHAKE * lv * Math.sin(t * 31) : 0,
+      dy: moving ? -PERSONA.BOB * lv * Math.abs(Math.sin(t * 7.5)) : 0,
+      wave,
+    };
   }
 
-  /** A ripple fades as it travels from the ring to its end. */
-  function rippleAlpha(r) {
-    return Math.max(0, Math.min(0.55, 0.55 * (1 - (r - PERSONA.RING) / (PERSONA.RIPPLE_END - PERSONA.RING))));
+  /** The sticker's inline style for a look on a stage `side` CSS pixels wide. */
+  function personaStyle(look, side) {
+    const px = (share) => `${(share * side).toFixed(2)}px`;
+    const rgba = (a) => `rgba(${look.color.join(',')},${a.toFixed(2)})`;
+    return {
+      transform: `translate(${px(look.dx)}, ${px(look.dy)}) scale(${look.scale.toFixed(4)})`,
+      filter: `drop-shadow(0 0 ${px(look.glow)} ${rgba(0.3 + 0.6 * look.strength)}) drop-shadow(0 0 ${px(look.glow * 0.35)} ${rgba(0.5 * look.strength)})`,
+    };
+  }
+
+  /** A wave k (0..1) through its life: its scale from the sticker's size, and its opacity. */
+  function personaWave(k, strength) {
+    const life = Math.max(0, Math.min(1, k));
+    return {
+      scale: 1 + PERSONA.WAVE_GROW * (1 - (1 - life) ** 2),
+      alpha: (1 - life) ** 1.3 * (0.28 + 0.45 * Math.max(0, Math.min(1, strength))),
+    };
+  }
+
+  /** Where the sticker shows in the canvas: its image fitted whole into the centred box. */
+  function stickerRect(width, height) {
+    const box = PERSONA.STICKER * 2;
+    const k = Math.min(box / width, box / height);
+    const w = width * k;
+    const h = height * k;
+    return { x: (PERSONA.SIZE - w) / 2, y: (PERSONA.SIZE - h) / 2, w, h };
   }
 
   const START_ERRORS = {
@@ -231,7 +339,8 @@
   return {
     parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
-    personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
-    QUIET_MS, THINKING_TIMEOUT_MS,
+    personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
+    EMOTIONS, FACES, EMOTION_HOLD_MS,
+    voiceTurn, progressParts, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,
   };
 }));

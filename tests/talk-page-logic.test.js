@@ -199,29 +199,85 @@ describe('persona', () => {
     ]) assert.equal(L.validPersona(bad), false, JSON.stringify(bad));
   });
 
-  test('ripples, glow, ring and task arc end inside the canvas; the breathing sticker too', () => {
+  test('waves end inside the canvas for any sticker shape; glow and motion stay in the margin round the sticker', () => {
     const P = L.PERSONA;
     const edge = P.SIZE / 2;
-    for (let warm = 0; warm <= 1; warm += 0.05) assert.ok(L.personaGlowRadius(warm) <= edge - 2, String(warm));
-    assert.ok(P.RIPPLE_END + P.RIPPLE_WIDTH / 2 < edge);
-    assert.equal(L.rippleAlpha(P.RIPPLE_END), 0, 'a ripple has faded out when it is removed');
-    assert.ok(L.rippleAlpha(P.RING) > 0.5);
-    assert.ok(P.ARC + P.ARC_WIDTH / 2 < edge);
-    assert.ok(P.PORTAL * (1 + P.BREATH) < edge);
+    // A wave is the blurred silhouette (3σ of blur round it) at up to 1 + WAVE_GROW.
+    for (const [w, h] of [[512, 768], [768, 512], [600, 600], [100, 1000]]) {
+      const r = L.stickerRect(w, h);
+      assert.ok(r.w <= P.STICKER * 2 + 1e-9 && r.h <= P.STICKER * 2 + 1e-9, `${w}×${h} fits its box`);
+      const half = Math.max(r.w, r.h) / 2 + 3 * P.WAVE_BLUR;
+      assert.ok(half * L.personaWave(1, 1).scale <= edge - 4, `${w}×${h}: waves reach ${half * L.personaWave(1, 1).scale}`);
+    }
+    assert.equal(L.personaWave(1, 1).alpha, 0, 'a wave has faded out when it ends');
+    assert.ok(L.personaWave(0, 1).alpha > 0.5 && L.personaWave(0, 1).scale === 1, 'a wave starts at the sticker\'s edge');
+    // Glow, breathing, bob and vibration at full level, as shares of the stage side.
+    const margin = (edge - P.STICKER) / P.SIZE;
+    const reach = P.GLOW_MAX + (P.STICKER / P.SIZE) * P.BREATH + P.BOB + P.SHAKE;
+    assert.ok(reach < margin, `${reach} of the side vs a ${margin} margin`);
   });
 
-  test('the sticker is shown whole, centred over the ring, not cropped to a circle', () => {
-    // Ivan's screenshots on 0.62.1: the sticker sat off centre in a round
-    // crop. A sticker has its own white outline: it stands in front of the
-    // ring, scaled to fit its box, which is wider than the ring.
-    assert.ok(L.PERSONA.PORTAL > L.PERSONA.RING);
+  test('the look follows who speaks: blue for the user, warm for the agent, faint when quiet, gold while working', () => {
+    const at = (state) => L.personaLook({ speaking: false, userTalking: false, working: false, level: 0, t: 1.3, reducedMotion: false, ...state });
+    const calm = at({});
+    assert.equal(calm.tone, 'calm');
+    assert.ok(calm.strength < 0.3, 'a faint glow when nobody speaks');
+    assert.equal(calm.wave, null);
+    const user = at({ userTalking: true, level: 0.8 });
+    assert.deepEqual([user.tone, user.wave], ['user', 'user']);
+    assert.deepEqual(user.color, [59, 167, 255]);
+    assert.ok(user.strength > calm.strength);
+    const agent = at({ speaking: true, level: 0.8 });
+    assert.deepEqual([agent.tone, agent.wave], ['agent', 'agent']);
+    assert.deepEqual(agent.color, [242, 120, 60]);
+    // Mic noise below the voice level is not the user speaking.
+    assert.equal(at({ userTalking: true, level: 0.05 }).tone, 'calm');
+    const working = [0, 0.5, 1, 1.5].map((t) => at({ working: true, t }));
+    assert.ok(working.every((w) => w.tone === 'working' && w.wave === null));
+    assert.ok(new Set(working.map((w) => w.strength.toFixed(3))).size > 1, 'the working glow shimmers');
+    // The agent's voice wins over an open task's shimmer.
+    assert.equal(at({ working: true, speaking: true, level: 0.5 }).tone, 'agent');
+  });
+
+  test('only the agent\'s voice moves the sticker, in proportion; silence and reduced motion keep it still', () => {
+    const P = L.PERSONA;
+    const look = (state) => L.personaLook({ speaking: true, userTalking: false, working: false, t: 0, reducedMotion: false, ...state });
+    for (let t = 0; t < 5; t += 0.05) {
+      const loud = look({ level: 1, t });
+      assert.ok(loud.scale >= 1 && loud.scale <= 1 + P.BREATH + 1e-9);
+      assert.ok(Math.abs(loud.dx) <= P.SHAKE && Math.abs(loud.dy) <= P.BOB);
+      const quiet = look({ level: 0.3, t });
+      assert.ok(quiet.scale - 1 <= (loud.scale - 1) + 1e-9, 'a quieter voice moves it less');
+      for (const still of [look({ level: 0, t }), look({ level: 1, t, reducedMotion: true }), look({ speaking: false, userTalking: true, level: 1, t })]) {
+        assert.deepEqual([still.scale, still.dx, still.dy], [1, 0, 0]);
+      }
+    }
+    assert.equal(look({ level: 1, reducedMotion: true }).wave, null, 'no waves spread with reduced motion');
+  });
+
+  test('with reduced motion the quiet glows hold steady instead of pulsing', () => {
+    for (const state of [{}, { working: true }]) {
+      const strengths = new Set([0, 0.4, 1.1, 2.5].map((t) => L.personaLook({ ...state, level: 0, t, reducedMotion: true }).strength));
+      assert.equal(strengths.size, 1, JSON.stringify(state));
+    }
+    // The working glow still reads stronger than the calm one.
+    const calm = L.personaLook({ level: 0, t: 1, reducedMotion: true });
+    const working = L.personaLook({ working: true, level: 0, t: 1, reducedMotion: true });
+    assert.ok(working.strength > calm.strength);
+  });
+
+  test('the sticker stands free: no circle, no disc, the whole image centred in its box', () => {
     const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
-    const portal = /\n\.portal \{([^}]*)\}/.exec(css)[1];
-    assert.doesNotMatch(portal, /border-radius|overflow: hidden|background/);
-    const img = /\n\.portal img \{([^}]*)\}/.exec(css)[1];
+    assert.doesNotMatch(css, /\.portal/);
+    const box = /\n\.sticker \{([^}]*)\}/.exec(css)[1];
+    assert.doesNotMatch(box, /border-radius|overflow: hidden|background/);
+    const img = /\n\.sticker img \{([^}]*)\}/.exec(css)[1];
     assert.match(img, /object-fit: contain/);
     assert.match(img, /width: 100%/);
     assert.match(img, /height: 100%/);
+    const style = L.personaStyle(L.personaLook({ speaking: true, level: 0.6, t: 1 }), 300);
+    assert.match(style.filter, /^drop-shadow\(0 0 [\d.]+px rgba\(242,120,60,[\d.]+\)\) drop-shadow\(/, 'the glow follows the silhouette');
+    assert.match(style.transform, /^translate\(-?[\d.]+px, -?[\d.]+px\) scale\([\d.]+\)$/);
   });
 
   test('the status line, the task chip and the captions each have their own row above the buttons', () => {
@@ -237,17 +293,56 @@ describe('persona', () => {
     assert.match(rule('.caps'), /justify-content: flex-end/, 'the newest caption sits right above the buttons');
   });
 
-  test('the portal in the CSS sits where the canvas geometry expects it', () => {
+  test('the sticker box in the CSS sits where the canvas geometry expects it', () => {
     const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
-    const inset = Number(/\.portal \{[^}]*inset: ([\d.]+)%;/.exec(css)[1]);
-    const expected = ((L.PERSONA.SIZE / 2 - L.PERSONA.PORTAL) / L.PERSONA.SIZE) * 100;
+    const inset = Number(/\.sticker \{[^}]*inset: ([\d.]+)%;/.exec(css)[1]);
+    const expected = ((L.PERSONA.SIZE / 2 - L.PERSONA.STICKER) / L.PERSONA.SIZE) * 100;
     assert.ok(Math.abs(inset - expected) < 0.01, `${inset}% vs ${expected}%`);
+  });
+});
+
+describe('live status', () => {
+  test('GPT-Live: the caller\'s turn ends after real speech and then quiet; a cough or a breath is no turn', () => {
+    const run = (samples) => {
+      let track = null;
+      const ends = [];
+      for (const [at, speech] of samples) {
+        const r = L.voiceTurn(track, speech, at);
+        track = r.track;
+        if (r.ended) ends.push(at);
+      }
+      return ends;
+    };
+    // Speech from 0 to 800 ms, then quiet: the turn ends QUIET_MS after the last sound.
+    const speech = [...Array.from({ length: 9 }, (_, i) => [i * 100, true]), [1000, false], [1300, false], [1400, false], [1500, false]];
+    assert.deepEqual(run(speech), [1400]);
+    // 200 ms of sound is shorter than MIN_TURN_MS.
+    assert.deepEqual(run([[0, true], [100, true], [200, true], [900, false], [1000, false]]), []);
+    // Still quiet afterwards: no second turn.
+    assert.deepEqual(run([...speech, [2000, false], [3000, false]]), [1400]);
+  });
+
+  test('the progress line counts the seconds on and turns minutes into words', () => {
+    assert.equal(L.progressText({ label: 'Reading files', elapsedS: 3, at: 10_000 }, 10_000), 'Reading files · 3 s');
+    assert.equal(L.progressText({ label: 'Reading files', elapsedS: 3, at: 10_000 }, 12_900), 'Reading files · 5 s');
+    assert.equal(L.progressText({ label: 'Running a command', elapsedS: 125 }, 0), 'Running a command · 2 min 5 s');
+    for (const bad of [null, {}, { label: 'x' }, { label: 'x', elapsedS: 1.5 }]) assert.equal(L.progressText(bad, 0), '');
   });
 });
 
 describe('page files', () => {
   const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
+
+  test('the progress line\'s seconds are not announced: only its label is a live region', () => {
+    // Its seconds change every second; in a live region a screen reader
+    // would read them over the call.
+    const line = /<div class="progress" id="progress"([^>]*)>([\s\S]*?)<\/div>/.exec(html);
+    assert.ok(line, 'the progress line');
+    assert.doesNotMatch(line[1], /aria-live|role=/);
+    assert.match(line[2], /<span id="progressLabel" role="status" aria-live="polite"><\/span>/);
+    assert.match(line[2], /<span id="progressTime" aria-hidden="true"><\/span>/);
+  });
 
   test('the page loads only relative, existing scripts and styles: no third-party code', () => {
     const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]);

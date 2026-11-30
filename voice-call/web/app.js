@@ -97,7 +97,8 @@
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
     mute: $('mute'), captions: $('captions'), end: $('end'),
-    head: $('head'), avatar: $('avatar'), name: $('name'), portal: $('portal'),
+    head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'),
+    progress: $('progress'), progressLabel: $('progressLabel'), progressTime: $('progressTime'),
   };
 
   const launch = L.parseLaunch(location.hash);
@@ -105,6 +106,9 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
+    // The call's engine, and on GPT-Live the tasks the service handed over
+    // (the page polls their list) and the caller's voice turn tracker.
+    engine: null, serverTasks: [], tasksTimer: null, voice: null,
     // GPT-Live: the abort for a start in progress, and a reply waiting for a tap.
     abort: null, audioBlocked: false,
     // What the talker last showed with show_emotion, when it last spoke, and
@@ -116,10 +120,15 @@
     attempt: 0,
   };
 
+  // The tasks running now: ElevenLabs' are the page's own (ask_agent is a
+  // client tool), GPT-Live's come from the service's list.
+  const openTasks = () => (s.engine === 'openai' ? s.serverTasks : [...s.pending.values()]);
+
   function render() {
+    const tasks = openTasks();
     el.state.textContent = L.stateLabel({
       phase: s.phase, mode: s.mode, muted: s.muted,
-      thinking: s.thinkingSince != null, pendingTasks: s.pending.size,
+      thinking: s.thinkingSince != null, pendingTasks: tasks.length,
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
@@ -127,15 +136,59 @@
     el.mute.classList.toggle('muted', s.muted);
     el.mute.setAttribute('aria-pressed', String(s.muted));
     el.orbButton.disabled = live || s.phase === 'connecting';
-    const tasks = [...s.pending.values()];
     el.task.hidden = tasks.length === 0;
     if (tasks.length === 1) el.taskText.textContent = tasks[0].label;
     else if (tasks.length > 1) el.taskText.textContent = `${tasks.length} tasks running`;
+    showProgress(Date.now());
     showFace(Date.now());
   }
 
+  // Under the task chip: what the oldest open task's turn is doing, with
+  // its seconds counted on between polls. The label is a live region and is
+  // written only when it changes; the seconds are not announced.
+  const progressShown = { label: '', time: '' };
+  function showProgress(now) {
+    const task = openTasks().find((item) => item.progress);
+    const parts = task ? L.progressParts(task.progress, now) : { label: '', time: '' };
+    if (parts.label !== progressShown.label) {
+      progressShown.label = parts.label;
+      el.progressLabel.textContent = parts.label;
+      el.progress.hidden = !parts.label;
+    }
+    if (parts.time !== progressShown.time) {
+      progressShown.time = parts.time;
+      el.progressTime.textContent = parts.time;
+    }
+  }
+
+  // GPT-Live: the service hands the tasks over, so the page polls the call's
+  // list of open tasks every POLL_MS while the call is live.
+  function scheduleTasksPoll() {
+    if (s.tasksTimer || s.engine !== 'openai' || s.phase !== 'live') return;
+    s.tasksTimer = setTimeout(pollTasks, POLL_MS);
+  }
+
+  async function pollTasks() {
+    s.tasksTimer = null;
+    const callId = s.callId;
+    const attempt = s.attempt;
+    if (!callId) return;
+    try {
+      const { tasks } = await api('api/call/tasks', { callId });
+      if (s.attempt !== attempt) return;
+      const at = Date.now();
+      s.serverTasks = (Array.isArray(tasks) ? tasks : []).map((item) => ({
+        taskId: item.taskId, label: L.taskLabel(null), progress: item.progress ? { ...item.progress, at } : null,
+      }));
+      render();
+    } catch (e) {
+      // A missed poll keeps the last list; the next one may answer.
+    }
+    if (s.attempt === attempt) scheduleTasksPoll();
+  }
+
   // ── Persona ───────────────────────────────────────────────────────────
-  // The manifest, and one <img> per distinct image URL in the portal; the
+  // The manifest, and one <img> per distinct image URL in the sticker's box; the
   // face on show has the "on" class and the others fade out.
   const persona = { manifest: null, imgs: new Map(), shown: null };
 
@@ -143,7 +196,7 @@
     const m = persona.manifest;
     if (!m) return;
     const url = m.images[L.personaFace({
-      live: s.phase === 'live', pendingTasks: s.pending.size,
+      live: s.phase === 'live', pendingTasks: openTasks().length,
       emotion: s.emotion, emotionAt: s.emotionAt, lastSpeakingAt: s.lastSpeakingAt, userTurnAt: s.userTurnAt, now,
     })];
     if (url === persona.shown) return;
@@ -158,7 +211,7 @@
       img.alt = '';
       img.decoding = 'async';
       img.src = url;
-      el.portal.appendChild(img);
+      el.sticker.appendChild(img);
       persona.imgs.set(url, img);
     }
     el.avatar.src = m.avatar;
@@ -169,7 +222,7 @@
     el.canvas.width = L.PERSONA.SIZE;
     el.canvas.height = L.PERSONA.SIZE;
     el.orbButton.classList.add('persona');
-    el.portal.hidden = false;
+    el.sticker.hidden = false;
   }
 
   // The stage stays hidden until the page decides between the persona and
@@ -280,7 +333,10 @@
         status = { state: 'failed', error: 'its status was lost' };
       }
       if (s.attempt !== attempt) return;
-      if (status.state === 'pending') continue;
+      if (status.state === 'pending') {
+        if (status.progress) item.progress = { ...status.progress, at: Date.now() };
+        continue;
+      }
       s.pending.delete(item.taskId);
       s.ready.push({ ...item, state: status.state, result: status.result, error: status.error });
     }
@@ -409,10 +465,12 @@
         });
       }, PING_MS);
       render();
+      scheduleTasksPoll();
       // The user left while the session was connecting.
       if (document.visibilityState === 'hidden') leftApp('hidden');
     };
     const gptLive = started.engine === 'openai';
+    s.engine = gptLive ? 'openai' : 'elevenlabs';
     // GPT-Live: no captions on this engine, so no captions button.
     el.captions.hidden = gptLive;
     const onDisconnect = (details) => {
@@ -505,11 +563,14 @@
     s.conversation = null;
     s.callId = null;
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
+    if (s.tasksTimer) { clearTimeout(s.tasksTimer); s.tasksTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
     if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
     if (s.abort) { s.abort.abort(); s.abort = null; }
     s.audioBlocked = false;
     s.pending.clear();
+    s.serverTasks = [];
+    s.voice = null;
     s.ready = [];
     s.thinkingSince = null;
     s.mode = 'listening';
@@ -603,9 +664,27 @@
     lastFrameMs = nowMs;
     const now = Date.now();
     const { input, output } = levels();
-    if (!s.muted && L.isSpeech(input)) s.lastUserSoundAt = now;
+    const speech = !s.muted && L.isSpeech(input);
+    if (speech) s.lastUserSoundAt = now;
     if (s.phase === 'live' && s.mode === 'speaking') s.lastSpeakingAt = now;
-    if (s.thinkingSince != null && now - s.thinkingSince >= L.THINKING_TIMEOUT_MS) { s.thinkingSince = null; render(); }
+    // "Thinking…" lasts until the talker's voice starts (onModeChange), the
+    // caller speaks again, or THINKING_SHOW_MS.
+    if (s.thinkingSince != null && (now - s.thinkingSince >= L.THINKING_SHOW_MS || (speech && now - s.thinkingSince > 300))) {
+      s.thinkingSince = null;
+      render();
+    }
+    // GPT-Live tells the page nothing between turns: the caller's voice
+    // falling quiet after speech hands the turn to the talker.
+    if (s.engine === 'openai' && s.phase === 'live' && s.mode === 'listening' && !s.muted) {
+      const turn = L.voiceTurn(s.voice, speech, now);
+      s.voice = turn.track;
+      if (turn.ended && s.thinkingSince == null) {
+        s.thinkingSince = now;
+        s.userTurnAt = now;
+        render();
+      }
+    }
+    showProgress(now);
     deliverReadyResult(now);
     if (persona.manifest) {
       drawPersona(t, dt, now, input, output);
@@ -670,16 +749,51 @@
   }
 
   // ── Persona stage ─────────────────────────────────────────────────────
-  // The sticker stands in front of its portal, a dark disc inside a neon
-  // ring (blue → violet → red). The user's voice sends blue ripples out of the ring; the agent's
-  // voice warms the glow and makes the portrait breathe; an open task runs
-  // an arc round the ring. Geometry: L.PERSONA.
-  const RIPPLE_EVERY_MS = 140;
-  const RIPPLE_SPEED = 190; // canvas px per second
-  const ripples = [];
-  let lastRippleAt = 0;
-  let personaAmp = 0;
+  // The sticker stands free in the middle of the stage. Its glow is a
+  // drop-shadow on its own silhouette; waves are that silhouette, tinted and
+  // blurred, drawn on the canvas behind it and growing while they fade, so
+  // they spread from its edge: blue for the user's voice, warm for the
+  // agent's. The agent's voice also moves the sticker a little. What each
+  // state looks like is L.personaLook; geometry is L.PERSONA.
+  const waves = [];
+  const silhouettes = new Map();
+  let lastWaveAt = 0;
+  let personaLevel = 0;
   let lastFrameMs = performance.now();
+  let lastStyle = { transform: '', filter: '' };
+  let canvasDirty = true;
+  const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+  function shownImage() {
+    const img = persona.imgs.get(persona.shown);
+    return img && img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  // The sticker's silhouette in a tone, blurred, with room round it for the
+  // blur; made once per image and tone.
+  function silhouette(img, tone) {
+    const key = `${img.src}|${tone}`;
+    if (silhouettes.has(key)) return silhouettes.get(key);
+    const r = L.stickerRect(img.naturalWidth, img.naturalHeight);
+    const pad = 3 * L.PERSONA.WAVE_BLUR;
+    const tint = document.createElement('canvas');
+    tint.width = Math.ceil(r.w);
+    tint.height = Math.ceil(r.h);
+    const tc = tint.getContext('2d');
+    tc.drawImage(img, 0, 0, tint.width, tint.height);
+    tc.globalCompositeOperation = 'source-in';
+    tc.fillStyle = `rgb(${L.LOOK_COLORS[tone].join(',')})`;
+    tc.fillRect(0, 0, tint.width, tint.height);
+    const out = document.createElement('canvas');
+    out.width = tint.width + 2 * pad;
+    out.height = tint.height + 2 * pad;
+    const oc = out.getContext('2d');
+    // Where the canvas filter is missing the wave is sharp, which still reads.
+    oc.filter = `blur(${L.PERSONA.WAVE_BLUR}px)`;
+    oc.drawImage(tint, pad, pad);
+    silhouettes.set(key, out);
+    return out;
+  }
 
   function drawPersona(t, dt, now, input, output) {
     const P = L.PERSONA;
@@ -687,66 +801,43 @@
     const live = s.phase === 'live';
     const speaking = live && s.mode === 'speaking';
     const userTalking = live && s.mode === 'listening' && s.thinkingSince == null && !s.muted;
-    const working = live && s.pending.size > 0;
+    const working = live && openTasks().length > 0;
     const target = speaking ? Math.min(1, output * 1.6) : userTalking ? Math.min(1, input * 1.6) : 0;
-    personaAmp = lerp(personaAmp, target, 0.2);
+    personaLevel = lerp(personaLevel, target, 0.2);
+    // Outside a call the look is frozen: nothing to show, nothing to repaint.
+    const look = L.personaLook({
+      speaking, userTalking, working, level: personaLevel, t: live ? t : 0,
+      reducedMotion: !!(motionQuery && motionQuery.matches),
+    });
 
-    if (userTalking && personaAmp > 0.25 && now - lastRippleAt >= RIPPLE_EVERY_MS) {
-      ripples.push(P.RING);
-      lastRippleAt = now;
+    if (look.wave && now - lastWaveAt >= P.WAVE_EVERY_MS) {
+      waves.push({ born: now, tone: look.wave, strength: personaLevel });
+      lastWaveAt = now;
     }
-    for (let i = ripples.length - 1; i >= 0; i -= 1) {
-      ripples[i] += RIPPLE_SPEED * dt;
-      if (ripples[i] >= P.RIPPLE_END) ripples.splice(i, 1);
+    while (waves.length && now - waves[0].born >= P.WAVE_MS) waves.shift();
+
+    // The canvas holds only waves: with none now and none last frame there is
+    // nothing to clear or draw.
+    if (waves.length > 0 || canvasDirty) g.clearRect(0, 0, P.SIZE, P.SIZE);
+    canvasDirty = waves.length > 0;
+    const img = waves.length > 0 ? shownImage() : null;
+    if (img) {
+      const r = L.stickerRect(img.naturalWidth, img.naturalHeight);
+      const pad = 3 * P.WAVE_BLUR;
+      for (const w of waves) {
+        const { scale, alpha } = L.personaWave((now - w.born) / P.WAVE_MS, w.strength);
+        const ww = (r.w + 2 * pad) * scale;
+        const hh = (r.h + 2 * pad) * scale;
+        g.globalAlpha = alpha;
+        g.drawImage(silhouette(img, w.tone), c - ww / 2, c - hh / 2, ww, hh);
+      }
+      g.globalAlpha = 1;
     }
 
-    g.clearRect(0, 0, P.SIZE, P.SIZE);
-    g.lineWidth = P.RIPPLE_WIDTH;
-    for (const r of ripples) {
-      g.strokeStyle = `rgba(59,167,255,${L.rippleAlpha(r).toFixed(3)})`;
-      g.beginPath();
-      g.arc(c, c, r, 0, Math.PI * 2);
-      g.stroke();
-    }
-
-    const warm = speaking ? personaAmp : working ? 0.25 : 0.08;
-    const glowR = L.personaGlowRadius(warm);
-    const glow = g.createRadialGradient(c, c, P.RING * 0.9, c, c, glowR);
-    glow.addColorStop(0, `rgba(242,120,60,${(0.15 + warm * 0.6).toFixed(3)})`);
-    glow.addColorStop(0.5, `rgba(214,60,90,${(0.08 + warm * 0.35).toFixed(3)})`);
-    glow.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = glow;
-    g.beginPath();
-    g.arc(c, c, glowR, 0, Math.PI * 2);
-    g.fill();
-
-    // The portal: a dark disc inside the ring, behind the sticker.
-    const inside = g.createRadialGradient(c, c - P.RING * 0.3, 0, c, c, P.RING);
-    inside.addColorStop(0, '#2a2a3d');
-    inside.addColorStop(0.7, '#111118');
-    g.fillStyle = inside;
-    g.beginPath();
-    g.arc(c, c, P.RING, 0, Math.PI * 2);
-    g.fill();
-
-    const ring = g.createLinearGradient(c - P.RING, c - P.RING, c + P.RING, c + P.RING);
-    ring.addColorStop(0, '#3ba7ff');
-    ring.addColorStop(0.5, '#8a5cff');
-    ring.addColorStop(1, '#ff5a3c');
-    g.strokeStyle = ring;
-    g.lineWidth = Math.min(P.RING_WIDTH_MAX, 6 + warm * 10);
-    g.beginPath();
-    g.arc(c, c, P.RING, 0, Math.PI * 2);
-    g.stroke();
-
-    if (working) {
-      g.strokeStyle = 'rgba(242,166,90,.9)';
-      g.lineWidth = P.ARC_WIDTH;
-      g.beginPath();
-      g.arc(c, c, P.ARC, t * 3, t * 3 + 1.2);
-      g.stroke();
-    }
-    el.portal.style.transform = `scale(${(1 + (speaking ? personaAmp * P.BREATH : 0)).toFixed(4)})`;
+    const style = L.personaStyle(look, el.orbButton.clientWidth || 0);
+    if (style.transform !== lastStyle.transform) el.sticker.style.transform = style.transform;
+    if (style.filter !== lastStyle.filter) el.sticker.style.filter = style.filter;
+    lastStyle = style;
   }
 
   tg.ready();

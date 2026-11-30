@@ -19,10 +19,11 @@
   </header>
   <button class="orb loading" id="orbButton" type="button" aria-label="Start call">
     <canvas id="orb" width="640" height="560"></canvas>
-    <span class="portal" id="portal" hidden></span>
+    <span class="sticker" id="sticker" hidden></span>
   </button>
   <div class="state" id="state" role="status" aria-live="polite">Tap to talk</div>
   <div class="task" id="task" hidden><span class="spin" aria-hidden="true"></span><span id="taskText"></span></div>
+  <div class="progress" id="progress" hidden><span id="progressLabel" role="status" aria-live="polite"></span><span id="progressTime" aria-hidden="true"></span></div>
   <div class="notice" id="notice" role="alert" hidden></div>
   <div class="caps" id="caps" aria-live="polite"></div>
   <nav class="bar">

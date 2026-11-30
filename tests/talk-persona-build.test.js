@@ -152,10 +152,32 @@ describe('polygram-talk-persona', () => {
     assert.match(lines.at(-1), /Set POLYGRAM_TALK_PERSONA_DIR=.*persona for polygram-talk/);
   });
 
-  test('by default the states are 768 px tall, sharp in the portal on 3x screens', () => {
-    // A 1024×1536 sticker becomes 512×768: about 0.4–0.55 MB as PNG, under
-    // the 1 MiB cap the service enforces (the build refuses a larger file).
-    assert.equal(parseArgs(['--name', 'S', '--avatar', 'a.png', '--out', 'o']).height, 768);
+  test('a sticker is trimmed to its figure, so the page can centre and fit the figure itself', (t) => {
+    // Bot stickers carry wide transparent margins (Shumabit's figures fill
+    // 63–79% of the height, off centre). The build keeps the figure and a
+    // 2% margin for its outline, then fits it within --height on its longer side.
+    const src = stickers(t);
+    const figure = (width, height, box) => {
+      const data = new Uint8Array(width * height * 4);
+      for (let y = box.y; y < box.y + box.h; y += 1) for (let x = box.x; x < box.x + box.w; x += 1) data.set([200, 40, 40, 255], (y * width + x) * 4);
+      return encodePng({ width, height, data });
+    };
+    fs.writeFileSync(path.join(src, 'happy.png'), figure(100, 150, { x: 30, y: 20, w: 40, h: 80 }));
+    fs.writeFileSync(path.join(src, 'shocked.png'), figure(150, 150, { x: 10, y: 60, w: 120, h: 60 }));
+    const out = path.join(src, 'persona');
+    main(['--name', 'S', '--avatar', path.join(src, 'avatar.png'), '--stickers', src, '--out', out, '--height', '42'], { log() {} });
+    const size = (name) => { const img = decodePng(fs.readFileSync(path.join(out, name))); return [img.width, img.height]; };
+    // 40×80 plus 2 px round it (2% of 80) is 44×84, fitted to 42 tall.
+    assert.deepEqual(size('happy.png'), [22, 42]);
+    // A wide figure fits on its width: 124×64 → 42×22.
+    assert.deepEqual(size('shocked.png'), [42, 22]);
+  });
+
+  test('by default a figure is 640 px on its longer side, sharp on the stage on 3x screens', () => {
+    // Shumabit's trimmed figures come out at 0.5–0.75 MB as PNG, under the
+    // 1 MiB cap the service enforces (the build refuses a larger file); at
+    // 768 a square figure reached 1023 KB.
+    assert.equal(parseArgs(['--name', 'S', '--avatar', 'a.png', '--out', 'o']).height, 640);
   });
 
   test('a missing state or an unreadable sticker stops the build with the reason', (t) => {
