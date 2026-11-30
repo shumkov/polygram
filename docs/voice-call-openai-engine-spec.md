@@ -132,8 +132,8 @@ next to ours, switchable by a setting.
    `function_call`, token billing $32/$64 per 1M audio tokens, mini $10/$20).
 2. **Pricing:** $0.05/min active, $0.02/min standby, billed per second; no
    session-create surcharge. Standby only with `wake_policy:{type:"speech",
-   idle_timeout_s}`; the probe checks that a result appended in standby is
-   still spoken.
+   idle_timeout_s}`; Ivan's calls on 0.63.1 showed that a result appended
+   in standby is still spoken.
 3. **No "working on it" thinking append:** any append cancels pending
    automatic acknowledgements. Rely on `acknowledgement_delay_ms`.
 4. **Task source:** `delegation.created` carries no task text. Use Responses
@@ -218,10 +218,14 @@ facts the code relies on (OpenAI's Live reference and guides, read
   channel with the empty allowlists above, and the page never reads it.
 - **Settings.** Per chat, then bot, then `defaults`: `voiceCallEngine`
   (`elevenlabs` | `openai`) and `voiceCallOpenAI: { voice, idleTimeoutS }`
-  (`marin`, 0). Standby is off by default (no wake policy, no idle
-  timeout) until a real call shows that a result appended in standby is
-  still spoken; `idleTimeoutS` 5–60 turns it on. An unknown value refuses
-  the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
+  (`marin`, 60). Standby is on by default: Ivan's call on 0.63.1 without a
+  wake policy (no `wake_policy`, no `idle_timeout_s`) connected over
+  WebRTC, but Live heard nothing and said nothing for 53 s; the same chat
+  with `idleTimeoutS` 60 heard him, ran a task and spoke its result, which
+  was appended during standby. `idleTimeoutS` 5–60 sets the pause; 0 turns
+  standby off and is not recommended (that call was left unheard). An
+  unknown value refuses the call and `/talk` with
+  `VOICE_CALL_NOT_CONFIGURED`.
 - **Pause timing** on the server: a result goes out when 600 ms have passed
   since Ivan's last voiced reflected input audio or input transcript delta
   and since the last voiced reflected output audio or output transcript
