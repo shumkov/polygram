@@ -332,13 +332,17 @@ page now shows what is happening, as Telegram's status reactions do.
 - **Task progress.** The source is the job turn the task runs in: the
   process callbacks polygram already uses for Telegram's status reactions,
   `onToolUse` (Claude SDK and CLI; the hook's tool name) and
-  `onStreamChunk` (any backend). The voice-call task tracker keeps, per
-  running task, its turn's start time and the kind of its latest activity.
-  `call_status` for a pending task adds `progress: { label, elapsedS }`:
-  before its turn starts "Waiting to start" (seconds since the task was
-  handed over), then a label per kind (seconds since its turn started).
-  Codex sends no tool events: a Codex task reads Thinking…, then Writing
-  the answer.
+  `onStreamChunk` (any backend). An event counts for a task only when the
+  session's head turn runs that task's job: the head turn's dispatch origin
+  carries the job's request id, so a person's turn ahead of the task (or
+  after it) never moves its progress. The voice-call task tracker keeps,
+  per running task, its turn's start time and the kind of its latest
+  activity. `call_status` for a pending task adds `progress: { label,
+  elapsedS }`. `elapsedS` is the task's time, not the current activity's:
+  before its turn starts it counts from the hand-over ("Waiting to start"),
+  then from the start of its turn, whatever the label says now. Codex
+  sends no tool events: a Codex task reads Thinking…, then Writing the
+  answer.
 
   | Activity (tool name, case-insensitive) | Label |
   |---|---|
@@ -363,7 +367,8 @@ page now shows what is happening, as Telegram's status reactions do.
 - **Privacy.** The page is on a public origin, so progress is a label from
   that fixed list and a whole number of seconds: never a tool's name, its
   arguments, a path, a command or any text of the turn. The talk service
-  passes on only a label of that shape and an integer.
+  passes on only a label from that list and whole seconds; anything else is
+  dropped.
 - **Cadence.** The page polls every 2 s while a task is open: on
   ElevenLabs `api/task/status` per pending task (as before), on GPT-Live
   `api/call/tasks`, which lists the call's pending tasks with their
