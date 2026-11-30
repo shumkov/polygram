@@ -664,15 +664,36 @@ describe('voice call page: persona', () => {
     assert.deepEqual(motion(page), { dx: 0, dy: 0, scale: 1 });
   });
 
+  test('the sticker\'s style is written only when it changes: frozen outside a call, a few steps when calm', async () => {
+    // A filter rewritten every frame repaints continuously on mobile WebKit.
+    const countWrites = (page) => {
+      const writes = { filter: 0, transform: 0 };
+      const style = {};
+      page.el('sticker').style = new Proxy(style, { set: (o, k, v) => { if (k in writes) writes[k] += 1; o[k] = v; return true; } });
+      return writes;
+    };
+    const outside = openPage({ persona: PERSONA, hash: '' });
+    await settle();
+    const before = countWrites(outside);
+    outside.runFrames(120);
+    assert.ok(before.filter <= 1 && before.transform <= 1, JSON.stringify(before));
+    const live = openPage({ persona: PERSONA });
+    await settle();
+    const calm = countWrites(live);
+    live.runFrames(120); // about 2 s of a quiet call
+    assert.ok(calm.filter <= 12, `the calm glow wrote its filter ${calm.filter} times in 120 frames`);
+    assert.ok(calm.transform <= 1, JSON.stringify(calm));
+  });
+
   test('an open task turns the glow gold with a shimmer, instead of the old arc', async () => {
     const page = openPage({ persona: PERSONA });
     await settle();
     page.sessions[0].clientTools.ask_agent({ task: 'Check the orders', label: 'Checking orders' });
     await settle();
     const filters = new Set();
-    for (let i = 0; i < 40; i += 1) { page.runFrames(1); filters.add(page.el('sticker').style.filter); }
+    for (let i = 0; i < 130; i += 1) { page.runFrames(1); filters.add(page.el('sticker').style.filter); }
     assert.equal(glowColor(page), '242,190,90');
-    assert.ok(filters.size > 5, 'the glow pulses');
+    assert.ok(filters.size > 3, 'the glow pulses');
     assert.equal(page.face(), urls.working);
   });
 

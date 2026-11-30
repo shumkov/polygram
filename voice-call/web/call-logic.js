@@ -264,6 +264,9 @@
     // The quiet glows pulse slowly; with reduced motion they hold steady.
     else if (working) { tone = 'working'; strength = 0.42 + (reducedMotion ? 0 : 0.16 * Math.sin(t * 3)); }
     else { tone = 'calm'; strength = 0.2 + (reducedMotion ? 0 : 0.06 * Math.sin(t * 1.2)); }
+    // In steps of 0.05, so the glow's style changes a few times a second at
+    // most rather than on every frame (a filter repaint on mobile WebKit).
+    strength = Math.round(strength * 20) / 20;
     const moving = speaking && !reducedMotion && lv > STILL_LEVEL;
     let wave = null;
     if (!reducedMotion && lv > VOICE_LEVEL) wave = speaking ? 'agent' : userTalking ? 'user' : null;

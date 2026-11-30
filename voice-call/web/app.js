@@ -761,6 +761,7 @@
   let personaLevel = 0;
   let lastFrameMs = performance.now();
   let lastStyle = { transform: '', filter: '' };
+  let canvasDirty = true;
   const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
   function shownImage() {
@@ -803,8 +804,9 @@
     const working = live && openTasks().length > 0;
     const target = speaking ? Math.min(1, output * 1.6) : userTalking ? Math.min(1, input * 1.6) : 0;
     personaLevel = lerp(personaLevel, target, 0.2);
+    // Outside a call the look is frozen: nothing to show, nothing to repaint.
     const look = L.personaLook({
-      speaking, userTalking, working, level: personaLevel, t,
+      speaking, userTalking, working, level: personaLevel, t: live ? t : 0,
       reducedMotion: !!(motionQuery && motionQuery.matches),
     });
 
@@ -814,8 +816,11 @@
     }
     while (waves.length && now - waves[0].born >= P.WAVE_MS) waves.shift();
 
-    g.clearRect(0, 0, P.SIZE, P.SIZE);
-    const img = shownImage();
+    // The canvas holds only waves: with none now and none last frame there is
+    // nothing to clear or draw.
+    if (waves.length > 0 || canvasDirty) g.clearRect(0, 0, P.SIZE, P.SIZE);
+    canvasDirty = waves.length > 0;
+    const img = waves.length > 0 ? shownImage() : null;
     if (img) {
       const r = L.stickerRect(img.naturalWidth, img.naturalHeight);
       const pad = 3 * P.WAVE_BLUR;
