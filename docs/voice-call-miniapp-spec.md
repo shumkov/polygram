@@ -276,12 +276,17 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   its centred 96 px square (shown at 32 CSS px), alpha kept (area averaging over premultiplied alpha), written as
   PNG by a small built-in codec (no native image library on the VPS), then
   checked with the service's own validator.
-- **Screen.** The character sits in a round portal inside a neon ring
-  (blue → violet → red). The user's voice (`getInputVolume`) sends blue
+- **Screen.** The sticker stands whole and centred in front of a dark
+  portal disc inside a neon ring (blue → violet → red), scaled to fit a box
+  wider than the ring (no circular crop: Ivan's screenshots on 0.62.1 showed
+  it off centre). The user's voice (`getInputVolume`) sends blue
   ripples out of the ring; the agent's voice (`getOutputVolume`) gives the
   ring a warm orange-red glow and the portrait a slight breathing scale.
   While a task is open the face is `working`, an arc runs round the ring and
-  the task chip shows. Otherwise the face is what the talker showed with
+  the task chip shows ask_agent's short `label` (at most 40 characters, or
+  "Working on it"; never the task text). Header, stage, status line, task
+  chip, captions and buttons are one column, each in its own row: the
+  captions take the room left above the buttons. Otherwise the face is what the talker showed with
   `show_emotion` in its current reply (it ends with the user's next turn or
   a delivered task result, at the latest 4 s after the agent last spoke),
   else `happy` in a call and `neutral` outside one. Faces cross-fade. The
