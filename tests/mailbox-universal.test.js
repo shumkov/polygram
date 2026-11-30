@@ -266,3 +266,13 @@ test('open bot: the per-prompt instructions name the caller and point to directo
   assert.match(text, / open/);
   assert.doesNotMatch(text, /admin|t3528/);
 });
+
+test('open bots refuse passive submissions and sends on either backend', (t) => {
+  const f = fixture(t, { config: homeConfig({ systemSenders: ['agent-org'] }) });
+  const token = f.human(GENERAL);
+  for (const key of [MUSIC, CODEX]) {
+    assert.throws(() => f.service.send(token, { to: 'session:' + key, kind: 'tell', body: 'note', delivery: 'passive' }), coded('MAILBOX_PASSIVE_DISALLOWED'));
+    assert.equal(f.service.claimPassive(key), null);
+  }
+  assert.throws(() => f.service.submit({ sender: 'agent-org', key: 'k', to: 'admin', body: 'note', delivery: 'passive' }), coded('MAILBOX_PASSIVE_DISALLOWED'));
+});

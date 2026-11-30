@@ -316,3 +316,21 @@ test('deferred dispatch never posts the sender line again', async (t) => {
   await settle();
   assert.deepEqual(f.posts.map((post) => post.params.message_thread_id), ['12', '11']);
 });
+
+test('a passive role tell stays visible as a collapsed card with no job or progress reactions', async (t) => {
+  const f = fixture(t, { mirror: false, rich: true });
+  const token = f.token('orchestrator');
+  const input = { kind: 'tell', to: 'marketing', body: 'Catalog refresh', summary: 'FYI', delivery: 'passive' };
+  const passive = f.mailbox.send(token, input);
+  assert.equal(f.mailbox.send(token, input).duplicate, true);
+  await f.mailbox.cardsSettled();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].committed, 0);
+  assert.equal(f.posts[0].params.message_thread_id, '12');
+  assert.equal(f.posts[0].params.rich_message.blocks[0].blocks[1].is_open, false);
+  assert.equal(f.mailbox.cardFor({ requestId: 'mailbox:' + passive.id }), null);
+  const wake = f.mailbox.send(token, { ...input, delivery: 'wake' });
+  assert.notEqual(wake.id, passive.id);
+  assert.equal(f.mailbox.send(token, input).id, passive.id);
+  assert.equal(f.mailbox.send(token, { ...input, delivery: undefined }).id, wake.id);
+});

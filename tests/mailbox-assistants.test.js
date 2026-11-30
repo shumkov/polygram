@@ -600,3 +600,19 @@ test('identify lists the roles whose membership is not known yet as unconfirmed,
   assert.deepEqual(known.service.identify({ token: known.roleTurn(OPS) }), { role: 'ops', depth: 0 }, 'a role gets exactly what it got before');
 });
 
+
+test('passive tells to an assistant are refused under every alias before membership or approval', async (t) => {
+  const f = await fixture(t, { refresh: false });
+  const token = f.roleTurn(OPS);
+  for (const to of ['person:dina', 'dina', 'session:' + DINA]) {
+    assert.throws(() => f.service.send(token, { to, kind: 'tell', body: 'note', delivery: 'passive' }),
+      coded('MAILBOX_PASSIVE_ASSISTANT_DISALLOWED'));
+  }
+  assert.throws(() => f.service.submit({ sender: 'agent-org', key: 'k', to: 'person:dina', body: 'note', delivery: 'passive' }),
+    coded('MAILBOX_PASSIVE_ASSISTANT_DISALLOWED'));
+  f.person(DINA);
+  assert.equal(f.service.claimPassive(DINA, { isHumanTurn: true }), null);
+  await f.settle();
+  assert.equal(f.rows().length, 0);
+  assert.deepEqual(f.posts, []);
+});

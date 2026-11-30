@@ -34,11 +34,11 @@ function fixture(overrides = {}) {
     getContextUsage: overrides.getContextUsage
       || (async () => ({ remaining: 9999 })),
     kill: overrides.kill || (async (sk) => calls.pmCalls.push({ kind: 'kill', sk })),
-    resetSession: async (sk, opts) => {
+    resetSession: overrides.resetSession || (async (sk, opts) => {
       if (overrides.resetError) throw overrides.resetError;
       calls.pmCalls.push({ kind: 'reset', sk, opts });
       return { drainedPendings: 0 };
-    },
+    }),
     getModelSettingsStatus: async () => overrides.modelStatus ?? { outcome: 'not-loaded' },
     setModel: async (sk, m) => { calls.pmCalls.push({ kind: 'setModel', m }); return overrides.applyApplied !== false; },
     applyFlagSettings: async (sk, s) => { calls.pmCalls.push({ kind: 'applyFlag', s }); return overrides.applyApplied !== false; },
@@ -95,6 +95,7 @@ function fixture(overrides = {}) {
     },
     modelVersionsDesc: { sonnet: 'sonnet-4-6', opus: 'opus-4-7', haiku: 'haiku-4-5' },
     resolveRuntimeView: overrides.resolveRuntimeView,
+    releaseSessionPassive: overrides.releaseSessionPassive,
     intentLock: overrides.intentLock || createAsyncLock(),
     saveConfig: overrides.saveConfig || (() => {}),
     botName: 'testbot',
@@ -942,4 +943,27 @@ describe('slash-commands — /model /effort scope + persistence (2026-06-12 topi
     assert.equal(ctx.chatConfig.effort, 'max');
     assert.equal(saved.length, 1);
   });
+});
+
+test('fresh-session commands release passive claims under the lock only after a successful reset', async () => {
+  for (const text of ['/new', '/reset', '/clear']) {
+    for (const fail of [false, true]) {
+      const events = [];
+      let finish;
+      const fx = fixture({
+        intentLock: { acquire: async () => { events.push('lock'); return () => events.push('unlock'); } },
+        resetSession: () => new Promise((resolve, reject) => {
+          events.push('reset');
+          finish = () => fail ? reject(new Error('reset failed')) : resolve({});
+        }),
+        releaseSessionPassive: (key) => events.push(key),
+      });
+      const pending = fx.dispatch(fx.makeCtx({ text }));
+      await new Promise(setImmediate);
+      assert.deepEqual(events, ['lock', 'reset']);
+      finish();
+      await pending;
+      assert.deepEqual(events, fail ? ['lock', 'reset', 'unlock'] : ['lock', 'reset', 'sk:999', 'unlock']);
+    }
+  }
 });
