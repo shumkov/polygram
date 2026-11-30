@@ -84,8 +84,9 @@ to the talk service as `Authorization: Bearer <secret>`.
 The voice reads with the workspace pronunciation dictionary
 `polygram_talk_pronunciation` (`/v1/pronunciation-dictionaries`), whose
 rules are `voice-call/pronunciation.json` (`--pronunciation` names another
-file): a new version with those rules when it exists (an archived one is
-not reused), else created; the agent's `tts.pronunciation_dictionary_locators`
+file): kept at its latest version when that holds those rules, else given
+them as a new version, or created when there is none (an archived one is
+not reused); the agent's `tts.pronunciation_dictionary_locators`
 is set to that version alone, so a dictionary attached in the dashboard is
 dropped: add its rules to the file instead. The
 rules are alias rules that write Ivan's name and its case forms with a
@@ -103,8 +104,8 @@ tool, each is the client tool of its name with `expects_response: false`,
 the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
 secret, and the turn settings are agent.json's (`turn_timeout` 30, soft
 timeout off, no silence hang-up: otherwise the talker fills every silence),
-and the agent reads with the dictionary's new version, which holds the rules
-as sent. It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
+and the agent reads with the dictionary's version, which holds the rules
+as sent (by its rule count when ElevenLabs does not return the rules). It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
 `record_voice: false`, `custom_llm_extra_body: true`, `llm: custom-llm`,
 `custom_llm: https://chat.umi.store/talk/llm/v1`, `custom_llm_secret`,
 `tts: eleven_v4_turbo / JBFqnCBsd6RMkjVDRZzb`,

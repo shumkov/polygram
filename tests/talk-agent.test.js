@@ -210,7 +210,7 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, omitRules = false, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
@@ -292,6 +292,7 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
         newVersion(found, body.rules);
         return reply(200, { id: found.id, version_id: found.latest_version_id, version_rules_num: found.latest_version_rules_num });
       }
+      if (omitRules) { const { rules, ...meta } = found; return reply(200, meta); }
       return reply(200, found);
     }
     if (init.method === 'POST' && u.pathname === '/v1/convai/agents/create') {
@@ -500,7 +501,7 @@ describe('talk-agent-apply', () => {
     assert.equal(out.summary.turn_timeout, 30);
   });
 
-  test('the pronunciation dictionary is created once, then gets the new rules in place; the agent reads with its newest version', async () => {
+  test('the pronunciation dictionary is created once, keeps its version while the rules are the same, and gets a new one when they change', async () => {
     // 120 other dictionaries in the workspace: ours is found on a later page.
     const others = Object.fromEntries(Array.from({ length: 120 }, (_, i) => {
       const id = `pother${String(i).padStart(6, '0')}`;
@@ -510,11 +511,18 @@ describe('talk-agent-apply', () => {
     const api = fakeApi({ dictionaries: others, agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['client_tool_call'] } } } } });
     const first = await run(api, { agentId: live });
     assert.deepEqual([first.pronunciationId, first.pronunciationCreated], ['pdict000001', true]);
+    // The same rules again: no new version on every run.
     const second = await run(api, { agentId: live });
-    assert.deepEqual([second.pronunciationId, second.pronunciationCreated], ['pdict000001', false]);
+    assert.deepEqual([second.pronunciationId, second.pronunciationCreated, second.pronunciationChanged], ['pdict000001', false, false]);
     assert.equal(api.dictionaries.size, 121);
+    assert.ok(!api.steps().includes('POST /v1/pronunciation-dictionaries/pdict000001/set-rules'));
+    assert.deepEqual(api.agents.get(live).conversation_config.tts.pronunciation_dictionary_locators, [{ pronunciation_dictionary_id: 'pdict000001', version_id: 'pver00000001' }]);
+    // Changed rules: a new version, and the agent reads with it.
+    const changed = { rules: [...pronunciation.rules, { string_to_replace: 'Шумков', type: 'alias', alias: 'Шумко\u0301в' }] };
+    const third = await run(api, { agentId: live, pronunciation: changed });
+    assert.equal(third.pronunciationChanged, true);
     assert.ok(api.steps().includes('POST /v1/pronunciation-dictionaries/pdict000001/set-rules'));
-    assert.deepEqual(api.dictionaries.get('pdict000001').rules, pronunciation.rules);
+    assert.deepEqual(api.dictionaries.get('pdict000001').rules, changed.rules);
     assert.deepEqual(api.agents.get(live).conversation_config.tts.pronunciation_dictionary_locators, [{ pronunciation_dictionary_id: 'pdict000001', version_id: 'pver00000002' }]);
     // 100 a page, and never an archived dictionary of that name.
     const lists = api.calls.filter((c) => c.path === '/v1/pronunciation-dictionaries').map((c) => new URL(c.url).searchParams);
@@ -527,6 +535,15 @@ describe('talk-agent-apply', () => {
     // An empty alias would make the voice drop the name.
     await assert.rejects(run(api, { pronunciation: { rules: [{ string_to_replace: 'Иван', type: 'alias', alias: ' ' }] } }), /The pronunciation file must hold/);
     assert.equal(api.calls.length, 0);
+  });
+
+  test('a dictionary read back without its rules is checked by its version and rule count, and its rules are set again', async () => {
+    // The API does not promise the rules in GET /v1/pronunciation-dictionaries/<id>.
+    const api = fakeApi({ omitRules: true });
+    assert.equal((await run(api)).pronunciationId, 'pdict000001');
+    await run(api, { agentId: 'agent_new0000000001' });
+    assert.ok(api.steps().includes('POST /v1/pronunciation-dictionaries/pdict000001/set-rules'), 'unknown rules are set, not assumed the same');
+    await assert.rejects(run(fakeApi({ omitRules: true, alterRules: (rules) => { rules.pop(); } })), /does not keep the rules as sent: 4 rules \(expected 5\)/);
   });
 
   test('an agent stored without the dictionary, or a dictionary stored with other rules, fails the apply', async () => {

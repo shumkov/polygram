@@ -27,9 +27,10 @@
  *      the file on every request, so a rotated value is refused until
  *      ElevenLabs has it. prompt.custom_llm.api_key references it by id;
  *   1a. the pronunciation dictionary named `polygram_talk_pronunciation`
- *      gets the rules of the pronunciation file as a new version
- *      (POST /v1/pronunciation-dictionaries/<id>/set-rules) when it exists,
- *      else is created (POST /v1/pronunciation-dictionaries/add-from-rules).
+ *      keeps its latest version when that holds the rules of the
+ *      pronunciation file, else gets them as a new version
+ *      (POST /v1/pronunciation-dictionaries/<id>/set-rules); one that does
+ *      not exist is created (POST /v1/pronunciation-dictionaries/add-from-rules).
  *      tts.pronunciation_dictionary_locators names it at that version. The
  *      rules are alias rules: they change the text before the voice reads
  *      it, so they work with every TTS model (phoneme rules in Russian need
@@ -168,8 +169,26 @@ async function applyLlmSecret(request, value) {
   return { secretId: checkId(made?.secret_id, 'The created LLM secret id'), created: true };
 }
 
-// The workspace pronunciation dictionary the agent's voice reads with: a new
-// version with these rules when one of that name exists, else created.
+// How a dictionary as read back differs from `rules`, or null. The API does
+// not promise the rules in a dictionary GET: without them the rule count of
+// its latest version is all there is to check. Rules are matched by the text
+// they replace: the order they come back in is not promised either.
+function rulesMismatch(stored, rules) {
+  if (!Array.isArray(stored?.rules)) {
+    return stored?.latest_version_rules_num === rules.length ? null
+      : `${stored?.latest_version_rules_num ?? 'no'} rules (expected ${rules.length})`;
+  }
+  if (stored.rules.length !== rules.length) return `${stored.rules.length} rules (expected ${rules.length})`;
+  return rules.map((rule) => {
+    const kept = stored.rules.find((r) => r?.string_to_replace === rule.string_to_replace);
+    const differs = kept && settingsMismatch(kept, rule);
+    return !kept ? `no rule for ${rule.string_to_replace}` : differs && `the rule for ${rule.string_to_replace} has ${differs}`;
+  }).find(Boolean) || null;
+}
+
+// The workspace pronunciation dictionary the agent's voice reads with: kept
+// at its latest version when that holds these rules, else a new version
+// with them, or created when there is none of that name.
 async function applyPronunciation(request, rules) {
   let found = null;
   let cursor = null;
@@ -182,14 +201,20 @@ async function applyPronunciation(request, rules) {
   }
   if (found) {
     const id = checkId(found.id, 'The stored pronunciation dictionary id');
+    const current = await request('GET', dictionaryPath(id));
+    // Rules that cannot be read back are set again rather than assumed.
+    if (Array.isArray(current?.rules) && !rulesMismatch(current, rules)) {
+      return { id, versionId: checkId(current.latest_version_id, 'The pronunciation dictionary version id'), created: false, changed: false };
+    }
     const set = await request('POST', `${dictionaryPath(id)}/set-rules`, { rules });
-    return { id, versionId: checkId(set?.version_id, 'The new pronunciation dictionary version id'), created: false };
+    return { id, versionId: checkId(set?.version_id, 'The new pronunciation dictionary version id'), created: false, changed: true };
   }
   const made = await request('POST', '/v1/pronunciation-dictionaries/add-from-rules', { name: PRONUNCIATION_NAME, rules });
   return {
     id: checkId(made?.id, 'The created pronunciation dictionary id'),
     versionId: checkId(made?.version_id, 'The created pronunciation dictionary version id'),
     created: true,
+    changed: true,
   };
 }
 
@@ -287,7 +312,7 @@ function summarize(agent, tools) {
  *   file; without it the agent's dictionaries are left as they are
  * @param {Function} opts.request  createClient's request
  * @returns {Promise<{ agentId, toolIds, secretId, secretCreated, pronunciationId,
- *   pronunciationCreated, created, summary, warnings }>}
+ *   pronunciationCreated, pronunciationChanged, created, summary, warnings }>}
  */
 async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecret = null, pronunciation = null, request }) {
   if (config?.conversation_config?.agent?.prompt?.tools) {
@@ -409,24 +434,16 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
       throw new Error(`Agent ${agent} does not read with pronunciation dictionary ${dictionary.id} version ${dictionary.versionId}.`);
     }
     const storedDictionary = await request('GET', dictionaryPath(dictionary.id));
-    const storedRules = Array.isArray(storedDictionary?.rules) ? storedDictionary.rules : [];
-    // Rules are matched by the text they replace: the order they come back
-    // in is not promised.
     const mismatch = storedDictionary?.latest_version_id !== dictionary.versionId
       ? `latest_version_id ${storedDictionary?.latest_version_id ?? 'none'} (expected ${dictionary.versionId})`
-      : storedRules.length !== rules.length
-        ? `${storedRules.length} rules (expected ${rules.length})`
-        : rules.map((rule) => {
-          const kept = storedRules.find((r) => r?.string_to_replace === rule.string_to_replace);
-          const differs = kept && settingsMismatch(kept, rule);
-          return !kept ? `no rule for ${rule.string_to_replace}` : differs && `the rule for ${rule.string_to_replace} has ${differs}`;
-        }).find(Boolean);
+      : rulesMismatch(storedDictionary, rules);
     if (mismatch) throw new Error(`Pronunciation dictionary ${dictionary.id} does not keep the rules as sent: ${mismatch}.`);
   }
 
   return {
     agentId: agent, toolIds: ids, secretId: secret?.secretId ?? null, secretCreated: secret?.created ?? false,
     pronunciationId: dictionary?.id ?? null, pronunciationCreated: dictionary?.created ?? false,
+    pronunciationChanged: dictionary?.changed ?? false,
     created: agentId === null, summary: summarize(stored, storedTools), warnings,
   };
 }
@@ -493,7 +510,7 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
   const attached = Object.entries(result.toolIds).map(([name, id]) => `${name} ${id}`).join(', ');
   log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with tools ${attached}`
     + `${result.secretId ? ` and custom-LLM secret ${result.secretId} (${result.secretCreated ? 'created' : 'updated'})` : ''}`
-    + `${result.pronunciationId ? `, pronunciation dictionary ${result.pronunciationId} (${result.pronunciationCreated ? 'created' : 'new version'})` : ''}. ElevenLabs now stores:`);
+    + `${result.pronunciationId ? `, pronunciation dictionary ${result.pronunciationId} (${result.pronunciationCreated ? 'created' : result.pronunciationChanged ? 'new version' : 'unchanged'})` : ''}. ElevenLabs now stores:`);
   log(JSON.stringify(result.summary, null, 2));
   for (const w of result.warnings) log(`Warning: ${w}`);
   if (result.created) log(`Set POLYGRAM_TALK_AGENT_ID=${result.agentId} for polygram-talk.`);
