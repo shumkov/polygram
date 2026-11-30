@@ -28,7 +28,7 @@ const {
   migrateJsonToDb, getClaudeSessionId, resolveProviderSessionForSpawn,
   resolveSessionForSpawn,
 } = require('./lib/db/sessions');
-const { buildPrompt, resolvePromptBackend } = require('./lib/prompt');
+const { buildPromptParts, resolvePromptBackend } = require('./lib/prompt');
 const { countInFlight } = require('./lib/queue-utils');
 const { createIpcHandlers } = require('./lib/ipc/handlers');
 const { createExternalJobService } = require('./lib/external-jobs/service');
@@ -630,7 +630,7 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
   }
 
   mailboxService?.noteHumanPrompt(sessionKey, { operator: isAutomationOperator(config, msg), newTurn: !pm?.get(sessionKey)?.inFlight, owner: mailboxHumanTurn(chatId, msg.message_id) });
-  return buildPrompt({
+  const { prefix, channel } = buildPromptParts({
     msg,
     topicName,
     sessionCtx,
@@ -643,6 +643,10 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
     stickerEmojis: Object.keys(emojiToSticker),
     voiceReply,
   });
+  return {
+    full: `${prefix}\n\n${channel}`,
+    withPassive: (block) => `${prefix}\n\n${block}\n\n${channel}`,
+  };
 }
 
 // ─── Persistent Claude Process per chat (LRU-bounded) ───────────────
@@ -1582,7 +1586,8 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   // prompt tells the agent its answer will also be read aloud.
   const voiceRepliesOn = voiceReplies?.enabledFor(chatId, threadIdStr) === true;
   const voiceTurn = voiceRepliesOn && isVoiceTrigger(msg, rawAtts);
-  const prompt = formatPrompt(msg, sessionCtx, downloaded, { sessionKey, voiceReply: voiceTurn });
+  const wasTainted = mailboxService?.isTainted(sessionKey);
+  const formatted = formatPrompt(msg, sessionCtx, downloaded, { sessionKey, voiceReply: voiceTurn });
   const stopTyping = startTyping({
     bot, chatId, threadId,
     logger: { error: (m) => console.error(`[${label}] ${m}`) },
@@ -2109,6 +2114,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   const releaseIntent = await intentLock.acquire(sessionKey);
   let steered = { autosteered: false };
   let sendPromise = null;
+  let passiveClaimOwner = null;
   let codexDispatch = null;
   let codexDispatchDecision = null;
   let acceptedAutosteerProvider = null;
@@ -2172,7 +2178,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
               chatConfig,
               chatId,
               msg,
-              prompt,
+              prompt: formatted.full,
             });
             acceptedAutosteerProvider = 'codex';
             if (steered.outcome === 'accepted') {
@@ -2299,7 +2305,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
         chatConfig,
         chatId,
         msg,
-        prompt,
+        prompt: formatted.full,
       });
       acceptedAutosteerProvider = 'claude';
     }
@@ -2371,6 +2377,10 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
         });
       }
       try {
+        const claim = !wasTainted && msg.from && !msg.from.is_bot && !msg.sender_chat
+          ? mailboxService?.claimPassive(sessionKey, { isHumanTurn: true }) : null;
+        passiveClaimOwner = claim?.claimOwner ?? null;
+        const prompt = claim ? formatted.withPassive(claim.block) : formatted.full;
         await new Promise((dispatched) => {
           sendPromise = sendToProcess(sessionKey, prompt, {
             // 0.13 D1 (S8): the typing controller rides the per-turn context so
@@ -2407,7 +2417,12 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       }
     }
   } finally {
-    releaseIntent();
+    try {
+      if (!sendPromise && passiveClaimOwner) {
+        mailboxService.releasePassive(passiveClaimOwner);
+        passiveClaimOwner = null;
+      }
+    } finally { releaseIntent(); }
     // No primary turn was dispatched, so the assistant turn noted above (if
     // any) has already ended.
     if (!sendPromise) mailboxService?.noteTurnEnd(sessionKey, mailboxHumanTurn(chatId, msg.message_id));
@@ -2506,6 +2521,17 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   let deliveryFinalizer = null;
   try {
     const result = await sendPromise;
+    if (passiveClaimOwner) {
+      const cleanTurn = Boolean(result)
+        && !result.__sendError
+        && !result.aborted
+        && result.metrics?.resultSubtype !== 'interrupted'
+        && !result.error
+        && !detectWedgedSessionError(result.text);
+      if (cleanTurn) mailboxService.commitPassive(passiveClaimOwner);
+      else mailboxService.releasePassive(passiveClaimOwner);
+      passiveClaimOwner = null;
+    }
     // The turn is over: a person's assistant can no longer act on its grants.
     mailboxService?.noteTurnEnd(sessionKey, mailboxHumanTurn(chatId, msg.message_id));
     // From here on, a voice note folded into this session lands in its next
@@ -3264,6 +3290,10 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     if (deliverySettlementError) throw deliverySettlementError;
     throw err;
   } finally {
+    if (passiveClaimOwner) {
+      mailboxService.releasePassive(passiveClaimOwner);
+      passiveClaimOwner = null;
+    }
     stopTyping();
     reactor.stop();
     // The preview is settled by now on every path (a turn-completion exit or
@@ -4739,6 +4769,7 @@ async function main() {
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
   });
   const externalRuntime = createExternalJobRuntime({
+    getMailbox: () => mailboxService,
     config, pm, intentLock, getSessionKey,
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
     isPaused: (sessionKey) => externalJobService.isPaused(sessionKey),
@@ -4878,6 +4909,7 @@ async function main() {
     logger: console,
   }));
   dispatchSlashCommand = createSlashCommands({
+    releaseSessionPassive: (key) => mailboxService?.releaseSessionPassive(key),
     config, db, dbWrite, pm, intentLock, pairings, parsePairingTtl,
     contextHintShown, formatContextReply, getClaudeSessionId,
     getOrSpawnForChat, parsePairCodeArgs,

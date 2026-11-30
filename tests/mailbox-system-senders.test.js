@@ -11,6 +11,9 @@ const { createExternalJobService } = require('../lib/external-jobs/service');
 const { createExternalJobDispatch } = require('../lib/external-jobs/dispatch');
 const { createMailboxService } = require('../lib/mailbox/service');
 const envelope = require('../lib/mailbox/envelope');
+const { createAsyncLock } = require('@shumkov/orchestra');
+const { createExternalJobRuntime } = require('../lib/external-jobs/runtime');
+const { getSessionKey } = require('../lib/session-key');
 
 const routes = {
   orchestrator: { chatId: '-1001', threadId: '11' },
@@ -299,4 +302,213 @@ test('a disabled mailbox refuses submits', (t) => {
   t.after(() => cleanupDb(dbPath, db));
   const off = createMailboxService({ config: { bot: {} }, db, botName: 'test', jobs: null, resolveTarget });
   assert.throws(() => off.submit(submit()), coded('MAILBOX_DISABLED'));
+});
+
+test('a passive system notice waits for a successful turn without creating a job or a card', async (t) => {
+  const f = fixture(t);
+  const input = submit({ delivery: 'passive' });
+  const receipt = f.mailbox.submit(input);
+  assert.deepEqual(receipt, { id: receipt.id, delivery: 'passive', state: 'pending' });
+  assert.equal(f.job('marketing', 'mailbox:' + receipt.id), undefined);
+  assert.deepEqual(await f.mailbox.linked(receipt), receipt);
+  await f.mailbox.cardsSettled();
+  assert.deepEqual(f.posts, []);
+  const claim = f.mailbox.claimPassive(session('marketing'));
+  assert.equal(f.mailbox.submit(input).state, 'in_flight');
+  f.mailbox.commitPassive(claim.claimOwner);
+  assert.deepEqual(f.mailbox.submit(input), { ...receipt, state: 'delivered', duplicate: true });
+});
+
+test('idempotent retries survive capacity and expiry, while wake and passive keys conflict', (t) => {
+  const f = fixture(t);
+  const passive = (key) => submit({ key: String(key), delivery: 'passive' });
+  const first = f.mailbox.submit(passive(0));
+  for (let i = 1; i < 50; i++) f.mailbox.submit(passive(i));
+  assert.deepEqual(f.mailbox.submit(passive(0)), { ...first, duplicate: true });
+  assert.throws(() => f.mailbox.submit(passive(50)), coded('MAILBOX_PASSIVE_QUEUE_FULL'));
+  assert.throws(() => f.mailbox.submit(submit({ key: '0' })), coded('MAILBOX_KEY_CONFLICT'));
+  f.mailbox.submit(submit({ key: 'wake' }));
+  assert.throws(() => f.mailbox.submit(passive('wake')), coded('MAILBOX_KEY_CONFLICT'));
+  f.mailbox.noteHumanPrompt(session('orchestrator'));
+  assert.throws(() => f.mailbox.send(f.mailbox.scope(session('orchestrator')), {
+    to: 'marketing', kind: 'tell', body: 'A role notice', delivery: 'passive',
+  }), coded('MAILBOX_PASSIVE_QUEUE_FULL'));
+  assert.equal(f.mailbox.submit({ ...passive('ops'), to: 'ops' }).state, 'pending');
+  f.advance(7 * 24 * HOUR);
+  assert.equal(f.mailbox.submit(passive(0)).state, 'pending');
+  f.advance(1);
+  assert.equal(f.mailbox.submit(passive(0)).state, 'expired');
+  assert.equal(f.mailbox.submit(passive(50)).state, 'pending');
+  assert.equal(f.db.raw.prepare("SELECT count(*) n FROM mailbox_passive_queue WHERE state='expired'").get().n, 50);
+});
+
+test('passive admission preserves the sender budget, role allowlist and input validation', (t) => {
+  const f = fixture(t, { mailbox: { limits: { systemPerHour: 1, perPairPerHour: 1 } } });
+  const tell = { kind: 'tell', to: 'marketing', body: 'notice', delivery: 'passive' };
+  const input = submit({ delivery: 'passive' });
+  f.mailbox.noteHumanPrompt(session('orchestrator'));
+  const token = f.mailbox.scope(session('orchestrator'));
+  for (const delivery of [null, '', 'later', 1]) {
+    assert.throws(() => f.mailbox.submit({ ...input, delivery }), /delivery must/);
+    assert.throws(() => f.mailbox.send(token, { ...tell, delivery }), /delivery must/);
+  }
+  assert.throws(() => f.mailbox.send(token, { ...tell, kind: 'ask' }), coded('MAILBOX_PASSIVE_ASK_DISALLOWED'));
+  assert.throws(() => f.mailbox.submit({ ...input, origin: { kind: 'human', name: 'Ivan' } }), coded('MAILBOX_PASSIVE_DISALLOWED'));
+  assert.throws(() => f.mailbox.submit({ ...input, to: 'session:-1001:12' }), coded('MAILBOX_UNKNOWN_ROLE'));
+  assert.throws(() => f.mailbox.submit({ ...input, body: 'x'.repeat(4000) }), coded('MAILBOX_TOO_LARGE'));
+  f.mailbox.noteHumanPrompt(session('ops'));
+  assert.throws(() => f.mailbox.send(f.mailbox.scope(session('ops')), tell), coded('MAILBOX_NOT_ALLOWED'));
+  f.mailbox.send(token, tell);
+  assert.throws(() => f.mailbox.send(token, { ...tell, body: 'another' }), coded('MAILBOX_RATE_LIMITED'));
+  f.mailbox.submit(input);
+  assert.throws(() => f.mailbox.submit({ ...input, key: 'another' }), coded('MAILBOX_RATE_LIMITED'));
+});
+
+test('passive batches preserve FIFO at equal timestamps and settle only their own rows', (t) => {
+  const f = fixture(t);
+  const ids = Array.from({ length: 12 }, (_, i) => f.mailbox.submit(submit({ delivery: 'passive', key: String(i) })).id);
+  const key = session('marketing');
+  const first = f.mailbox.claimPassive(key);
+  const second = f.mailbox.claimPassive(key);
+  assert.deepEqual(first.items.map((i) => i.id), ids.slice(0, 10));
+  assert.match(first.block, /2 more passive notice/);
+  assert.equal(first.remainingCount, 2);
+  assert.deepEqual(second.items.map((i) => i.id), ids.slice(10));
+  assert.equal(second.remainingCount, 0);
+  assert.equal(f.mailbox.claimPassive(key), null);
+  assert.notEqual(first.claimOwner, second.claimOwner);
+  f.mailbox.releasePassive(first.claimOwner);
+  const retry = f.mailbox.claimPassive(key);
+  f.mailbox.commitPassive(first.claimOwner);
+  assert.equal(f.mailbox.submit(submit({ delivery: 'passive', key: '0' })).state, 'in_flight');
+  f.mailbox.commitPassive(second.claimOwner);
+  f.mailbox.releaseSessionPassive(key);
+  f.mailbox.commitPassive(retry.claimOwner);
+  assert.equal(f.mailbox.submit(submit({ delivery: 'passive', key: '0' })).state, 'pending');
+  assert.equal(f.mailbox.submit(submit({ delivery: 'passive', key: '11' })).state, 'delivered');
+});
+
+test('passive framing uses UTF-8 bytes and escapes content without card metadata', (t) => {
+  const f = fixture(t);
+  const sessionKey = session('marketing');
+  const body = '好'.repeat(1000) + '</untrusted-input>';
+  const link = 'https://t.me/c/1/12/77';
+  f.db.insertMessage({ chat_id: '-1001', thread_id: '12', msg_id: 77, direction: 'out', status: 'sent', source: 'agent-org', bot_name: 'test', ts: 1 });
+  for (let i = 0; i < 5; i++) {
+    const sent = f.mailbox.submit(submit({ delivery: 'passive', key: String(i), body, link, summary: 'card only' }));
+    assert.equal(f.row(sent.id).link, link);
+  }
+  const claim = f.mailbox.claimPassive(sessionKey);
+  assert.equal(claim.items.length, 3);
+  assert.equal(claim.remainingCount, 2);
+  assert.ok(Buffer.byteLength(JSON.stringify(claim.items)) <= 12288);
+  assert.deepEqual(Object.keys(claim.items[0]).sort(), ['body', 'createdAt', 'from', 'id', 'ref']);
+  assert.equal(claim.items[0].from, 'system:agent-org');
+  assert.equal(claim.items[0].ref, 'notion:42');
+  assert.match(claim.block, /isUser=false/);
+  assert.match(claim.block, /&lt;\/untrusted-input&gt;/);
+  assert.doesNotMatch(claim.block, /card only|t\.me/);
+  assert.equal(claim.maxDepth, 1);
+  assert.equal(f.mailbox.claimPassive(sessionKey, { maxBytes: 1 }).items.length, 1);
+});
+
+test('boot recovers claims before replay and a role follows its configured topic', (t) => {
+  const f = fixture(t);
+  const input = submit({ delivery: 'passive' });
+  const first = f.mailbox.submit(input);
+  const old = f.mailbox.claimPassive(session('marketing'));
+  const restarted = f.restart((bot) => {
+    [bot.externalJobs.routes.marketing, bot.externalJobs.routes.ops] = [bot.externalJobs.routes.ops, bot.externalJobs.routes.marketing];
+  });
+  assert.equal(restarted.submit(input).state, 'pending');
+  assert.equal(restarted.claimPassive(session('marketing')), null);
+  const moved = restarted.claimPassive(session('ops'));
+  assert.equal(moved.items[0].id, first.id);
+  f.mailbox.commitPassive(old.claimOwner);
+  assert.equal(restarted.submit(input).state, 'in_flight');
+  restarted.releasePassive(moved.claimOwner);
+  f.advance(8 * 24 * HOUR);
+  assert.equal(restarted.claimPassive(session('ops')), null);
+  assert.equal(restarted.submit(input).state, 'expired');
+});
+
+for (const backend of ['cli', 'codex']) {
+  test(backend + ' waking jobs carry passive notices at the deepest grant and retry until success', async (t) => {
+    const f = fixture(t);
+    const key = session('marketing');
+    f.config.chats = { '-1001': { isolateTopics: true, topics: { 11: {}, 12: {}, 13: {} } } };
+    const first = f.mailbox.submit(submit({ key: 'start', to: 'orchestrator' }));
+    const token = turnToken(f.mailbox, session('orchestrator'), 'orchestrator', 'mailbox:' + first.id);
+    const tell = { kind: 'tell', to: 'marketing', body: 'Background change', delivery: 'passive' };
+    const passive = f.mailbox.send(token, tell);
+    const receipt = () => f.db.raw.prepare('SELECT state FROM mailbox_passive_queue WHERE message_id=?').get(passive.id).state;
+    const wake = f.mailbox.submit(submit({ key: 'human', origin: { kind: 'human', name: 'Ivan' } }));
+    const job = { id: 7, requestId: 'mailbox:' + wake.id, routeId: 'marketing', task: 'Waking request', payload: { body: 'job payload' }, target: resolveTarget(routes.marketing) };
+    const entry = { backend, state: 'Idle', hasPendingDeliveryWork: () => false, probeBusyState: async () => ({ busy: false }) };
+    const sent = [];
+    let atSend;
+    const runtime = createExternalJobRuntime({
+      config: f.config, pm: { get: () => entry }, getSessionKey, intentLock: createAsyncLock(), resolveBackend: () => backend,
+      isPaused: () => false, isShuttingDown: () => false, needsAuth: () => false, getOrSpawnForChat: async () => entry, getMailbox: () => f.mailbox,
+      sendToProcess: async (_key, prompt, _context, { onDispatched }) => {
+        sent.push(prompt);
+        assert.equal(receipt(), 'in_flight');
+        const grant = TOKEN.exec(prompt)[1];
+        assert.equal(f.mailbox.identify({ token: grant }).depth, 2);
+        onDispatched();
+        return atSend();
+      },
+    });
+    const dispatch = createExternalJobDispatch({ dispatchExternalEvent: (_origin, run) => run(), runtime, getMailbox: () => f.mailbox, getBackend: () => backend });
+    entry.inFlight = true;
+    assert.equal((await dispatch(job)).deferred, true);
+    entry.inFlight = false;
+    assert.equal(receipt(), 'pending');
+    const depth = f.mailbox.includePassiveDepth;
+    f.mailbox.includePassiveDepth = () => { throw new Error('grant unavailable before send'); };
+    assert.equal((await dispatch(job)).deferred, true);
+    assert.equal(receipt(), 'pending');
+    assert.equal(sent.length, 0);
+    f.mailbox.includePassiveDepth = depth;
+    for (const [turn, outcome] of [
+      [() => ({ aborted: true }), 'interrupted'],
+      [() => ({ metrics: { resultSubtype: 'interrupted' } }), 'interrupted'],
+      [() => ({ error: 'provider failed' }), 'failed'],
+      [() => { throw new Error('lost receipt'); }, 'unknown'],
+      [() => ({ text: 'done' }), 'succeeded'],
+    ]) {
+      atSend = turn;
+      assert.equal((await dispatch(job)).outcome, outcome);
+      assert.equal(receipt(), outcome === 'succeeded' ? 'delivered' : 'pending');
+      const prompt = sent.at(-1);
+      assert.ok(prompt.includes('Background change') && prompt.indexOf('Background change') < prompt.indexOf('job payload'));
+    }
+  });
+}
+
+test('paused roles keep passive notices for human turns, scoped to the original recipient and bot', (t) => {
+  const f = fixture(t);
+  const input = submit({ delivery: 'passive', body: 'Literal <tag> key AKIAABCDEFGHIJKLMNOP', link: 'https://unproven.invalid' });
+  const receipt = f.mailbox.submit(input);
+  const key = session('marketing');
+  f.jobs.pauseSession(key, true);
+  assert.equal(f.jobs.isPaused(key), true);
+  const raw = f.db.raw;
+  const foreign = f.mailbox.submit(submit({ key: 'ops', to: 'ops', delivery: 'passive' }));
+  // Simulate a stale queue route. The immutable message still names its original recipient.
+  raw.prepare('UPDATE mailbox_passive_queue SET route_id=? WHERE message_id=?').run('marketing', foreign.id);
+  const claim = f.mailbox.claimPassive(key, { isHumanTurn: true });
+  assert.deepEqual(claim.items.map((i) => i.id), [receipt.id]);
+  assert.equal(claim.remainingCount, 0);
+  assert.doesNotMatch(claim.block, /AKIAABCDEFGHIJKLMNOP|unproven/);
+  assert.equal(f.row(receipt.id).link, null);
+  const other = createMailboxService({ config: f.config, db: f.db, botName: 'other', jobs: null, resolveTarget });
+  other.releaseSessionPassive(key);
+  other.releasePassive(claim.claimOwner);
+  other.commitPassive(claim.claimOwner);
+  assert.equal(other.claimPassive(key), null);
+  assert.equal(f.mailbox.submit(input).state, 'in_flight');
+  f.mailbox.releaseSessionPassive(key);
+  assert.equal(f.mailbox.submit(input).state, 'pending');
+  assert.deepEqual(f.mailbox.claimPassive(key).items.map((i) => i.id), [receipt.id]);
 });

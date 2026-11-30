@@ -49,10 +49,10 @@ describe('voice reply wiring in handleMessage', () => {
     assert.ok(at('const rawAtts = extractAttachments(msg);') < decide);
   });
 
-  test('formatPrompt hands the voiceReply flag to buildPrompt', () => {
+  test('formatPrompt hands the voiceReply flag to buildPromptParts', () => {
     const fp = SRC.slice(SRC.indexOf('function formatPrompt('), SRC.indexOf('// ─── Persistent Claude Process'));
     assert.match(fp, /\{ sessionKey = null, voiceReply = false \} = \{\}/);
-    assert.match(fp, /return buildPrompt\(\{[\s\S]*voiceReply,\s*\}\);/);
+    assert.match(fp, /= buildPromptParts\(\{[\s\S]*voiceReply,\s*\}\);/);
   });
 
   test('state begins only for a dispatched primary turn, and the engine turn id is bound', () => {

@@ -172,7 +172,7 @@ test('a live v30 database gains button_presses and keeps its rows', (t) => {
   legacy.close();
   const db = open(dbPath);
   t.after(() => cleanupDb(dbPath, db));
-  assert.equal(db.raw.pragma('user_version', { simple: true }), 33);
+  assert.equal(db.raw.pragma('user_version', { simple: true }), 34);
   assert.equal(db.raw.prepare('SELECT text FROM messages WHERE msg_id = 9').get().text, 'old row');
   const columns = db.raw.prepare('PRAGMA table_info(button_presses)').all()
     .map((c) => [c.name, c.type, c.notnull, c.pk]);

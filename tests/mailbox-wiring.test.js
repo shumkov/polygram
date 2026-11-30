@@ -83,8 +83,8 @@ test('a person\'s assistant learns, under the dispatch latch, whether its person
 
 test('an assistant turn ends when its primary turn settles, or at once when no turn was dispatched', () => {
   const handle = body('handleMessage');
-  assert.match(handle, /const result = await sendPromise;\s*\/\/[^\n]*\n\s*mailboxService\?\.noteTurnEnd\(sessionKey, mailboxHumanTurn\(chatId, msg\.message_id\)\);/);
-  assert.match(handle, /releaseIntent\(\);[\s\S]{0,200}if \(!sendPromise\) mailboxService\?\.noteTurnEnd\(sessionKey, mailboxHumanTurn\(chatId, msg\.message_id\)\);/);
+  assert.match(handle, /const result = await sendPromise;[\s\S]*?\/\/[^\n]*\n\s*mailboxService\?\.noteTurnEnd\(sessionKey, mailboxHumanTurn\(chatId, msg\.message_id\)\);/);
+  assert.match(handle, /releaseIntent\(\);[\s\S]{0,235}if \(!sendPromise\) mailboxService\?\.noteTurnEnd\(sessionKey, mailboxHumanTurn\(chatId, msg\.message_id\)\);/);
 });
 
 test('go-card presses reach the mailbox', () => {
