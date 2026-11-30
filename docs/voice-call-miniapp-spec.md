@@ -315,6 +315,62 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   ignores unknown values; `working` is the page's own state, never the
   model's.
 
+### 8. Live status
+
+Ivan on a call: the screen said only "Listening" while Shumabit worked. The
+page now shows what is happening, as Telegram's status reactions do.
+
+- **Talker line** (both engines): Listening, Thinking…, Speaking. Thinking
+  starts when the caller's turn goes to the talker: on ElevenLabs its user
+  transcript (the moment it sends the turn to the custom LLM; the page has
+  no push channel from the shim, and the transcript marks the same moment
+  the shim request starts); on GPT-Live, which tells the page nothing
+  between turns, when the caller's voice falls quiet for 600 ms after at
+  least 300 ms of speech. It ends when the talker's voice starts, the
+  caller speaks again, or after 15 s. Result delivery keeps its own 4 s
+  wait.
+- **Task progress.** The source is the job turn the task runs in: the
+  process callbacks polygram already uses for Telegram's status reactions,
+  `onToolUse` (Claude SDK and CLI; the hook's tool name) and
+  `onStreamChunk` (any backend). The voice-call task tracker keeps, per
+  running task, its turn's start time and the kind of its latest activity.
+  `call_status` for a pending task adds `progress: { label, elapsedS }`:
+  before its turn starts "Waiting to start" (seconds since the task was
+  handed over), then a label per kind (seconds since its turn started).
+  Codex sends no tool events: a Codex task reads Thinking…, then Writing
+  the answer.
+
+  | Activity (tool name, case-insensitive) | Label |
+  |---|---|
+  | no activity yet | Thinking… |
+  | polygram's `reply` / `stream` / `edit_message`, `send_message`, streamed text | Writing the answer |
+  | polygram's `ask` | Asking you in the chat |
+  | contains `notion` | Checking Notion |
+  | `gmail`, `mail` | Checking email |
+  | `calendar` | Checking the calendar |
+  | `search` (not ToolSearch) | Searching the web |
+  | `fetch`, `browser`, `navigate`, `playwright` | Reading a web page |
+  | `bash`, `shell`, `exec`, `command`, `terminal` | Running a command |
+  | `Task`, `Agent` (a subagent) | Asking a helper |
+  | `todo`, `TaskCreate` / `TaskUpdate` / `TaskList` / `TaskGet` | Planning |
+  | `skill` | Using a skill |
+  | `read`, `grep`, `glob` | Reading files |
+  | `write`, `edit`, `notebook`, `patch`, `filechange` | Editing files |
+  | anything else | Working… |
+
+  The first matching row wins (services before the verbs their tool names
+  share).
+- **Privacy.** The page is on a public origin, so progress is a label from
+  that fixed list and a whole number of seconds: never a tool's name, its
+  arguments, a path, a command or any text of the turn. The talk service
+  passes on only a label of that shape and an integer.
+- **Cadence.** The page polls every 2 s while a task is open: on
+  ElevenLabs `api/task/status` per pending task (as before), on GPT-Live
+  `api/call/tasks`, which lists the call's pending tasks with their
+  progress (the service hands GPT-Live tasks over itself, so the page has no
+  ids of its own). Between polls the page counts the seconds itself. The
+  task chip shows the progress under its label ("Reading files · 12 s").
+
 ## Failure modes
 
 | Failure | Behaviour |
