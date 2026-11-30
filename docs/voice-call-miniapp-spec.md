@@ -398,7 +398,10 @@ talker still never ends a call or says goodbye.
   not count either; the shim answers them silently unless a task is
   pending.
 - **A pending task blocks the timeout** (the 60-minute cap still applies);
-  its settling restarts the 10 minutes.
+  its settling restarts the 10 minutes. It counts only while a poll has
+  confirmed it pending in the last 60 s (both engines poll every 2 s): a
+  task nobody polls any more (the page gave up on a failed poll, the
+  daemon refused the status request) does not hold a silent call open.
 - **End path:** the registry's sweep (every 15 s) ends the call with reason
   `silence`, the normal end: a GPT-Live session is closed, the transcript
   is handed over, and the log says `reason=silence`. The page learns it
