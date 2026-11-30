@@ -37,6 +37,10 @@ class FakeElement {
     this.width = 640;
     this.height = 560;
     this.style = {};
+    // The stage's CSS width, and a sticker image that has loaded.
+    this.clientWidth = id === 'orbButton' ? 300 : 0;
+    if (id === 'img') { this.complete = true; this.naturalWidth = 512; this.naturalHeight = 768; }
+    this.calls = [];
     const classes = new Set(id === 'orbButton' ? ['loading'] : []);
     this.classList = {
       toggle: (c, on) => { if (on ?? !classes.has(c)) classes.add(c); else classes.delete(c); },
@@ -52,16 +56,20 @@ class FakeElement {
   setAttribute(name, value) { this.attrs[name] = String(value); }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   click() { if (!this.disabled) for (const fn of this.listeners.click || []) fn({ type: 'click' }); }
+  // A 2D context that records the drawing calls it gets.
   getContext() {
     const gradient = { addColorStop() {} };
+    const calls = this.calls;
     return new Proxy({}, {
-      get: (_, prop) => (prop === 'createRadialGradient' || prop === 'createLinearGradient' ? () => gradient : () => {}),
+      get: (_, prop) => (prop === 'createRadialGradient' || prop === 'createLinearGradient'
+        ? () => gradient
+        : (...args) => { calls.push(prop); return undefined; }),
       set: () => true,
     });
   }
 }
 
-const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'portal'];
+const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
 
 // What the talk service answers at persona/persona.json for a bot with a persona.
 const PERSONA = {
@@ -88,9 +96,9 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, playRejects = false } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, playRejects = false, reducedMotion = false } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
-  for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
+  for (const id of ['sticker', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
   const requests = [];
   const gets = [];
@@ -242,6 +250,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     Audio: FakeAudio,
     MediaStream: FakeMediaStream,
     AbortController,
+    matchMedia: (query) => ({ matches: reducedMotion && query === '(prefers-reduced-motion: reduce)' }),
     addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
   };
   sandbox.window = sandbox;
@@ -264,9 +273,9 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     ping: () => { for (const i of intervals) if (!i.cleared && i.ms === 30_000) i.fn(); },
     tapScreen: () => { for (const fn of docListeners.click || []) fn({ type: 'click' }); },
     paths: () => requests.map((r) => r.url),
-    // The image shown in the portal (the one with the "on" class).
+    // The image shown on the stage (the one with the "on" class).
     face: () => {
-      const on = elements.get('portal').children.filter((img) => img.classList.contains('on'));
+      const on = elements.get('sticker').children.filter((img) => img.classList.contains('on'));
       return on.length === 1 ? on[0].src : on.map((img) => img.src);
     },
     runTimers: () => { for (const timer of timers.splice(0)) timer.fn?.(); },
@@ -512,9 +521,9 @@ describe('voice call page: persona', () => {
     assert.deepEqual(page.gets, ['persona/persona.json']);
     assert.ok(page.el('orbButton').classList.contains('persona'));
     assert.ok(!page.el('orbButton').classList.contains('loading'), 'the stage shows once the persona is known');
-    assert.equal(page.el('portal').hidden, false);
+    assert.equal(page.el('sticker').hidden, false);
     // One image per distinct URL: neutral shares happy's.
-    assert.deepEqual(page.el('portal').children.map((img) => img.src), [urls.happy, urls.laughing, urls.shocked, urls.working]);
+    assert.deepEqual(page.el('sticker').children.map((img) => img.src), [urls.happy, urls.laughing, urls.shocked, urls.working]);
     assert.equal(page.el('avatar').src, PERSONA.avatar);
     assert.equal(page.el('avatar').hidden, false);
     assert.equal(page.el('name').textContent, 'Shumabit');
@@ -602,20 +611,76 @@ describe('voice call page: persona', () => {
     assert.equal(page.face(), urls.neutral);
   });
 
-  test('the persona stage animates without errors, and the portrait breathes only while the agent speaks', async () => {
+  // The sticker's inline style, read back: its motion and its glow colour.
+  const motion = (page) => {
+    const m = /^translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)$/.exec(page.el('sticker').style.transform);
+    return { dx: Number(m[1]), dy: Number(m[2]), scale: Number(m[3]) };
+  };
+  const glowColor = (page) => /rgba\((\d+,\d+,\d+),/.exec(page.el('sticker').style.filter)[1];
+
+  test('the ring is gone: the stage draws only the sticker\'s waves, no circle or arc', async () => {
     const page = openPage({ persona: PERSONA });
     await settle();
-    const scale = () => Number(/^scale\(([\d.]+)\)$/.exec(page.el('portal').style.transform)[1]);
-    // The user talking: ripples, but the portrait stays still.
+    const calls = page.el('orb').calls;
+    page.levels.input = 0.8;
+    page.runFrames(40);
+    page.sessions[0].clientTools.ask_agent({ task: 'Check the orders', label: 'Checking orders' });
+    await settle();
+    page.runFrames(20);
+    assert.ok(calls.includes('drawImage'), 'the user\'s voice draws waves (the sticker\'s silhouette)');
+    for (const shape of ['arc', 'stroke', 'fillRect']) assert.ok(!calls.includes(shape), `the persona stage draws no ${shape}`);
+  });
+
+  test('the sticker moves only while the agent speaks, a little, in proportion to its voice', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    // The user talking: blue glow, the sticker holds still.
     page.levels.input = 0.8;
     page.runFrames(20);
-    assert.equal(scale(), 1);
-    // The agent talking: the portrait grows a little, never past the ring.
+    assert.deepEqual(motion(page), { dx: 0, dy: 0, scale: 1 });
+    assert.equal(glowColor(page), '59,167,255');
+    // The agent talking: warm glow, breathing and a small bob, well inside the stage's margin.
     page.levels.input = 0;
     page.levels.output = 0.8;
     page.sessions[0].onModeChange({ mode: 'speaking' });
-    page.runFrames(20);
-    assert.ok(scale() > 1.02 && scale() <= 1.035, String(scale()));
+    let moved = false;
+    for (let i = 0; i < 30; i += 1) {
+      page.runFrames(1);
+      const m = motion(page);
+      assert.ok(m.scale >= 1 && m.scale <= 1.03, String(m.scale));
+      assert.ok(Math.abs(m.dx) <= 300 * 0.003 + 0.01 && Math.abs(m.dy) <= 300 * 0.006 + 0.01, JSON.stringify(m));
+      if (m.scale > 1.005 || m.dy !== 0) moved = true;
+    }
+    assert.ok(moved, 'the sticker is alive while the agent speaks');
+    assert.equal(glowColor(page), '242,120,60');
+    // The agent goes quiet: the sticker settles back to still.
+    page.levels.output = 0;
+    page.runFrames(60);
+    assert.deepEqual(motion(page), { dx: 0, dy: 0, scale: 1 });
+  });
+
+  test('an open task turns the glow gold with a shimmer, instead of the old arc', async () => {
+    const page = openPage({ persona: PERSONA });
+    await settle();
+    page.sessions[0].clientTools.ask_agent({ task: 'Check the orders', label: 'Checking orders' });
+    await settle();
+    const filters = new Set();
+    for (let i = 0; i < 40; i += 1) { page.runFrames(1); filters.add(page.el('sticker').style.filter); }
+    assert.equal(glowColor(page), '242,190,90');
+    assert.ok(filters.size > 5, 'the glow pulses');
+    assert.equal(page.face(), urls.working);
+  });
+
+  test('with reduced motion the sticker never moves and no waves spread; the glow still follows the voice', async () => {
+    const page = openPage({ persona: PERSONA, reducedMotion: true });
+    await settle();
+    const calls = page.el('orb').calls;
+    page.levels.output = 0.9;
+    page.sessions[0].onModeChange({ mode: 'speaking' });
+    page.runFrames(40);
+    assert.deepEqual(motion(page), { dx: 0, dy: 0, scale: 1 });
+    assert.ok(!calls.includes('drawImage'), 'no waves');
+    assert.equal(glowColor(page), '242,120,60');
   });
 
   test('a persona that answers after the stage was shown is ignored: the screen does not jump', async () => {
@@ -627,7 +692,7 @@ describe('voice call page: persona', () => {
     page.releasePersona();
     await settle();
     assert.ok(!page.el('orbButton').classList.contains('persona'));
-    assert.equal(page.el('portal').hidden, true);
+    assert.equal(page.el('sticker').hidden, true);
     assert.equal(page.el('orb').width, 640);
   });
 
@@ -637,7 +702,7 @@ describe('voice call page: persona', () => {
       await settle();
       assert.ok(!page.el('orbButton').classList.contains('persona'));
       assert.ok(!page.el('orbButton').classList.contains('loading'));
-      assert.equal(page.el('portal').hidden, true);
+      assert.equal(page.el('sticker').hidden, true);
       assert.equal(page.el('avatar').hidden, true);
       assert.equal(page.el('orb').width, 640);
       page.runFrames(3);

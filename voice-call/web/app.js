@@ -97,7 +97,7 @@
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
     mute: $('mute'), captions: $('captions'), end: $('end'),
-    head: $('head'), avatar: $('avatar'), name: $('name'), portal: $('portal'),
+    head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'),
   };
 
   const launch = L.parseLaunch(location.hash);
@@ -135,7 +135,7 @@
   }
 
   // ── Persona ───────────────────────────────────────────────────────────
-  // The manifest, and one <img> per distinct image URL in the portal; the
+  // The manifest, and one <img> per distinct image URL in the sticker's box; the
   // face on show has the "on" class and the others fade out.
   const persona = { manifest: null, imgs: new Map(), shown: null };
 
@@ -158,7 +158,7 @@
       img.alt = '';
       img.decoding = 'async';
       img.src = url;
-      el.portal.appendChild(img);
+      el.sticker.appendChild(img);
       persona.imgs.set(url, img);
     }
     el.avatar.src = m.avatar;
@@ -169,7 +169,7 @@
     el.canvas.width = L.PERSONA.SIZE;
     el.canvas.height = L.PERSONA.SIZE;
     el.orbButton.classList.add('persona');
-    el.portal.hidden = false;
+    el.sticker.hidden = false;
   }
 
   // The stage stays hidden until the page decides between the persona and
@@ -670,16 +670,50 @@
   }
 
   // ── Persona stage ─────────────────────────────────────────────────────
-  // The sticker stands in front of its portal, a dark disc inside a neon
-  // ring (blue → violet → red). The user's voice sends blue ripples out of the ring; the agent's
-  // voice warms the glow and makes the portrait breathe; an open task runs
-  // an arc round the ring. Geometry: L.PERSONA.
-  const RIPPLE_EVERY_MS = 140;
-  const RIPPLE_SPEED = 190; // canvas px per second
-  const ripples = [];
-  let lastRippleAt = 0;
-  let personaAmp = 0;
+  // The sticker stands free in the middle of the stage. Its glow is a
+  // drop-shadow on its own silhouette; waves are that silhouette, tinted and
+  // blurred, drawn on the canvas behind it and growing while they fade, so
+  // they spread from its edge: blue for the user's voice, warm for the
+  // agent's. The agent's voice also moves the sticker a little. What each
+  // state looks like is L.personaLook; geometry is L.PERSONA.
+  const waves = [];
+  const silhouettes = new Map();
+  let lastWaveAt = 0;
+  let personaLevel = 0;
   let lastFrameMs = performance.now();
+  let lastStyle = { transform: '', filter: '' };
+  const motionQuery = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+
+  function shownImage() {
+    const img = persona.imgs.get(persona.shown);
+    return img && img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  // The sticker's silhouette in a tone, blurred, with room round it for the
+  // blur; made once per image and tone.
+  function silhouette(img, tone) {
+    const key = `${img.src}|${tone}`;
+    if (silhouettes.has(key)) return silhouettes.get(key);
+    const r = L.stickerRect(img.naturalWidth, img.naturalHeight);
+    const pad = 3 * L.PERSONA.WAVE_BLUR;
+    const tint = document.createElement('canvas');
+    tint.width = Math.ceil(r.w);
+    tint.height = Math.ceil(r.h);
+    const tc = tint.getContext('2d');
+    tc.drawImage(img, 0, 0, tint.width, tint.height);
+    tc.globalCompositeOperation = 'source-in';
+    tc.fillStyle = `rgb(${L.LOOK_COLORS[tone].join(',')})`;
+    tc.fillRect(0, 0, tint.width, tint.height);
+    const out = document.createElement('canvas');
+    out.width = tint.width + 2 * pad;
+    out.height = tint.height + 2 * pad;
+    const oc = out.getContext('2d');
+    // Where the canvas filter is missing the wave is sharp, which still reads.
+    oc.filter = `blur(${L.PERSONA.WAVE_BLUR}px)`;
+    oc.drawImage(tint, pad, pad);
+    silhouettes.set(key, out);
+    return out;
+  }
 
   function drawPersona(t, dt, now, input, output) {
     const P = L.PERSONA;
@@ -689,64 +723,37 @@
     const userTalking = live && s.mode === 'listening' && s.thinkingSince == null && !s.muted;
     const working = live && s.pending.size > 0;
     const target = speaking ? Math.min(1, output * 1.6) : userTalking ? Math.min(1, input * 1.6) : 0;
-    personaAmp = lerp(personaAmp, target, 0.2);
+    personaLevel = lerp(personaLevel, target, 0.2);
+    const look = L.personaLook({
+      speaking, userTalking, working, level: personaLevel, t,
+      reducedMotion: !!(motionQuery && motionQuery.matches),
+    });
 
-    if (userTalking && personaAmp > 0.25 && now - lastRippleAt >= RIPPLE_EVERY_MS) {
-      ripples.push(P.RING);
-      lastRippleAt = now;
+    if (look.wave && now - lastWaveAt >= P.WAVE_EVERY_MS) {
+      waves.push({ born: now, tone: look.wave, strength: personaLevel });
+      lastWaveAt = now;
     }
-    for (let i = ripples.length - 1; i >= 0; i -= 1) {
-      ripples[i] += RIPPLE_SPEED * dt;
-      if (ripples[i] >= P.RIPPLE_END) ripples.splice(i, 1);
-    }
+    while (waves.length && now - waves[0].born >= P.WAVE_MS) waves.shift();
 
     g.clearRect(0, 0, P.SIZE, P.SIZE);
-    g.lineWidth = P.RIPPLE_WIDTH;
-    for (const r of ripples) {
-      g.strokeStyle = `rgba(59,167,255,${L.rippleAlpha(r).toFixed(3)})`;
-      g.beginPath();
-      g.arc(c, c, r, 0, Math.PI * 2);
-      g.stroke();
+    const img = shownImage();
+    if (img) {
+      const r = L.stickerRect(img.naturalWidth, img.naturalHeight);
+      const pad = 3 * P.WAVE_BLUR;
+      for (const w of waves) {
+        const { scale, alpha } = L.personaWave((now - w.born) / P.WAVE_MS, w.strength);
+        const ww = (r.w + 2 * pad) * scale;
+        const hh = (r.h + 2 * pad) * scale;
+        g.globalAlpha = alpha;
+        g.drawImage(silhouette(img, w.tone), c - ww / 2, c - hh / 2, ww, hh);
+      }
+      g.globalAlpha = 1;
     }
 
-    const warm = speaking ? personaAmp : working ? 0.25 : 0.08;
-    const glowR = L.personaGlowRadius(warm);
-    const glow = g.createRadialGradient(c, c, P.RING * 0.9, c, c, glowR);
-    glow.addColorStop(0, `rgba(242,120,60,${(0.15 + warm * 0.6).toFixed(3)})`);
-    glow.addColorStop(0.5, `rgba(214,60,90,${(0.08 + warm * 0.35).toFixed(3)})`);
-    glow.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = glow;
-    g.beginPath();
-    g.arc(c, c, glowR, 0, Math.PI * 2);
-    g.fill();
-
-    // The portal: a dark disc inside the ring, behind the sticker.
-    const inside = g.createRadialGradient(c, c - P.RING * 0.3, 0, c, c, P.RING);
-    inside.addColorStop(0, '#2a2a3d');
-    inside.addColorStop(0.7, '#111118');
-    g.fillStyle = inside;
-    g.beginPath();
-    g.arc(c, c, P.RING, 0, Math.PI * 2);
-    g.fill();
-
-    const ring = g.createLinearGradient(c - P.RING, c - P.RING, c + P.RING, c + P.RING);
-    ring.addColorStop(0, '#3ba7ff');
-    ring.addColorStop(0.5, '#8a5cff');
-    ring.addColorStop(1, '#ff5a3c');
-    g.strokeStyle = ring;
-    g.lineWidth = Math.min(P.RING_WIDTH_MAX, 6 + warm * 10);
-    g.beginPath();
-    g.arc(c, c, P.RING, 0, Math.PI * 2);
-    g.stroke();
-
-    if (working) {
-      g.strokeStyle = 'rgba(242,166,90,.9)';
-      g.lineWidth = P.ARC_WIDTH;
-      g.beginPath();
-      g.arc(c, c, P.ARC, t * 3, t * 3 + 1.2);
-      g.stroke();
-    }
-    el.portal.style.transform = `scale(${(1 + (speaking ? personaAmp * P.BREATH : 0)).toFixed(4)})`;
+    const style = L.personaStyle(look, el.orbButton.clientWidth || 0);
+    if (style.transform !== lastStyle.transform) el.sticker.style.transform = style.transform;
+    if (style.filter !== lastStyle.filter) el.sticker.style.filter = style.filter;
+    lastStyle = style;
   }
 
   tg.ready();
