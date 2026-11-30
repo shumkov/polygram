@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 /**
  * polygram-talk-agent — create or update the ElevenLabs agent behind the live
- * voice call from voice-call/agent.json and its client tools: ask_agent
+ * voice call from voice-call/agent.json, its client tools ask_agent
  * (voice-call/ask-agent-tool.json) and show_emotion
- * (voice-call/show-emotion-tool.json).
+ * (voice-call/show-emotion-tool.json), and its pronunciation dictionary
+ * (voice-call/pronunciation.json).
  *
  *   polygram-talk-agent --key-file <path> --llm-secret-file <path> [--agent-id <id>]
  *        [--tool-id <name>=<id> ...] [--config voice-call/agent.json]
- *        [--tool <tool.json> ...] [--dry-run]
+ *        [--tool <tool.json> ...] [--pronunciation voice-call/pronunciation.json]
+ *        [--dry-run]
  *
  * --tool replaces the default tool list; --tool-id names a known tool's id
  * (a bare id means ask_agent).
@@ -24,6 +26,15 @@
  *      fresh random secret (mode 0600). It goes first: the service reads
  *      the file on every request, so a rotated value is refused until
  *      ElevenLabs has it. prompt.custom_llm.api_key references it by id;
+ *   1a. the pronunciation dictionary named `polygram_talk_pronunciation`
+ *      keeps its latest version when that holds the rules of the
+ *      pronunciation file, else gets them as a new version
+ *      (POST /v1/pronunciation-dictionaries/<id>/set-rules); one that does
+ *      not exist is created (POST /v1/pronunciation-dictionaries/add-from-rules).
+ *      tts.pronunciation_dictionary_locators names it at that version. The
+ *      rules are alias rules: they change the text before the voice reads
+ *      it, so they work with every TTS model (phoneme rules in Russian need
+ *      a v4 model and are skipped by the others);
  *   2. each tool is updated in place (PATCH /v1/convai/tools/<id>) when it
  *      is known (--tool-id, or the agent's own tool of that name), else
  *      created (POST /v1/convai/tools);
@@ -32,8 +43,13 @@
  *      (PATCH /v1/convai/agents/<id>) with prompt.tool_ids = those tools;
  *   4. the agent, the tools and the secret are read back. The run fails
  *      unless the agent references every tool, each is the client tool of
- *      its name that does not wait for a response, and the agent's custom
- *      LLM is the URL from agent.json with that secret. client_tool_call is
+ *      its name that does not wait for a response, the agent's custom LLM
+ *      is the URL from agent.json with that secret, and the turn settings
+ *      are agent.json's (a shorter turn timeout or a soft-timeout filler
+ *      makes the talker fill every silence), the TTS model and voice are
+ *      agent.json's, and the agent reads with the
+ *      dictionary's new version, which holds the rules as sent.
+ *      client_tool_call is
  *      added to the client events when missing (the server's other defaults
  *      are kept).
  *
@@ -57,6 +73,10 @@ const TIMEOUT_MS = 30_000;
 const MAX_ERROR_BODY_CHARS = 2000;
 const LLM_SECRET_NAME = 'polygram_talk_llm';
 const LLM_SECRET_SHAPE = /^[\x21-\x7E]{16,512}$/;
+const PRONUNCIATION_NAME = 'polygram_talk_pronunciation';
+// Dictionaries are listed 100 a page; a workspace with more than 2000 is
+// not one this script expects.
+const DICTIONARY_PAGES = 20;
 
 function readKey(file) {
   const key = String(fs.readFileSync(file, 'utf8')).trim();
@@ -129,6 +149,7 @@ function createClient({ apiKey, fetchImpl = globalThis.fetch, hidden = [] }) {
 const agentPath = (id) => `/v1/convai/agents/${encodeURIComponent(id)}`;
 const toolPath = (id) => `/v1/convai/tools/${encodeURIComponent(id)}`;
 const secretPath = (id) => `/v1/convai/secrets/${encodeURIComponent(id)}`;
+const dictionaryPath = (id) => `/v1/pronunciation-dictionaries/${encodeURIComponent(id)}`;
 
 /** The custom LLM agent.json asks for, or null for a built-in model. */
 const customLlmOf = (config) => (config?.conversation_config?.agent?.prompt?.llm === 'custom-llm'
@@ -148,6 +169,66 @@ async function applyLlmSecret(request, value) {
   return { secretId: checkId(made?.secret_id, 'The created LLM secret id'), created: true };
 }
 
+// How a dictionary as read back differs from `rules`, or null. The API does
+// not promise the rules in a dictionary GET: without them the rule count of
+// its latest version is all there is to check. Rules are matched by the text
+// they replace: the order they come back in is not promised either.
+function rulesMismatch(stored, rules) {
+  if (!Array.isArray(stored?.rules)) {
+    return stored?.latest_version_rules_num === rules.length ? null
+      : `${stored?.latest_version_rules_num ?? 'no'} rules (expected ${rules.length})`;
+  }
+  if (stored.rules.length !== rules.length) return `${stored.rules.length} rules (expected ${rules.length})`;
+  return rules.map((rule) => {
+    const kept = stored.rules.find((r) => r?.string_to_replace === rule.string_to_replace);
+    const differs = kept && settingsMismatch(kept, rule);
+    return !kept ? `no rule for ${rule.string_to_replace}` : differs && `the rule for ${rule.string_to_replace} has ${differs}`;
+  }).find(Boolean) || null;
+}
+
+// The workspace pronunciation dictionary the agent's voice reads with: kept
+// at its latest version when that holds these rules, else a new version
+// with them, or created when there is none of that name.
+async function applyPronunciation(request, rules) {
+  let found = null;
+  let cursor = null;
+  for (let page = 0; page < DICTIONARY_PAGES && !found; page += 1) {
+    // An archived dictionary of that name is never reused.
+    const listed = await request('GET', `/v1/pronunciation-dictionaries?page_size=100&include_archived=false${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    found = (listed?.pronunciation_dictionaries || []).find((d) => d?.name === PRONUNCIATION_NAME) || null;
+    if (!listed?.has_more || typeof listed.next_cursor !== 'string') break;
+    cursor = listed.next_cursor;
+  }
+  if (found) {
+    const id = checkId(found.id, 'The stored pronunciation dictionary id');
+    const current = await request('GET', dictionaryPath(id));
+    // Rules that cannot be read back are set again rather than assumed.
+    if (Array.isArray(current?.rules) && !rulesMismatch(current, rules)) {
+      return { id, versionId: checkId(current.latest_version_id, 'The pronunciation dictionary version id'), created: false, changed: false };
+    }
+    const set = await request('POST', `${dictionaryPath(id)}/set-rules`, { rules });
+    return { id, versionId: checkId(set?.version_id, 'The new pronunciation dictionary version id'), created: false, changed: true };
+  }
+  const made = await request('POST', '/v1/pronunciation-dictionaries/add-from-rules', { name: PRONUNCIATION_NAME, rules });
+  return {
+    id: checkId(made?.id, 'The created pronunciation dictionary id'),
+    versionId: checkId(made?.version_id, 'The created pronunciation dictionary version id'),
+    created: true,
+    changed: true,
+  };
+}
+
+function checkRules(pronunciation) {
+  const rules = pronunciation?.rules;
+  const valid = (rule) => rule && typeof rule.string_to_replace === 'string' && rule.string_to_replace.trim()
+    && ((rule.type === 'alias' && typeof rule.alias === 'string' && rule.alias.trim())
+      || (rule.type === 'phoneme' && typeof rule.phoneme === 'string' && typeof rule.alphabet === 'string'));
+  if (!Array.isArray(rules) || !rules.length || !rules.every(valid)) {
+    throw new Error('The pronunciation file must hold { "rules": [...] }: alias rules { string_to_replace, type: "alias", alias } or phoneme rules { string_to_replace, type: "phoneme", phoneme, alphabet }');
+  }
+  return rules;
+}
+
 function checkId(id, what) {
   if (typeof id !== 'string' || !RESOURCE_ID.test(id)) throw new Error(`${what} is missing or malformed`);
   return id;
@@ -160,6 +241,19 @@ function toolMismatch(stored, sent) {
   if (cfg.type !== 'client') return `its type is ${cfg.type}`;
   if (cfg.name !== sent.tool_config.name) return `its name is ${cfg.name}`;
   if (cfg.expects_response !== false) return 'it waits for a response';
+  return null;
+}
+
+// The first setting of `sent` (agent.json's, nested) that ElevenLabs did not
+// store as sent, as "<path> <stored> (expected <sent>)".
+function settingsMismatch(stored, sent, at = '') {
+  for (const [key, value] of Object.entries(sent || {})) {
+    const name = Array.isArray(sent) ? `${at}[${key}]` : at ? `${at}.${key}` : key;
+    const mismatch = value && typeof value === 'object'
+      ? settingsMismatch(stored?.[key], value, name)
+      : stored?.[key] !== value && `${name} ${stored?.[key] ?? 'none'} (expected ${value})`;
+    if (mismatch) return mismatch;
+  }
   return null;
 }
 
@@ -194,7 +288,10 @@ function summarize(agent, tools) {
     tools: tools.map((t) => ({ name: t.tool_config?.name, id: t.id, type: t.tool_config?.type, expects_response: t.tool_config?.expects_response })),
     asr_provider: cc.asr?.provider,
     tts: `${cc.tts?.model_id} / ${cc.tts?.voice_id}`,
+    pronunciation_dictionaries: (cc.tts?.pronunciation_dictionary_locators || [])
+      .map((l) => `${l?.pronunciation_dictionary_id} ${l?.version_id}`),
     max_duration_seconds: cc.conversation?.max_duration_seconds,
+    turn_timeout: cc.turn?.turn_timeout,
     client_events: cc.conversation?.client_events,
     auth: ps.auth?.enable_auth,
     record_voice: ps.privacy?.record_voice,
@@ -211,10 +308,13 @@ function summarize(agent, tools) {
  * @param {Object<string, string>} [opts.toolIds]  known tool ids by tool name
  * @param {?string} [opts.llmSecret]  the custom-LLM secret value; required
  *   when agent.json talks to a custom LLM
+ * @param {?{ rules: object[] }} [opts.pronunciation]  the pronunciation
+ *   file; without it the agent's dictionaries are left as they are
  * @param {Function} opts.request  createClient's request
- * @returns {Promise<{ agentId, toolIds, secretId, secretCreated, created, summary, warnings }>}
+ * @returns {Promise<{ agentId, toolIds, secretId, secretCreated, pronunciationId,
+ *   pronunciationCreated, pronunciationChanged, created, summary, warnings }>}
  */
-async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecret = null, request }) {
+async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecret = null, pronunciation = null, request }) {
   if (config?.conversation_config?.agent?.prompt?.tools) {
     throw new Error('agent.json must not list inline prompt.tools: the client tools come from their own tool files');
   }
@@ -227,6 +327,7 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   if (names.some((n) => typeof n !== 'string' || !n) || new Set(names).size !== names.length) {
     throw new Error('Every tool file needs its own tool_config.name');
   }
+  const rules = pronunciation ? checkRules(pronunciation) : null;
   if (agentId !== null) checkId(agentId, '--agent-id');
   for (const [name, id] of Object.entries(toolIds)) {
     if (!names.includes(name)) throw new Error(`--tool-id ${name}=…: there is no tool named ${name}`);
@@ -238,6 +339,7 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   // value every call is refused, and a failed tool update must not extend
   // that.
   const secret = customLlm ? await applyLlmSecret(request, llmSecret) : null;
+  const dictionary = rules ? await applyPronunciation(request, rules) : null;
 
   const known = { ...(agentId ? await findAgentTools(request, agentId) : {}), ...toolIds };
   const ids = {};
@@ -254,6 +356,12 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   const body = structuredClone(config);
   body.conversation_config.agent.prompt.tool_ids = names.map((n) => ids[n]);
   if (secret) body.conversation_config.agent.prompt.custom_llm.api_key = { secret_id: secret.secretId };
+  if (dictionary) {
+    body.conversation_config.tts = {
+      ...body.conversation_config.tts,
+      pronunciation_dictionary_locators: [{ pronunciation_dictionary_id: dictionary.id, version_id: dictionary.versionId }],
+    };
+  }
   let agent;
   try {
     if (agentId) {
@@ -285,6 +393,13 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
     throw new Error(`ElevenLabs kept the end_call tool on agent ${agent}: only the caller ends a call. Remove it in the dashboard and run again.`);
   }
 
+  const turnMismatch = settingsMismatch(stored?.conversation_config?.turn, config.conversation_config?.turn);
+  if (turnMismatch) throw new Error(`Agent ${agent} does not keep the turn settings as sent: ${turnMismatch}.`);
+  // A model ElevenLabs does not take for this agent may be kept as it was
+  // rather than refused.
+  const voiceMismatch = settingsMismatch(stored?.conversation_config?.tts, config.conversation_config?.tts);
+  if (voiceMismatch) throw new Error(`Agent ${agent} does not keep the voice as sent: ${voiceMismatch}.`);
+
   const storedIds = stored?.conversation_config?.agent?.prompt?.tool_ids || [];
   const storedTools = [];
   for (const tool of tools) {
@@ -313,8 +428,22 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
     }
   }
 
+  if (dictionary) {
+    const locators = stored?.conversation_config?.tts?.pronunciation_dictionary_locators || [];
+    if (!locators.some((l) => l?.pronunciation_dictionary_id === dictionary.id && l?.version_id === dictionary.versionId)) {
+      throw new Error(`Agent ${agent} does not read with pronunciation dictionary ${dictionary.id} version ${dictionary.versionId}.`);
+    }
+    const storedDictionary = await request('GET', dictionaryPath(dictionary.id));
+    const mismatch = storedDictionary?.latest_version_id !== dictionary.versionId
+      ? `latest_version_id ${storedDictionary?.latest_version_id ?? 'none'} (expected ${dictionary.versionId})`
+      : rulesMismatch(storedDictionary, rules);
+    if (mismatch) throw new Error(`Pronunciation dictionary ${dictionary.id} does not keep the rules as sent: ${mismatch}.`);
+  }
+
   return {
     agentId: agent, toolIds: ids, secretId: secret?.secretId ?? null, secretCreated: secret?.created ?? false,
+    pronunciationId: dictionary?.id ?? null, pronunciationCreated: dictionary?.created ?? false,
+    pronunciationChanged: dictionary?.changed ?? false,
     created: agentId === null, summary: summarize(stored, storedTools), warnings,
   };
 }
@@ -322,7 +451,7 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
 function parseArgs(argv) {
   const root = path.join(__dirname, '..', 'voice-call');
   const args = {
-    config: path.join(root, 'agent.json'), tools: [],
+    config: path.join(root, 'agent.json'), tools: [], pronunciation: path.join(root, 'pronunciation.json'),
     agentId: null, toolIds: {}, keyFile: null, llmSecretFile: null, dryRun: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -338,6 +467,7 @@ function parseArgs(argv) {
       else args.toolIds[value.slice(0, eq)] = value.slice(eq + 1);
     } else if (a === '--config') args.config = argv[++i];
     else if (a === '--tool') args.tools.push(argv[++i]);
+    else if (a === '--pronunciation') args.pronunciation = argv[++i];
     else throw new Error(`Unknown argument: ${a}`);
   }
   if (args.tools.length === 0) args.tools = TOOL_FILES.map((f) => path.join(root, f));
@@ -348,6 +478,8 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
   const args = parseArgs(argv);
   const config = JSON.parse(fs.readFileSync(args.config, 'utf8'));
   const tools = args.tools.map((file) => JSON.parse(fs.readFileSync(file, 'utf8')));
+  const pronunciation = JSON.parse(fs.readFileSync(args.pronunciation, 'utf8'));
+  checkRules(pronunciation);
   if (args.dryRun) {
     const steps = tools.map((tool) => {
       const { name } = tool.tool_config;
@@ -363,16 +495,22 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
       ? `PATCH ${API}/v1/convai/secrets/<id of ${LLM_SECRET_NAME}>, or POST ${API}/v1/convai/secrets if it does not exist (value from --llm-secret-file, not shown)\n`
       : '';
     if (secretStep) body.conversation_config.agent.prompt.custom_llm.api_key = { secret_id: `<${LLM_SECRET_NAME} secret id>` };
-    log(`Dry run, nothing sent.\n${steps.join('\n')}\n${secretStep}${agentStep}\n${JSON.stringify(body, null, 2)}`);
+    const dictionaryStep = `POST ${API}/v1/pronunciation-dictionaries/<id of ${PRONUNCIATION_NAME}>/set-rules, or POST ${API}/v1/pronunciation-dictionaries/add-from-rules if it does not exist\n${JSON.stringify(pronunciation, null, 2)}\n`;
+    body.conversation_config.tts = {
+      ...body.conversation_config.tts,
+      pronunciation_dictionary_locators: [{ pronunciation_dictionary_id: `<${PRONUNCIATION_NAME} id>`, version_id: '<its new version id>' }],
+    };
+    log(`Dry run, nothing sent.\n${steps.join('\n')}\n${secretStep}${dictionaryStep}${agentStep}\n${JSON.stringify(body, null, 2)}`);
     return null;
   }
   if (!args.keyFile) throw new Error('--key-file is required (an ElevenLabs key with ElevenAgents write)');
   const llmSecret = customLlmOf(config) ? readOrCreateLlmSecret(args.llmSecretFile) : null;
   const request = createClient({ apiKey: readKey(args.keyFile), fetchImpl, hidden: [llmSecret] });
-  const result = await applyAgent({ config, tools, agentId: args.agentId, toolIds: args.toolIds, llmSecret, request });
+  const result = await applyAgent({ config, tools, agentId: args.agentId, toolIds: args.toolIds, llmSecret, pronunciation, request });
   const attached = Object.entries(result.toolIds).map(([name, id]) => `${name} ${id}`).join(', ');
   log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with tools ${attached}`
-    + `${result.secretId ? ` and custom-LLM secret ${result.secretId} (${result.secretCreated ? 'created' : 'updated'})` : ''}. ElevenLabs now stores:`);
+    + `${result.secretId ? ` and custom-LLM secret ${result.secretId} (${result.secretCreated ? 'created' : 'updated'})` : ''}`
+    + `${result.pronunciationId ? `, pronunciation dictionary ${result.pronunciationId} (${result.pronunciationCreated ? 'created' : result.pronunciationChanged ? 'new version' : 'unchanged'})` : ''}. ElevenLabs now stores:`);
   log(JSON.stringify(result.summary, null, 2));
   for (const w of result.warnings) log(`Warning: ${w}`);
   if (result.created) log(`Set POLYGRAM_TALK_AGENT_ID=${result.agentId} for polygram-talk.`);
@@ -386,4 +524,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { applyAgent, createClient, summarize, main, readOrCreateLlmSecret, LLM_SECRET_NAME };
+module.exports = { applyAgent, createClient, summarize, main, readOrCreateLlmSecret, LLM_SECRET_NAME, PRONUNCIATION_NAME };

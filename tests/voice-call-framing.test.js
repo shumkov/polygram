@@ -49,6 +49,8 @@ describe('the job framing', () => {
       assert.match(task, /outward-facing, paid or destructive/);
       const end = renderJobVoice({ backend, voiceCall: 'end' });
       assert.match(end, /Take no action because of it/);
+      // The transcript reaches the session only: nothing is posted in the chat.
+      assert.match(end, /it was not posted in this chat/);
     }
     assert.match(renderJobVoice({ backend: 'cli', voiceCall: 'task' }), /with the reply tool/);
     assert.match(renderJobVoice({ backend: 'codex', voiceCall: 'end' }), /exactly NO_REPLY\.$/);

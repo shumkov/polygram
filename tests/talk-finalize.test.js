@@ -72,7 +72,7 @@ test('the talk server hands over what its last run left pending when it starts',
   const { createTalkServer } = require('../lib/talk/server');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-state-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const left = createFinalizer({ daemon: { endCall: async () => { throw Object.assign(new Error('x'), { code: 'VOICE_CALL_POST_FAILED' }); } }, setTimer: (fn) => setTimeout(fn, 60_000), stateDir: dir, logger: quiet });
+  const left = createFinalizer({ daemon: { endCall: async () => { throw Object.assign(new Error('x'), { code: 'DAEMON_UNAVAILABLE' }); } }, setTimer: (fn) => setTimeout(fn, 60_000), stateDir: dir, logger: quiet });
   void left.finalize({ callId: 'AbCdEfGhIjKlMnOpQrStUv', turns: [{ kind: 'caller', text: 'hi' }] }, 'idle');
   await left.drain(50);
   assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).length, 1);

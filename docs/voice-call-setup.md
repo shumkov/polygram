@@ -3,14 +3,15 @@
 How to switch on the live voice call (spec: `docs/voice-call-miniapp-spec.md`,
 issue #170) for one bot. Phase 1: the talker is Claude Haiku on the
 subscription, through the talk service's custom-LLM pass-through to CLIProxy;
-`ask_agent` tasks go to the chat's real agent as voice-call jobs, and the call's
-transcript is posted to the chat at the end.
+`ask_agent` tasks go to the chat's real agent as voice-call jobs, and at the
+end the call's transcript goes to the chat's session (it is not posted to the
+chat).
 
 Pieces:
 
 | Piece | Where |
 |---|---|
-| `/talk`, start tokens, IPC `call_validate` / `call_submit` / `call_status` / `call_end`, `voice_calls` and `voice_call_tasks` rows, transcript post | the polygram daemon (`lib/voice-call/`) |
+| `/talk`, start tokens, IPC `call_validate` / `call_submit` / `call_status` / `call_end`, `voice_calls` and `voice_call_tasks` rows, transcript hand-over to the session | the polygram daemon (`lib/voice-call/`) |
 | page + API (`/api/call/*`, `/api/task*`), custom LLM `/llm/v1/chat/completions` | `polygram-talk` (`scripts/polygram-talk.js`, `lib/talk/`, `voice-call/web/`) |
 | the talker's voice and turn-taking | ElevenLabs agent from `voice-call/agent.json` |
 | the talker's words | CLIProxy (`/etc/polygram/<bot>-claude-proxy.json`), Claude Haiku 5.5, thinking off |
@@ -80,15 +81,38 @@ when it exists, else created, with the value from `--llm-secret-file`; the
 agent's `prompt.custom_llm.api_key` references it by id. ElevenLabs sends it
 to the talk service as `Authorization: Bearer <secret>`.
 
+The voice reads with the workspace pronunciation dictionary
+`polygram_talk_pronunciation` (`/v1/pronunciation-dictionaries`), whose
+rules are `voice-call/pronunciation.json` (`--pronunciation` names another
+file): kept at its latest version when that holds those rules, else given
+them as a new version, or created when there is none (an archived one is
+not reused); the agent's `tts.pronunciation_dictionary_locators`
+is set to that version alone, so a dictionary attached in the dashboard is
+dropped: add its rules to the file instead. The
+rules are alias rules that write Ivan's name and its case forms with a
+stress mark (Иван → Ива́н, the combining acute U+0301 after the stressed
+vowel): the voice said И́ван. An alias changes the text before the voice
+reads it, so it works with every TTS model; the talker prompt and the
+greeting write Ива́н too. Phoneme (IPA) rules are the other kind: in Russian
+only the v4 models (`eleven_v4`, `eleven_v4_turbo`) and `eleven_v3` read
+them, and the others skip them. If the phone test still says И́ван, replace
+a rule with `{ "string_to_replace": "Иван", "type": "phoneme", "phoneme":
+"ɪˈvan", "alphabet": "ipa" }` (v4 turbo only) and run the apply again.
+
 It then reads everything back and fails unless the agent references each
 tool, each is the client tool of its name with `expects_response: false`,
-and the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
-secret. It prints what ElevenLabs stored: check `auth: true`,
+the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
+secret, and the turn settings are agent.json's (`turn_timeout` 30, soft
+timeout off, no silence hang-up: otherwise the talker fills every silence),
+and the agent reads with the dictionary's version, which holds the rules
+as sent (by its rule count when ElevenLabs does not return the rules). It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
 `record_voice: false`, `custom_llm_extra_body: true`, `llm: custom-llm`,
 `custom_llm: https://chat.umi.store/talk/llm/v1`, `custom_llm_secret`,
+`tts: eleven_v4_turbo / JBFqnCBsd6RMkjVDRZzb`,
 `backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
 `built_in_tools` with `skip_turn`, `tools` (`ask_agent` and
-`show_emotion`), `client_events` with `client_tool_call`. A warning that
+`show_emotion`), `client_events` with `client_tool_call`,
+`pronunciation_dictionaries` with one `<id> <version>`. A warning that
 ElevenLabs does not list the agent among the secret's users yet is not a
 failure; check the agent's LLM in the dashboard. If ElevenLabs rejects a
 field, it prints ElevenLabs' explanation; adjust the JSON and run again. If
@@ -96,11 +120,18 @@ the agent step fails after the tools were created, the message names their
 ids: pass them on the next run as `--tool-id ask_agent=<id> --tool-id
 show_emotion=<id>`.
 
+Voice: George (`JBFqnCBsd6RMkjVDRZzb`) on `eleven_v4_turbo`, ElevenLabs'
+model for live agents (about 150 ms to first speech; Russian is among its
+languages); it replaced `eleven_flash_v2_5`. The read-back fails unless
+ElevenLabs stored that model and voice. If ElevenLabs refuses v4 Turbo for
+this agent, set `tts.model_id` back to `eleven_flash_v2_5` (and the test in
+`tests/talk-agent.test.js` with it) and run the apply again.
+
 Language rule: an agent whose primary language is English must use an
 English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the
 multilingual `eleven_flash_v2_5` ElevenLabs refuses it with HTTP 400
-"English Agents must use turbo or flash v2". Russian needs the multilingual
-model, so the agent's primary language is Russian (greeting "Привет, Иван,
+"English Agents must use turbo or flash v2". Russian needs a multilingual
+model, so the agent's primary language is Russian (greeting "Привет, Ива́н,
 слушаю.") and English is a language preset with its own greeting;
 `language_detection` switches between them mid-call. Keep it that way when
 editing `agent.json`.
@@ -295,16 +326,18 @@ On iOS and Android Telegram, in the enabled chat:
 2. Talk in English, then Russian, then back; interrupt it mid-sentence, on
    the speaker.
 3. Ask for something that needs the agent ("what are this week's orders?"):
-   it says a preamble, the chip shows the task; when the agent has answered in
-   the chat, at your next pause, it speaks a one- or two-sentence result and
+   it says one preamble, the chip shows the task, then it stays quiet (stay
+   silent yourself for over 30 s: at most one "still working on it", then
+   silence; `journalctl` shows `quiet=still-working` / `quiet=skip`); when the
+   agent has answered in the chat, at your next pause, it speaks a one- or
+   two-sentence result and
    says the details are in the chat.
 4. Say goodbye: it says goodbye and keeps listening (only you end a call);
-   press End. The chat gets
-   `📞 Voice call · N min · M tasks` with the transcript (a `.txt` file when
-   long); then type a follow-up that needs the call ("the second one, in
-   detail"): the agent has the transcript.
+   press End. Nothing is posted to the chat; type a follow-up that needs
+   the call ("the second one, in detail"): the agent has the transcript.
 5. Swipe down: the app must not close. Lock the screen or leave the app: the
-   call ends, and its transcript arrives within about two minutes. Mute,
+   call ends, and its transcript reaches the session within about two
+   minutes. Mute,
    Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
    chat again." A call that stood down to the orb before it talked (a

@@ -60,14 +60,14 @@ describe('talk daemon client', () => {
     await startDaemon(t, options, () => ({}), {
       submit: (input) => { seen.push(['submit', input]); return { taskId: input.taskId, duplicate: false }; },
       status: (input) => { seen.push(['status', input]); return input.taskId === 't1' ? { state: 'done', result: 'Twelve orders.' } : { state: 'lost' }; },
-      end: (input) => { seen.push(['end', input]); return { ended: true, posted: true }; },
+      end: (input) => { seen.push(['end', input]); return { ended: true, jobSubmitted: true }; },
     });
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     const callId = 'AbCdEfGhIjKlMnOpQrStUv';
     assert.deepEqual(await client.submitTask({ callId, taskId: 't1', task: 'orders' }), { taskId: 't1' });
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'done', result: 'Twelve orders.' });
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't2' }), { state: 'lost' });
-    assert.deepEqual(await client.endCall({ callId, transcript: 'Ivan: hi', reason: 'page-end' }), { duplicate: false, posted: true });
+    assert.deepEqual(await client.endCall({ callId, transcript: 'Ivan: hi', reason: 'page-end' }), { duplicate: false, jobSubmitted: true });
     assert.deepEqual(seen, [
       ['submit', { callId, taskId: 't1', task: 'orders' }],
       ['status', { callId, taskId: 't1' }],
@@ -81,13 +81,13 @@ describe('talk daemon client', () => {
     await startDaemon(t, options, () => ({}), {
       submit: () => ({ taskId: 'task-1' }),
       status: () => ({ state: 'maybe' }),
-      end: () => { throw Object.assign(new Error('The transcript could not be posted'), { code: 'VOICE_CALL_POST_FAILED' }); },
+      end: () => { throw Object.assign(new Error('The transcript must be a string of at most 200 KB'), { code: 'VOICE_CALL_BAD_TRANSCRIPT' }); },
     });
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     const callId = 'AbCdEfGhIjKlMnOpQrStUv';
     await assert.rejects(client.submitTask({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'DAEMON_BAD_RESPONSE');
     await assert.rejects(client.taskStatus({ callId, taskId: 't1' }), (err) => err.code === 'DAEMON_BAD_RESPONSE');
-    await assert.rejects(client.endCall({ callId, transcript: '', reason: 'idle' }), (err) => err.code === 'VOICE_CALL_POST_FAILED');
+    await assert.rejects(client.endCall({ callId, transcript: '', reason: 'idle' }), (err) => err.code === 'VOICE_CALL_BAD_TRANSCRIPT');
   });
 
   test('after a daemon restart with a new secret the client re-reads the file and succeeds', async (t) => {

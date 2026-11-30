@@ -17,6 +17,7 @@ const path = require('node:path');
 
 const { createTalkServer } = require('../lib/talk/server');
 const shim = require('../lib/talk/llm-shim');
+const { createStubTasks } = require('../lib/talk/stub-tasks');
 
 const CALL_ID = 'AbCdEfGhIjKlMnOpQrStUv';
 const SECRET = 'custom-llm-secret-0123456789abcdef';
@@ -69,7 +70,7 @@ async function harness(t, { proxy, cliproxy, llmOverrides = {}, now, context = '
       validateCall: async () => ({ callId: CALL_ID, chatLabel: 'Ivan DM', callerName: 'Ivan', context, superseded: [] }),
       submitTask: async ({ taskId }) => ({ taskId }),
       taskStatus: async () => ({ state: 'done', result: 'Twelve orders, two unpaid.' }),
-      endCall: async (input) => { ends.push(input); return { duplicate: false, posted: true }; },
+      endCall: async (input) => { ends.push(input); return { duplicate: false, jobSubmitted: true }; },
     },
     minter: { mint: async () => 'conversation-token' },
     llm: { secretFile, cliproxyConfigFile, prompt: PROMPT, model: 'claude-haiku-5-5', timeZone: 'UTC', ...llmOverrides },
@@ -290,7 +291,7 @@ describe('custom LLM: the stream back', () => {
     const parts = [chunk({ role: 'assistant' }), chunk({}, 'stop'), 'data: [DONE]\n\n'];
     const proxy = await fakeProxy(t, (req, res) => streamOk(res, parts));
     const h = await harness(t, { proxy });
-    assert.equal(await (await h.llm(h.request(asked('…')))).text(), parts.join(''));
+    assert.equal(await (await h.llm(h.request(asked('Хм')))).text(), parts.join(''));
   });
 
   test('an upstream error, a refusal or a broken stream before any text becomes one spoken sentence', async (t) => {
@@ -470,6 +471,140 @@ describe('custom LLM: the stream back', () => {
     assert.match(await (await h.llm(h.request(asked('Привет')))).text(), /заминка/);
     assert.ok(h.logs.some((l) => l.includes('code=CLIPROXY_NOT_LOOPBACK')));
     assert.equal(proxy.seen.length, 0);
+  });
+});
+
+// The SSE events of a stream answered by the talk service itself.
+const eventsOf = (text) => text.split('\n\n').filter((e) => e.startsWith('data: ') && e !== 'data: [DONE]').map((e) => JSON.parse(e.slice(6)));
+const SKIP_TURN = { type: 'function', function: { name: 'skip_turn', description: 'Stay silent.', parameters: { type: 'object', required: ['reason'], properties: { reason: { type: 'string' } } } } };
+const ASK_AGENT = { type: 'function', function: { name: 'ask_agent', parameters: { type: 'object', required: ['task'], properties: { task: { type: 'string' } } } } };
+// What the page's ask_agent answers once the talk service took the task.
+const ACCEPTED = /return '(Task accepted[^']*)'/.exec(fs.readFileSync(path.join(WEB, 'app.js'), 'utf8'))[1];
+const handedOver = (question, preamble, answer = ACCEPTED) => [
+  ...asked(question),
+  { role: 'assistant', content: preamble, tool_calls: [{ id: 'a1', type: 'function', function: { name: 'ask_agent', arguments: JSON.stringify({ task: 'Count this week\'s orders' }) } }] },
+  { role: 'tool', tool_call_id: 'a1', content: answer },
+];
+
+describe('custom LLM: silence is answered without the model', () => {
+  // Ivan, 2026-11-30: while a task ran, the talker said "I'll be right back"
+  // every few seconds. ElevenLabs re-engages a caller who has been silent
+  // for the agent's turn timeout by asking for a turn that ends on a user
+  // message of only "..." (or on the talker's own last words); a model asked
+  // to answer that fills the silence every time.
+  test('a silent caller gets skip_turn, not a filler, and the model is not asked', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Я скоро вернусь.' }), 'data: [DONE]\n\n']));
+    const h = await harness(t, { proxy });
+    for (const messages of [[...asked('Привет'), { role: 'assistant', content: 'Привет!' }, { role: 'user', content: '...' }], greeting, asked('…')]) {
+      const events = eventsOf(await (await h.llm(h.request(messages, { tools: [ASK_AGENT, SKIP_TURN] }))).text());
+      const calls = events.flatMap((e) => e.choices[0].delta.tool_calls || []);
+      assert.deepEqual(calls.map((c) => [c.function.name, Object.keys(JSON.parse(c.function.arguments))]), [['skip_turn', ['reason']]]);
+      assert.equal(events.at(-1).choices[0].finish_reason, 'tool_calls');
+      assert.ok(!events.some((e) => e.choices[0].delta.content), 'nothing spoken');
+    }
+    assert.equal(proxy.seen.length, 0);
+    assert.equal(h.logs.filter((l) => /\[talk\] llm ref=AbCdEf quiet=skip/.test(l)).length, 3);
+    // An agent that offers no skip_turn gets an empty answer: silence.
+    const events = eventsOf(await (await h.llm(h.request(asked('...'), { tools: [ASK_AGENT] }))).text());
+    assert.deepEqual(events.map((e) => e.choices[0].finish_reason), [null, 'stop']);
+    assert.ok(!events.some((e) => e.choices[0].delta.content || e.choices[0].delta.tool_calls));
+    assert.equal(proxy.seen.length, 0);
+  });
+
+  test('while a task runs, a long silence gets one short "still working" in the caller\'s language, then silence', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Я скоро вернусь.' }), 'data: [DONE]\n\n']));
+    let clock = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const h = await harness(t, { proxy, now: () => clock });
+    const post = (p, b) => fetch(`${h.base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
+    assert.deepEqual(await post('/api/task', { callId: CALL_ID, task: 'Count this week\'s orders' }), { taskId: 't1' });
+    const say = async (messages) => eventsOf(await (await h.llm(h.request(messages, { tools: [ASK_AGENT, SKIP_TURN] }))).text());
+    const spoken = (events) => events.map((e) => e.choices[0].delta.content || '').join('');
+    const skipped = (events) => events.some((e) => (e.choices[0].delta.tool_calls || []).some((c) => c.function.name === 'skip_turn'));
+    const first = [...handedOver('Сколько заказов на этой неделе?', 'Секунду, уточню.'), { role: 'user', content: '...' }];
+    // Too soon after the hand-over: silence.
+    clock += 10_000;
+    assert.ok(skipped(await say(first)));
+    clock += 20_000;
+    const still = await say(first);
+    assert.equal(spoken(still), 'Всё ещё работаю над этим.');
+    assert.equal(still.at(-1).choices[0].finish_reason, 'stop');
+    // Once per task: not again after the caller asked and was answered.
+    clock += 30_000;
+    assert.ok(skipped(await say([...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: '...' }])));
+    const asked = [...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: 'Ну что там?' }, { role: 'assistant', content: 'Ещё в процессе.' }, { role: 'user', content: '...' }];
+    assert.ok(skipped(await say(asked)));
+    // A second task gets its own, in English after an English question.
+    assert.deepEqual(await post('/api/task', { callId: CALL_ID, task: 'List the unpaid orders' }), { taskId: 't2' });
+    clock += 30_000;
+    const english = [...handedOver('How many orders this week?', 'Let me check.'), { role: 'user', content: '...' }];
+    assert.equal(spoken(await say(english)), 'Still working on it.');
+    assert.ok(skipped(await say(english)));
+    // A finished task is no reason to speak.
+    assert.deepEqual(await post('/api/task', { callId: CALL_ID, task: 'Who paid last' }), { taskId: 't3' });
+    clock += 30_000;
+    await post('/api/task/status', { callId: CALL_ID, taskId: 't3' });
+    assert.ok(skipped(await say(first)));
+    assert.equal(proxy.seen.length, 0);
+    assert.ok(h.logs.some((l) => /quiet=still-working/.test(l)));
+  });
+
+  test('a stub task (POLYGRAM_TALK_STUB_TASKS, the probe) gets its "still working" too', () => {
+    let clock = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const stub = createStubTasks({ delayMs: 600_000, now: () => clock, setTimer: () => ({ unref() {} }), clearTimer() {} });
+    const call = { taskCount: 0, tasks: new Map(), callerName: 'Ivan' };
+    stub.submit(call, 'Count this week\'s orders');
+    clock += 30_000;
+    const messages = [...handedOver('Сколько заказов?', 'Секунду, уточню.'), { role: 'user', content: '...' }];
+    const quiet = shim.quietTurn({ messages, tools: [ASK_AGENT, SKIP_TURN], call, model: 'm', now: clock });
+    assert.equal(quiet.kind, 'still-working');
+    assert.equal(quiet.text, 'Всё ещё работаю над этим.');
+  });
+
+  test('a task handed over with a preamble gets no second one when ElevenLabs asks again after the tool', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Скоро вернусь.' }), 'data: [DONE]\n\n']));
+    const h = await harness(t, { proxy });
+    const events = eventsOf(await (await h.llm(h.request(handedOver('Сколько заказов?', 'Секунду, уточню.'), { tools: [ASK_AGENT, SKIP_TURN] }))).text());
+    assert.deepEqual(events.map((e) => e.choices[0].finish_reason), [null, 'stop']);
+    assert.ok(!events.some((e) => e.choices[0].delta.content || e.choices[0].delta.tool_calls));
+    // After a skip_turn there is nothing to say either, and no second skip.
+    const skippedTurn = [...asked('Подожди секунду'), { role: 'assistant', content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'skip_turn', arguments: '{"reason":"asked to wait"}' } }] }, { role: 'tool', tool_call_id: 's1', content: 'ok' }];
+    const afterSkip = eventsOf(await (await h.llm(h.request(skippedTurn, { tools: [ASK_AGENT, SKIP_TURN] }))).text());
+    assert.deepEqual(afterSkip.map((e) => e.choices[0].finish_reason), [null, 'stop']);
+    assert.ok(!afterSkip.some((e) => e.choices[0].delta.content || e.choices[0].delta.tool_calls));
+    assert.equal(proxy.seen.length, 0);
+    // The model is asked when the talker still owes words:
+    const owed = [
+      // a hand-over without a preamble;
+      handedOver('Сколько заказов?', null),
+      // a hand-over that failed: the caller must hear it, or wait for a result that never comes;
+      handedOver('Сколько заказов?', 'Секунду, уточню.', 'The task could not be handed over right now.'),
+      // the caller spoke after the hand-over;
+      [...handedOver('Сколько заказов?', 'Секунду, уточню.').slice(0, -1), { role: 'user', content: 'И ещё вопрос' }, handedOver('Сколько заказов?', 'Секунду, уточню.').at(-1)],
+      // a face shown with an interjection: the substance comes after it.
+      [...asked('⟦result:t1⟧'), { role: 'assistant', content: 'Ого!', tool_calls: [{ id: 'e1', type: 'function', function: { name: 'show_emotion', arguments: '{"emotion":"shocked"}' } }] }, { role: 'tool', tool_call_id: 'e1', content: 'Shown.' }],
+    ];
+    for (const [i, messages] of owed.entries()) {
+      await (await h.llm(h.request(messages, { tools: [ASK_AGENT, SKIP_TURN] }))).text();
+      assert.equal(proxy.seen.length, i + 1, `case ${i}`);
+    }
+  });
+
+  test('silence plumbing never reaches the model or the transcript, and does not switch the language', async (t) => {
+    const proxy = await fakeProxy(t, (req, res) => res.writeHead(500).end());
+    const h = await harness(t, { proxy });
+    const history = [
+      ...asked('Сколько заказов?'),
+      { role: 'assistant', content: 'Секунду.' },
+      { role: 'user', content: '...' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'skip_turn', arguments: '{"reason":"silence"}' } }] },
+      { role: 'tool', tool_call_id: 's1', content: 'ok' },
+      { role: 'user', content: '⟦result:t9⟧' },
+    ];
+    const answer = await (await h.llm(h.request(history, { tools: [ASK_AGENT, SKIP_TURN] }))).text();
+    const sent = proxy.seen[0].body.messages.slice(1);
+    assert.ok(!sent.some((m) => m.role === 'tool' || (m.tool_calls || []).length || m.content === '...'), JSON.stringify(sent));
+    assert.match(answer, /Прости, у меня заминка/, 'the fallback is in Russian, the language Ivan spoke');
+    assert.deepEqual(shim.extractTurns(history).map((turn) => turn.kind), ['talker', 'caller', 'talker', 'result']);
   });
 });
 

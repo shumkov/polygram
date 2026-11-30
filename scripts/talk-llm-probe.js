@@ -123,7 +123,7 @@ async function main(argv = process.argv.slice(2)) {
       validateCall: async () => ({ callId, chatLabel: 'Latency probe', callerName: 'Ivan', context: '', superseded: [] }),
       submitTask: async () => ({ taskId: 't1' }),
       taskStatus: async () => ({ state: 'pending' }),
-      endCall: async () => ({ duplicate: false, posted: false }),
+      endCall: async () => ({ duplicate: false, jobSubmitted: false }),
     },
     minter: { mint: async () => 'probe-conversation-token' },
     llm: { secretFile, cliproxyConfigFile: args.cliproxyConfig, prompt, model: args.model },

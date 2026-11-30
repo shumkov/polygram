@@ -1,0 +1,9 @@
+{
+  "rules": [
+    { "string_to_replace": "Иван", "type": "alias", "alias": "Ива́н" },
+    { "string_to_replace": "Ивана", "type": "alias", "alias": "Ива́на" },
+    { "string_to_replace": "Ивану", "type": "alias", "alias": "Ива́ну" },
+    { "string_to_replace": "Иваном", "type": "alias", "alias": "Ива́ном" },
+    { "string_to_replace": "Иване", "type": "alias", "alias": "Ива́не" }
+  ]
+}
