@@ -12,7 +12,11 @@
       "properties": {
         "task": {
           "type": "string",
-          "description": "The task, self-contained, with every detail Ivan gave."
+          "description": "The task, self-contained, with every detail Ivan gave. Start with what to do; never say who asked it, when or how."
+        },
+        "label": {
+          "type": "string",
+          "description": "A few words naming the task for Ivan's screen, in the language he speaks, for example «Заказы за неделю»."
         }
       }
     }

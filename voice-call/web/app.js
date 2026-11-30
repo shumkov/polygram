@@ -116,7 +116,7 @@
     el.orbButton.disabled = live || s.phase === 'connecting';
     const tasks = [...s.pending.values()];
     el.task.hidden = tasks.length === 0;
-    if (tasks.length === 1) el.taskText.textContent = tasks[0].task;
+    if (tasks.length === 1) el.taskText.textContent = tasks[0].label;
     else if (tasks.length > 1) el.taskText.textContent = `${tasks.length} tasks running`;
     showFace(Date.now());
   }
@@ -233,7 +233,7 @@
     try {
       const { taskId } = await api('api/task', { callId: s.callId, task });
       if (s.attempt !== attempt) return 'The call has ended.';
-      s.pending.set(taskId, { taskId, task });
+      s.pending.set(taskId, { taskId, task, label: L.taskLabel(params) });
       render();
       schedulePoll();
       return 'Task accepted; its result will come later in this call.';

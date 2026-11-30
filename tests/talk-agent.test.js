@@ -169,6 +169,12 @@ describe('voice-call/agent.json', () => {
     assert.equal(cfg.expects_response, false);
     assert.deepEqual(cfg.parameters.required, ['task']);
     assert.equal(cfg.parameters.properties.task.type, 'string');
+    // Ivan's screenshots on 0.62.1: the task chip showed "Ivan asked by
+    // voice call (Mon 30 Nov 202…". The screen gets a short label of its
+    // own, and the task starts with what to do.
+    assert.equal(cfg.parameters.properties.label.type, 'string');
+    assert.match(cfg.parameters.properties.label.description, /A few words naming the task for Ivan's screen/);
+    assert.match(cfg.parameters.properties.task.description, /Start with what to do; never say who asked it, when or how\./);
   });
 
   test('show_emotion is a client tool that does not wait, with one emotion out of four', () => {

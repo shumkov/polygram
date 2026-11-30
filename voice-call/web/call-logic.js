@@ -51,6 +51,16 @@
     return String(text || '').replace(MARKER, '').replace(/\s+/g, ' ').trim();
   }
 
+  // The task chip's text: the talker's label for the task (ask_agent's
+  // `label`), never the task itself, which is written for the agent and may
+  // open with who asked and when.
+  const MAX_LABEL_CHARS = 40;
+  function taskLabel(params) {
+    const label = params && typeof params.label === 'string' ? params.label.replace(/\s+/g, ' ').trim() : '';
+    if (!label) return 'Working on it';
+    return label.length > MAX_LABEL_CHARS ? `${label.slice(0, MAX_LABEL_CHARS).trimEnd()}…` : label;
+  }
+
   function resultMarker(taskId) {
     return `⟦result:${taskId}⟧`;
   }
@@ -205,7 +215,7 @@
   }
 
   return {
-    parseLaunch, endsWhenHidden, captionText, resultMarker, canDeliver, isSpeech,
+    parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
     QUIET_MS, THINKING_TIMEOUT_MS,

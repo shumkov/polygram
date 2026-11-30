@@ -404,6 +404,24 @@ describe('voice call page: persona', () => {
     assert.equal(page.face(), urls.happy);
   });
 
+  test('the task chip shows the talker\'s short label, never the task text', async () => {
+    const page = openPage();
+    await settle();
+    const { clientTools } = page.sessions[0];
+    const framed = 'Ivan asked by voice call (Mon 30 Nov 2026, 14:59): check what is on fire in the shop today';
+    await clientTools.ask_agent({ task: framed, label: '  Что горит ' });
+    assert.equal(page.el('taskText').textContent, 'Что горит');
+    assert.equal(page.requests.find((r) => r.url === 'api/task').body.task, framed, 'the task itself goes to the service whole');
+    const other = openPage();
+    await settle();
+    await other.sessions[0].clientTools.ask_agent({ task: framed });
+    assert.equal(other.el('taskText').textContent, 'Working on it');
+    const long = openPage();
+    await settle();
+    await long.sessions[0].clientTools.ask_agent({ task: 'x', label: 'Посчитать все неоплаченные заказы за прошлую неделю' });
+    assert.equal(long.el('taskText').textContent, 'Посчитать все неоплаченные заказы за про…');
+  });
+
   test('an open task shows the working face until its result is in', async () => {
     const page = openPage({ persona: PERSONA });
     await settle();
