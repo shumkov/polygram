@@ -52,8 +52,9 @@ function fixture(t, { send } = {}) {
   };
   const resolveBackend = ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId });
   let jobs = null;
+  let jobsAbsent = false;
   const service = createVoiceCallService({
-    config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot', getJobs: () => jobs,
+    config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot', getJobs: () => (jobsAbsent ? null : jobs),
     bot: { id: 'bot' }, tg, botName: 'shumabit', now: () => clock, logEvent: () => {}, logger: { warn() {}, error() {}, log() {} },
   });
   const realJobs = createExternalJobService({
@@ -80,7 +81,10 @@ function fixture(t, { send } = {}) {
   };
   const open = (chatId, threadId) => service.validate(link(chatId, threadId)).callId;
   const endJob = (callId, chatId = DM) => db.raw.prepare('SELECT * FROM external_jobs WHERE route_id=? AND request_id=?').get(`session:${chatId}`, `voice-call-end:${callKeyOf(callId)}`);
-  return { config, db, service, sent, link, open, endJob, setNow: (ms) => { clock = ms; }, failSubmits: (n) => { failing = n; } };
+  return {
+    config, db, service, sent, link, open, endJob, setNow: (ms) => { clock = ms; },
+    failSubmits: (n) => { failing = n; }, setJobsAbsent: (absent) => { jobsAbsent = absent; },
+  };
 }
 
 const TRANSCRIPT = 'Ivan: Сколько заказов на этой неделе?\nShumabit: Секунду, уточню.\nShumabit → agent: Count this week\'s orders\n(result of task t1 arrived)\nShumabit: Двенадцать заказов, детали в чате.';
@@ -127,6 +131,18 @@ describe('call_end', () => {
     assert.deepEqual(out, { ended: true, jobSubmitted: true });
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
     assert.equal(JSON.parse(f.endJob(callId).payload).voiceCall.transcript, TRANSCRIPT);
+  });
+
+  test('a daemon whose job service is not there yet keeps the transcript for the retry', async (t) => {
+    // getJobs() is null until the daemon has built its job service: no
+    // reason to drop the only copy of the transcript.
+    const f = fixture(t);
+    const callId = f.open();
+    f.setJobsAbsent(true);
+    await assert.rejects(f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), (err) => err.code === 'VOICE_CALL_END_JOB_FAILED');
+    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).finalized_at, null);
+    f.setJobsAbsent(false);
+    assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), { ended: true, jobSubmitted: true });
   });
 
   test('the summary gives the call\'s own length, not the time of a later hand-over', async (t) => {
