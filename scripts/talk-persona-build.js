@@ -5,12 +5,14 @@
  *
  *   polygram-talk-persona --name <name> --avatar <png> --stickers <dir> --out <dir>
  *        [--happy <png>] [--laughing <png>] [--shocked <png>] [--working <png>]
- *        [--neutral <png>] [--height 768] [--avatar-size 96]
+ *        [--neutral <png>] [--height 640] [--avatar-size 96]
  *
  * Each state image is <stickers>/<state>.png unless given on its own;
- * neutral is optional (the page falls back to happy). Images are scaled down
- * to --height pixels tall; the avatar, shown in a circle, becomes the centred
- * square of side --avatar-size. Alpha is kept, and
+ * neutral is optional (the page falls back to happy). Each image is trimmed
+ * to its figure (the transparent margin round it cut, 2% kept for the
+ * outline) and scaled down to fit --height pixels on its longer side; the
+ * avatar, shown in a circle, becomes the centred square of side
+ * --avatar-size. Alpha is kept, and
  * written as PNG with a built-in codec (lib/talk/png.js), so the build needs
  * nothing but Node. The result is checked with the service's own validator
  * (lib/talk/persona.js) before the command reports success.
@@ -21,12 +23,13 @@
 const fs = require('fs');
 const path = require('path');
 
-const { decodePng, encodePng, scaleImage, cropImage } = require('../lib/talk/png');
+const { decodePng, encodePng, scaleImage, cropImage, contentBox } = require('../lib/talk/png');
 const { loadPersona, REQUIRED_STATES, MAX_IMAGE_BYTES, MANIFEST_NAME } = require('../lib/talk/persona');
 
-// 768 px tall stays sharp in the portal on 3x screens, and a 512×768
-// sticker PNG is about 0.4–0.55 MB, well under the 1 MiB per-image cap.
-const DEFAULT_HEIGHT = 768;
+// A figure trimmed to 640 px on its longer side stays sharp on the stage on
+// 3x screens (shown about 245 CSS px wide), and its PNG is about 0.5–0.75 MB,
+// under the 1 MiB per-image cap; at 768 a square figure reaches the cap.
+const DEFAULT_HEIGHT = 640;
 const DEFAULT_AVATAR_SIZE = 96;
 const OPTIONAL_STATES = ['neutral'];
 
@@ -83,12 +86,25 @@ function readPng(file) {
   }
 }
 
-// Scales to `height` tall (never up), keeping the aspect ratio.
-function shrinkToHeight(file, height) {
-  const image = readPng(file);
-  if (image.height <= height) return image;
-  const width = Math.max(1, Math.round((image.width * height) / image.height));
-  return scaleImage(image, width, height);
+// Stickers carry wide transparent margins round the figure; the page
+// centres and fits what it is given, so the figure itself is kept, with a
+// 2% margin for its outline.
+function trimToFigure(image) {
+  const box = contentBox(image);
+  if (!box) return image;
+  const pad = Math.round(0.02 * Math.max(box.w, box.h));
+  const x = Math.max(0, box.x - pad);
+  const y = Math.max(0, box.y - pad);
+  return cropImage(image, x, y, Math.min(image.width, box.x + box.w + pad) - x, Math.min(image.height, box.y + box.h + pad) - y);
+}
+
+// Trims to the figure and scales it to fit `size` on its longer side (never up).
+function stateImage(file, size) {
+  const image = trimToFigure(readPng(file));
+  const longer = Math.max(image.width, image.height);
+  if (longer <= size) return image;
+  const k = size / longer;
+  return scaleImage(image, Math.max(1, Math.round(image.width * k)), Math.max(1, Math.round(image.height * k)));
 }
 
 // The page shows the avatar in a circle, scaled to cover it: the shorter
@@ -119,7 +135,7 @@ function build(args, { log = console.log } = {}) {
   const written = [writePng(out, 'avatar.png', squareAvatar(args.avatar, args.avatarSize), 'the avatar')];
   const images = {};
   for (const [state, file] of Object.entries(files)) {
-    written.push(writePng(out, `${state}.png`, shrinkToHeight(file, args.height), `the ${state} image`));
+    written.push(writePng(out, `${state}.png`, stateImage(file, args.height), `the ${state} image`));
     images[state] = `${state}.png`;
   }
   const manifest = { name: args.name, avatar: 'avatar.png', images };
