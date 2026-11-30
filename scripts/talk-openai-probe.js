@@ -4,27 +4,36 @@
  * configuration and server code, for a smoke test before a phone call.
  *
  *   node scripts/talk-openai-probe.js --key-file /home/shumabit/.config/polygram/openai-stt.key
- *        [--audio prompt.m4a | --text "Check how many orders came in today."]
- *        [--voice marin] [--backend-model gpt-6-luna] [--standby] [--out ./probe]
+ *        (--audio prompt.m4a | --elevenlabs-key-file /home/shumabit/.config/polygram/elevenlabs.key
+ *         [--text "Проверь, сколько новых заказов пришло сегодня."])
+ *        [--voice marin] [--backend-model gpt-6-luna] [--out ./probe]
+ *   node scripts/talk-openai-probe.js --key-file … --webrtc-check [--standby]
  *
  * Run on the VPS as the bot's user (the key file must be that user's, mode
  * 0600). The browser's WebRTC is not available here, so the session is
  * opened over the Live WebSocket (wss://api.openai.com/v1/live/sessions)
  * with the same session configuration the talk service sends, minus what
- * only WebRTC takes (the data-channel lock; standby unless --standby). A
+ * only WebRTC and SIP sessions take (the data-channel lock, standby). A
  * sideband is then attached and driven by the talk service's own code
  * (lib/talk/openai-live.js, lib/talk/openai-call.js) with the stub tasks,
  * so nothing reaches the daemon or a chat.
  *
- * The prompt: --audio (any file ffmpeg reads, streamed at real time like a
- * microphone) or --text (default; given to the model as an instruction,
- * since this connection has no microphone). The probe then checks, in
+ * --webrtc-check instead sends the talk service's own WebRTC create
+ * (POST /v1/live/sessions) with a synthetic audio-only offer, no data
+ * channel, and reports whether Live accepts it; with --standby the session
+ * asks for standby (wake_policy and idle_timeout_s 60). A created session
+ * is closed at once; no audio flows (about 15 s billed at creation).
+ *
+ * The prompt is spoken audio, streamed at real time like a microphone:
+ * --audio (any file ffmpeg reads), or --text read aloud by ElevenLabs
+ * text-to-speech with --elevenlabs-key-file (a default sentence when --text
+ * is left out). A typed prompt is not offered: GPT-Live answers an appended
+ * instruction but does not delegate from one. ffmpeg decodes either. The
+ * probe then checks, in
  * order: the session started; the sideband attached; the model delegated;
  * the backend called ask_agent with a task; the stub result went out as
  * commentary and was acknowledged; the model spoke after it; the session
- * closed with its usage. With --standby the session pauses after 5 s
- * without speech, and the stub result is held until it has, to see whether
- * a result appended in standby is still spoken.
+ * closed with its usage.
  *
  * Cost guard: the session is closed after --max-s seconds (default 90, at
  * most 180): about $0.05 a minute plus a few backend tokens. The key goes
@@ -35,6 +44,7 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -42,20 +52,24 @@ const { spawn } = require('child_process');
 const live = require('../lib/talk/openai-live');
 const { createLiveCall, speechLevel, SPEECH_RMS } = require('../lib/talk/openai-call');
 const { createStubTasks } = require('../lib/talk/stub-tasks');
+const { readApiKey: readElevenLabsKey } = require('../lib/talk/elevenlabs');
+const { synthesizeRaw } = require('../lib/telegram/tts-elevenlabs');
 
 const PROMPTS = path.join(__dirname, '..', 'voice-call', 'openai-live.json');
 const SAMPLE_RATE = 24_000;
 const CHUNK_MS = 40;
 const HARD_MAX_S = 180;
-const DEFAULT_TEXT = 'Please check how many new orders came in today.';
+const DEFAULT_TEXT = 'Проверь, пожалуйста, сколько новых заказов пришло сегодня.';
+const TTS_TIMEOUT_MS = 30_000;
+
+// The standby the WebRTC check asks for: the largest idle timeout Live takes.
+const CHECK_IDLE_TIMEOUT_S = 60;
 
 const DEFAULT_TIMING = {
   connectTimeoutMs: 15_000,
   // Silence before the prompt, then how long the probe waits for each step.
   leadInMs: 1_500,
   stubDelayMs: 4_000,
-  standbyStubDelayMs: 12_000,
-  standbyIdleS: 5,
   // The model has spoken the result once its output has been quiet this long.
   spokenQuietMs: 3_000,
   closeWaitMs: 5_000,
@@ -66,40 +80,76 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const args = { keyFile: null, audio: null, text: null, voice: 'marin', backendModel: undefined, standby: false, out: null, maxS: 90 };
+  const args = {
+    keyFile: null, audio: null, text: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => { if (i + 1 >= argv.length) fail(`${a} needs a value`); return argv[++i]; };
     if (a === '--key-file') args.keyFile = next();
     else if (a === '--audio') args.audio = next();
     else if (a === '--text') args.text = next();
+    else if (a === '--elevenlabs-key-file') args.elevenlabsKeyFile = next();
     else if (a === '--voice') args.voice = next();
     else if (a === '--backend-model') args.backendModel = next();
     else if (a === '--standby') args.standby = true;
+    else if (a === '--webrtc-check') args.webrtcCheck = true;
     else if (a === '--out') args.out = next();
     else if (a === '--max-s') args.maxS = Number(next());
     else fail(`unknown argument: ${a}`);
   }
   if (!args.keyFile || !path.isAbsolute(args.keyFile)) fail('--key-file must be an absolute path');
   if (args.audio && args.text) fail('give --audio or --text, not both');
+  if (args.standby && !args.webrtcCheck) {
+    fail('--standby needs --webrtc-check: Live takes standby on WebRTC and SIP sessions only, not on the WebSocket the probe talks over');
+  }
+  if (args.webrtcCheck && (args.audio || args.text || args.elevenlabsKeyFile || args.out)) {
+    fail('--webrtc-check sends no audio: drop --audio, --text, --elevenlabs-key-file and --out');
+  }
+  if (args.elevenlabsKeyFile && !path.isAbsolute(args.elevenlabsKeyFile)) fail('--elevenlabs-key-file must be an absolute path');
+  if (args.audio && args.elevenlabsKeyFile) fail('give --audio or --elevenlabs-key-file, not both');
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(args.voice)) fail('--voice must be a GPT-Live voice name');
   if (args.backendModel && !/^[A-Za-z0-9._:()-]{1,80}$/.test(args.backendModel)) fail('--backend-model is not a model name');
   if (!Number.isFinite(args.maxS) || args.maxS < 20 || args.maxS > HARD_MAX_S) fail(`--max-s must be from 20 to ${HARD_MAX_S}`);
-  if (!args.audio && !args.text) args.text = DEFAULT_TEXT;
+  if (!args.webrtcCheck && !args.audio) {
+    // GPT-Live delegates from speech, not from an appended instruction.
+    if (!args.elevenlabsKeyFile) fail('give --audio <file>, or --elevenlabs-key-file (with an optional --text) to speak the prompt: a typed prompt does not make GPT-Live delegate');
+    if (!args.text) args.text = DEFAULT_TEXT;
+  }
   return args;
 }
 
-/** Any audio file → PCM16LE mono 24 kHz, through ffmpeg. */
-function decodeAudio(file) {
+/** An audio file, or audio bytes, → PCM16LE mono 24 kHz, through ffmpeg. */
+function decodeAudio(input) {
   return new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-f', 's16le', '-acodec', 'pcm_s16le', '-ar', String(SAMPLE_RATE), '-ac', '1', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const bytes = Buffer.isBuffer(input);
+    const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', bytes ? 'pipe:0' : input, '-f', 's16le', '-acodec', 'pcm_s16le', '-ar', String(SAMPLE_RATE), '-ac', '1', 'pipe:1'], { stdio: [bytes ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     const out = [];
     let err = '';
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => { err = (err + d).slice(-500); });
-    child.on('error', () => reject(new Error('ffmpeg is needed for --audio')));
+    child.on('error', () => reject(new Error('ffmpeg is needed to decode the prompt')));
     child.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg failed: ${err.trim().split('\n').pop()}`))));
+    if (bytes) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   });
+}
+
+/**
+ * The prompt read aloud by ElevenLabs (MP3). The key goes only into the
+ * xi-api-key header; redirects are refused; an error body is not read.
+ */
+async function speakText(text, keyFile, fetchImpl) {
+  let key;
+  try { key = readElevenLabsKey(keyFile, fs.readFileSync); } catch { throw new Error('the ElevenLabs key file cannot be read'); }
+  const request = async (url, { auth: _auth, isQuotaError: _quota, ...init }) => {
+    const res = await fetchImpl(url, { ...init, headers: { ...init.headers, 'xi-api-key': key }, redirect: 'error', signal: AbortSignal.timeout(TTS_TIMEOUT_MS) });
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch {}
+      throw new Error(`ElevenLabs text-to-speech failed: HTTP ${res.status}`);
+    }
+    return res;
+  };
+  return (await synthesizeRaw(text, {}, { request })).audio;
 }
 
 function wav(pcm) {
@@ -141,8 +191,9 @@ function openPrimary(url, key, { WebSocketImpl, timeoutMs, onEvent }) {
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
- * Runs the probe. `deps` is for tests: { WebSocket, liveUrl, sidebandBase, timing, print, now }.
- * @returns {Promise<{ ok: boolean, checks: object[], sessionId: ?string, usageSeconds: ?number, standby?: object }>}
+ * Runs the probe. `deps` is for tests: { WebSocket, liveUrl, sidebandBase, timing, print, now,
+ * fetch (ElevenLabs), decodeAudio }.
+ * @returns {Promise<{ ok: boolean, checks: object[], sessionId: ?string, usageSeconds: ?number }>}
  */
 async function runProbe(args, deps = {}) {
   const WebSocketImpl = deps.WebSocket || globalThis.WebSocket;
@@ -152,7 +203,9 @@ async function runProbe(args, deps = {}) {
   const now = deps.now || Date.now;
   const key = live.readOpenAIKey(args.keyFile);
   const prompts = JSON.parse(fs.readFileSync(PROMPTS, 'utf8'));
-  const promptPcm = args.audio ? await decodeAudio(args.audio) : null;
+  const decode = deps.decodeAudio || decodeAudio;
+  const promptPcm = await decode(args.audio || await speakText(args.text, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch));
+  if (!promptPcm.length) throw new Error('the prompt decoded to no audio');
 
   const checks = [];
   const check = (name, ok, detail = '') => {
@@ -167,12 +220,11 @@ async function runProbe(args, deps = {}) {
   const session = live.buildSessionConfig({
     prompts,
     call: { callerName: 'Ivan', chatLabel: 'probe', context: '' },
-    settings: { voice: args.voice, idleTimeoutS: args.standby ? timing.standbyIdleS : 0 },
+    settings: { voice: args.voice, idleTimeoutS: 0 },
     backendModel: args.backendModel,
     now: now(),
   });
   delete session.client;
-  if (!args.standby) delete session.wake_policy;
   session.audio = { format: { type: 'audio/pcm', rate: SAMPLE_RATE }, output: session.audio.output };
 
   let started = null;
@@ -213,7 +265,7 @@ async function runProbe(args, deps = {}) {
     let promptOffset = 0;
     micTimer = setInterval(() => {
       let chunk = silence;
-      if (promptPcm && promptAt !== null && now() >= promptAt && promptOffset < promptPcm.length) {
+      if (promptAt !== null && now() >= promptAt && promptOffset < promptPcm.length) {
         chunk = promptPcm.subarray(promptOffset, promptOffset + chunkBytes);
         promptOffset += chunkBytes;
       }
@@ -222,17 +274,15 @@ async function runProbe(args, deps = {}) {
     micTimer.unref?.();
 
     // The talk service's own sideband and call controller, with stub tasks.
-    const observed = { delegated: false, task: null, outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0, paused: false, pausedWhenAppended: null };
+    const observed = { delegated: false, task: null, outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0 };
     const call = { callId: 'probe-call', callerName: 'Ivan', tasks: new Map(), taskCount: 0, turns: [] };
-    const stub = createStubTasks({ delayMs: args.standby ? timing.standbyStubDelayMs : timing.stubDelayMs });
+    const stub = createStubTasks({ delayMs: timing.stubDelayMs });
     sideband = live.createSideband({
       sessionId: result.sessionId, getKey: () => key, WebSocketImpl, base: deps.sidebandBase || live.SIDEBAND_BASE,
       logger: { log: (m) => print(`  ${m}`), error: (m) => print(`  ${m}`) },
       onEvent: (event) => {
         record('sideband', event);
         if (event.type === 'session.delegation.created') observed.delegated = true;
-        if (event.type === 'session.paused') observed.paused = true;
-        if (event.type === 'session.resumed') observed.paused = false;
         if (event.type === 'session.commentary.appended' && observed.appendSent && event.client_event_id === observed.appendSent) observed.ackAt = now();
         if (event.type === 'session.output_transcript.delta' && typeof event.delta === 'string') {
           observed.lastOutputAt = now();
@@ -247,7 +297,7 @@ async function runProbe(args, deps = {}) {
     sideband.send = (event) => {
       record('sent', event);
       if (event.type === 'response.item.create') observed.outputSent = true;
-      if (event.type === 'session.commentary.append') { observed.appendSent = event.event_id; observed.pausedWhenAppended = observed.paused; }
+      if (event.type === 'session.commentary.append') observed.appendSent = event.event_id;
       return send(event);
     };
     controller = createLiveCall({
@@ -268,13 +318,8 @@ async function runProbe(args, deps = {}) {
     }
 
     await delay(timing.leadInMs);
-    if (promptPcm) {
-      promptAt = now();
-      print(`  prompt: ${(promptPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio`);
-    } else {
-      sideband.send({ type: 'session.instructions.append', event_id: 'probe_prompt', delegation_id: null, content: `Ivan just asked (typed, since this test call has no microphone): «${args.text}» Answer him now, as you would in the call.` });
-      print(`  prompt: ${args.text}`);
-    }
+    promptAt = now();
+    print(`  prompt: ${(promptPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio${args.text ? ` (${args.text})` : ''}`);
 
     const waitUntil = async (predicate) => {
       while (!predicate()) {
@@ -286,15 +331,11 @@ async function runProbe(args, deps = {}) {
     check('the model delegated', await waitUntil(() => observed.delegated));
     check('the backend called ask_agent with a task', await waitUntil(() => observed.task !== null), observed.task ? `${observed.task.length} chars` : '');
     check('the backend got the task id back', await waitUntil(() => observed.outputSent));
-    check('the stub result went out as commentary', await waitUntil(() => observed.appendSent !== null), observed.pausedWhenAppended ? 'appended in standby' : '');
+    check('the stub result went out as commentary', await waitUntil(() => observed.appendSent !== null));
     const acked = await waitUntil(() => observed.ackAt !== null);
     check('the commentary was acknowledged', acked);
     const spoken = await waitUntil(() => observed.spokenAfterAck.trim() && now() - observed.lastOutputAt >= timing.spokenQuietMs);
     check('the model spoke the result', spoken, spoken ? `${observed.spokenAfterAck.trim().length} chars of transcript` : '');
-    if (args.standby) {
-      result.standby = { appendedInStandby: observed.pausedWhenAppended === true, spoken };
-      print(`  standby: result appended while ${observed.pausedWhenAppended ? 'paused' : 'active'}; spoken: ${spoken ? 'yes' : 'no'}`);
-    }
   } finally {
     if (micTimer) clearInterval(micTimer);
     if (result.sessionId) {
@@ -321,16 +362,92 @@ async function runProbe(args, deps = {}) {
   return result;
 }
 
+/**
+ * A WebRTC offer with one audio track and no data channel, as a browser
+ * would send it, with fresh ICE credentials and a random DTLS fingerprint.
+ * Live answers it without media flowing; nothing ever connects to it.
+ */
+function syntheticOffer() {
+  const hex = (n) => crypto.randomBytes(n).toString('hex');
+  const fingerprint = crypto.randomBytes(32).toString('hex').toUpperCase().match(/../g).join(':');
+  return [
+    'v=0', `o=- ${BigInt(`0x${hex(7)}`)} 2 IN IP4 127.0.0.1`, 's=-', 't=0 0', 'a=group:BUNDLE 0', 'a=msid-semantic: WMS',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0', 'a=rtcp:9 IN IP4 0.0.0.0',
+    `a=ice-ufrag:${hex(4)}`, `a=ice-pwd:${hex(12)}`, 'a=ice-options:trickle', `a=fingerprint:sha-256 ${fingerprint}`,
+    'a=setup:actpass', 'a=mid:0', 'a=sendrecv', 'a=rtcp-mux', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10;useinbandfec=1',
+  ].join('\r\n').concat('\r\n');
+}
+
+/**
+ * --webrtc-check: the talk service's own WebRTC create, from a synthetic
+ * audio-only offer, then an immediate close. `deps` is for tests:
+ * { fetch, apiBase, WebSocket, sidebandBase, timing, print }.
+ */
+async function runWebrtcCheck(args, deps = {}) {
+  const print = deps.print || ((line) => console.log(line));
+  const timing = { ...DEFAULT_TIMING, ...(deps.timing || {}) };
+  const fetchImpl = deps.fetch || globalThis.fetch;
+  const apiBase = deps.apiBase || live.API_BASE;
+  const WebSocketImpl = deps.WebSocket || globalThis.WebSocket;
+  const key = live.readOpenAIKey(args.keyFile);
+  const prompts = JSON.parse(fs.readFileSync(PROMPTS, 'utf8'));
+  const checks = [];
+  const check = (name, ok, detail = '') => {
+    checks.push({ name, ok, detail });
+    print(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+  };
+  const session = live.buildSessionConfig({
+    prompts,
+    call: { callerName: 'Ivan', chatLabel: 'probe', context: '' },
+    settings: { voice: args.voice, idleTimeoutS: args.standby ? CHECK_IDLE_TIMEOUT_S : 0 },
+    backendModel: args.backendModel,
+    now: Date.now(),
+  });
+  const what = `standby ${args.standby ? `on (idle_timeout_s ${CHECK_IDLE_TIMEOUT_S})` : 'off'}, data channel locked, offer without a data channel`;
+  let created;
+  try {
+    created = await live.createLiveSession({ key, session, offer: syntheticOffer(), fetchImpl, apiBase });
+  } catch (err) {
+    const api = [err.apiCode, err.apiParam].filter(Boolean).join(' ');
+    const offerRefused = typeof err.apiParam === 'string' && err.apiParam.startsWith('transport');
+    check('Live accepted the engine\'s WebRTC session', false, `${err.code}${api ? ` ${api}` : ''}${offerRefused ? ' (the synthetic offer was refused: this says nothing of the session settings)' : ''}`);
+    return { ok: false, checks, sessionId: null };
+  }
+  check('Live accepted the engine\'s WebRTC session', true, what);
+  // Close it at once: over a sideband of our own, else by hangup.
+  let closed = null;
+  try {
+    const sideband = live.createSideband({
+      sessionId: created.sessionId, getKey: () => key, WebSocketImpl, base: deps.sidebandBase || live.SIDEBAND_BASE,
+      onEvent: (event) => { if (event.type === 'session.closed') closed = event; },
+      logger: { log: () => {}, error: () => {} }, reattachDelaysMs: [],
+    });
+    await sideband.attach();
+    sideband.send({ type: 'session.close', event_id: 'probe_close' });
+    for (let waited = 0; !closed && waited < timing.closeWaitMs; waited += 100) await delay(100);
+    sideband.close();
+  } catch {
+    // No sideband: the hangup below.
+  }
+  const hungUp = closed ? false : await live.hangupLiveSession({ key, sessionId: created.sessionId, fetchImpl, apiBase });
+  const seconds = closed?.usage?.seconds;
+  check('the session closed', Boolean(closed) || hungUp, closed ? `${Number.isFinite(seconds) ? `${seconds} s billed` : 'closed'}` : hungUp ? 'hung up' : 'not confirmed');
+  const ok = checks.every((c) => c.ok);
+  print(ok ? 'webrtc check passed' : 'webrtc check FAILED');
+  return { ok, checks, sessionId: created.sessionId };
+}
+
 async function main(argv = process.argv.slice(2)) {
   let args;
   try { args = parseArgs(argv); } catch (err) {
     console.error(err.message);
-    console.error('usage: talk-openai-probe.js --key-file <file> [--audio <file> | --text "<prompt>"] [--voice marin] [--backend-model gpt-6-luna] [--standby] [--out <dir>] [--max-s 90]');
+    console.error('usage: talk-openai-probe.js --key-file <file> (--audio <file> | --elevenlabs-key-file <file> [--text "<prompt>"]) [--voice marin] [--backend-model gpt-6-luna] [--out <dir>] [--max-s 90]');
+    console.error('       talk-openai-probe.js --key-file <file> --webrtc-check [--standby] [--voice marin] [--backend-model gpt-6-luna]');
     process.exitCode = 2;
     return;
   }
   try {
-    const result = await runProbe(args);
+    const result = args.webrtcCheck ? await runWebrtcCheck(args) : await runProbe(args);
     process.exitCode = result.ok ? 0 : 1;
   } catch (err) {
     console.error(err.code === 'OPENAI_KEY_UNAVAILABLE' ? `the key file cannot be used (${err.cause}): it must be this user's, mode 0600` : err.message);
@@ -340,4 +457,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main();
 
-module.exports = { parseArgs, runProbe, DEFAULT_TEXT, HARD_MAX_S };
+module.exports = { parseArgs, runProbe, runWebrtcCheck, syntheticOffer, decodeAudio, DEFAULT_TEXT, HARD_MAX_S };

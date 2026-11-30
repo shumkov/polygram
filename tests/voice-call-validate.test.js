@@ -375,12 +375,13 @@ describe('/talk start link', () => {
       return f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
     };
 
-    test('a chat set to openai gets GPT-Live with voice marin and a 60 s standby by default', (t) => {
+    test('a chat set to openai gets GPT-Live with voice marin and standby off by default', (t) => {
       const f = fixture(t);
       f.config.chats[DM].voiceCallEngine = 'openai';
       const out = openCall(f);
       assert.equal(out.engine, 'openai');
-      assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 60 });
+      // Standby (5-60) is not verified on a real call yet.
+      assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 0 });
       const started = f.events.find((e) => e.kind === 'voice-call-started');
       assert.equal(started.detail.provider, 'openai');
     });

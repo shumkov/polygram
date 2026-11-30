@@ -454,18 +454,31 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
 
    ```sh
    node /usr/lib/node_modules/polygram/scripts/talk-openai-probe.js \
-     --key-file /home/shumabit/.config/polygram/openai-stt.key --out /tmp/gpt-live-probe
+     --key-file /home/shumabit/.config/polygram/openai-stt.key \
+     --elevenlabs-key-file /home/shumabit/.config/polygram/elevenlabs.key \
+     --out /tmp/gpt-live-probe
    ```
 
    It opens a real session over the Live WebSocket with the engine's own
    configuration and sideband code and stub tasks (nothing reaches the
-   daemon or a chat), asks it to check today's orders, and prints PASS/FAIL
-   for: started, sideband attached, delegated, `ask_agent` called, task id
-   returned, result appended and acknowledged, result spoken, closed with
-   usage. `--audio <file>` speaks a recording instead of the typed prompt
-   (needs ffmpeg); `--standby` checks whether a result appended while the
-   session is on standby is still spoken (if not, set `idleTimeoutS: 0`
-   below); `/tmp/gpt-live-probe/reply.wav` is the spoken reply.
+   daemon or a chat), speaks a request to check today's orders into it, and
+   prints PASS/FAIL for: started, sideband attached, delegated, `ask_agent`
+   called, task id returned, result appended and acknowledged, result
+   spoken, closed with usage. The prompt is always audio: GPT-Live answers
+   a typed instruction but does not delegate from one. ElevenLabs reads
+   `--text "…"` (or a default Russian sentence) with a key that may use
+   text-to-speech; `--audio <file>` streams a recording instead and needs no
+   ElevenLabs key. Both need ffmpeg. `/tmp/gpt-live-probe/reply.wav` is the
+   spoken reply.
+
+   `--webrtc-check` (about 15 s billed) instead sends the talk service's
+   own WebRTC create with a synthetic audio-only offer and closes the
+   session at once: it shows whether Live takes the engine's exact session
+   and an offer without a data channel. Add `--standby` to check the
+   standby fields too (`wake_policy`, `idle_timeout_s` 60): standby exists
+   only on WebRTC and SIP sessions, so the WebSocket probe cannot test it.
+   Whether a result is still spoken in standby needs a phone call with
+   `idleTimeoutS` set (step 4).
 3. **The talk service.** Add to the unit and restart `polygram-talk`; the
    start line then says `openai=on`:
 
@@ -489,17 +502,18 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    "chats": { "<Ivan's chat id>": {
      "voiceCall": true,
      "voiceCallEngine": "openai",
-     "voiceCallOpenAI": { "voice": "marin", "idleTimeoutS": 60 }
+     "voiceCallOpenAI": { "voice": "marin" }
    } }
    ```
 
-   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS`: seconds
-   without speech before the session pauses at the standby rate (5–60,
-   default 60); `0` keeps it active after the first wake. A value that is
-   set but not understood refuses `/talk` and the call
+   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS` turns
+   standby on: the session waits for speech before it starts and pauses at
+   the standby rate after that many seconds without speech (5–60). It is
+   off by default (`0`: inference runs for the whole call) until a real
+   call has shown that a result arriving during standby is still spoken.
+   A value that is set but not understood refuses `/talk` and the call
    (`VOICE_CALL_NOT_CONFIGURED`).
-5. **Phone test.** `/talk`, Start call. The model waits for you to speak
-   first (no greeting: inference wakes on speech). Check Russian, an
+5. **Phone test.** `/talk`, Start call. Check Russian, an
    interruption, and a task: the result should be spoken once you are
    quiet. In `journalctl -u polygram-talk`: `call start … engine=openai`,
    `openai connect … data_channel=0` (an offer without a data channel was

@@ -189,9 +189,10 @@ facts the code relies on (OpenAI's Live reference and guides, read
 - `session.commentary.append` takes `delegation_id: null` (a non-null id is
   refused with Responses delegation) and at most 500 tokens; it is
   acknowledged by `session.commentary.appended` with `client_event_id`.
-- Standby: `wake_policy: { type: "speech" }` plus `idle_timeout_s` (5–60);
-  the sideband gets `session.paused` / `session.resumed`. With a wake policy
-  the model waits for speech, so it does not greet first.
+- Standby: `wake_policy: { type: "speech" }` plus `idle_timeout_s` (5–60),
+  on WebRTC and SIP sessions only (a WebSocket `session.start` refuses
+  them); the sideband gets `session.paused` / `session.resumed`. With a
+  wake policy the model waits for speech, so it does not greet first.
 - The sideband reflects output audio (`session.output_audio.delta`, PCM16
   24 kHz, with `start_ms`/`end_ms`) and input audio; it replays the last
   3 s on attach, and replayed events keep their `event_id`.
@@ -217,9 +218,10 @@ facts the code relies on (OpenAI's Live reference and guides, read
   channel with the empty allowlists above, and the page never reads it.
 - **Settings.** Per chat, then bot, then `defaults`: `voiceCallEngine`
   (`elevenlabs` | `openai`) and `voiceCallOpenAI: { voice, idleTimeoutS }`
-  (`marin`, 60). `idleTimeoutS: 0` keeps inference active after the first
-  wake, in case results appended in standby turn out not to be spoken. An
-  unknown value refuses the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
+  (`marin`, 0). Standby is off by default (no wake policy, no idle
+  timeout) until a real call shows that a result appended in standby is
+  still spoken; `idleTimeoutS` 5–60 turns it on. An unknown value refuses
+  the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
 - **Pause timing** on the server: a result goes out when 600 ms have passed
   since Ivan's last voiced reflected input audio or input transcript delta
   and since the last voiced reflected output audio or output transcript
@@ -244,6 +246,9 @@ facts the code relies on (OpenAI's Live reference and guides, read
   `call/connect`; a lost peer asks the service before saying the
   connection was lost; no Captions button.
 - **Probe:** `scripts/talk-openai-probe.js` opens a WebSocket session with
-  the engine's own configuration and sideband code, speaks a short audio or
-  text prompt, and checks that `ask_agent` runs, its stub result is spoken,
-  and the session closes with usage.
+  the engine's own configuration and sideband code, speaks a short prompt
+  (a recording, or text read by ElevenLabs: an appended instruction does
+  not make GPT-Live delegate), and checks that `ask_agent` runs, its stub result is spoken,
+  and the session closes with usage. `--webrtc-check [--standby]` sends the
+  engine's WebRTC create with a synthetic audio-only offer and closes the
+  session at once (standby cannot be tried over WebSocket).
