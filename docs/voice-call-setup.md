@@ -45,7 +45,9 @@ direct link is then `https://t.me/<bot>/<short name>`.
 ## 2. ElevenLabs agent
 
 The key needs ElevenAgents write (to apply) and read (for conversation
-tokens). Set a usage cap on the account and keep auto top-up off.
+tokens), and, for the pronunciation dictionary below, the pronunciation
+dictionary permission (read and write; added in the ElevenLabs UI). Set a
+usage cap on the account and keep auto top-up off.
 
 ```sh
 # preview, sends nothing
@@ -98,6 +100,14 @@ only the v4 models (`eleven_v4`, `eleven_v4_turbo`) and `eleven_v3` read
 them, and the others skip them. If the phone test still says И́ван, replace
 a rule with `{ "string_to_replace": "Иван", "type": "phoneme", "phoneme":
 "ɪˈvan", "alphabet": "ipa" }` (v4 turbo only) and run the apply again.
+
+The dictionary is optional. A key without the pronunciation dictionary
+permission (ElevenLabs answers HTTP 401 or 403 there, as on the first live
+apply) or `--no-pronunciation-dictionary` skips it with one warning:
+everything else is applied and read back, and the voice reads the name
+from the stress mark in the prompt and greeting alone. The agent's
+dictionary list is left as it was. Give the key the permission and run
+again to add the dictionary.
 
 It then reads everything back and fails unless the agent references each
 tool, each is the client tool of its name with `expects_response: false`,
