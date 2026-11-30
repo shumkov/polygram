@@ -4578,6 +4578,23 @@ async function main() {
   // tail is wired later in main() — the wrapper late-binds it.
   sdkCallbacks.onInputDropped = (sessionKey, payload) => dropRedeliverer?.(sessionKey, payload);
 
+  // A voice call's task shows the caller what its turn is doing (its
+  // progress in call_status), from the same events as the status reactions.
+  // Late-bound: the voice call service is created after pm.
+  const noteCallActivity = (sessionKey, activity) => {
+    try { voiceCallService?.noteActivity(sessionKey, activity); } catch (err) { console.error(`[voice-call] activity record failed: ${err.message}`); }
+  };
+  const reactToToolUse = sdkCallbacks.onToolUse;
+  sdkCallbacks.onToolUse = (sessionKey, toolName, entry) => {
+    noteCallActivity(sessionKey, { tool: toolName });
+    return reactToToolUse(sessionKey, toolName, entry);
+  };
+  const streamChunk = sdkCallbacks.onStreamChunk;
+  sdkCallbacks.onStreamChunk = (sessionKey, partial, entry) => {
+    noteCallActivity(sessionKey, { writing: true });
+    return streamChunk(sessionKey, partial, entry);
+  };
+
   sdkCallbacks.onApprovalRequired = async (sessionKey, payload) => {
     const { toolName, toolInput, id, respond } = payload || {};
     if (typeof respond !== 'function') return;
