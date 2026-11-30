@@ -674,6 +674,20 @@ describe('voice call page: a chat on GPT-Live', () => {
     assert.equal(page.el('task').hidden, true);
   });
 
+  test('End while call/connect is pending releases the microphone at once and cancels the request', async () => {
+    const page = gpt({ connectHeld: true });
+    await settle();
+    assert.equal(page.el('state').textContent, 'Connecting…');
+    page.el('end').click();
+    // Before the service answers: the microphone and the peer are gone.
+    assert.equal(page.stoppedTracks.length, 1);
+    assert.equal(page.peers[0].closed, true);
+    await settle();
+    assert.equal(page.net.connectAborted, true);
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }]);
+    assert.equal(page.el('notice').textContent, '');
+  });
+
   test('a heartbeat answered 404 ends the call: session ended, peer closed, microphone released', async () => {
     const page = await live({ pingStatus: 404 });
     page.ping();

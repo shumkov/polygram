@@ -105,6 +105,8 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
+    // GPT-Live: the abort for a start in progress.
+    abort: null,
     // What the talker last showed with show_emotion, when it last spoke, and
     // when the user's latest turn started (it ends the previous emotion).
     emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
@@ -225,6 +227,7 @@
       credentials: 'omit',
       cache: 'no-store',
       keepalive: !!(opts && opts.keepalive),
+      signal: (opts && opts.signal) || undefined,
     });
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
@@ -417,11 +420,17 @@
       render();
     };
     const gptLive = started.engine === 'openai';
+    // Aborted when the call ends while GPT-Live connects: the microphone and
+    // the peer go at once, and the pending call/connect is cancelled.
+    const Abort = window.AbortController;
+    const abort = gptLive && Abort ? new Abort() : null;
+    s.abort = abort;
     let conversation;
     try {
       conversation = gptLive ? await window.TalkOpenAI.startSession({
         mic,
-        connect: async (sdp) => (await api('api/call/connect', { callId: started.callId, sdp })).answer,
+        connect: async (sdp) => (await api('api/call/connect', { callId: started.callId, sdp }, { signal: abort && abort.signal })).answer,
+        signal: abort ? abort.signal : undefined,
         onConnect: goLive,
         onDisconnect,
         onModeChange,
@@ -477,6 +486,7 @@
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
     if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
+    if (s.abort) { s.abort.abort(); s.abort = null; }
     s.pending.clear();
     s.ready = [];
     s.thinkingSince = null;

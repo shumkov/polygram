@@ -109,13 +109,13 @@ function fakeEnv() {
   };
 }
 
-async function start(f, { connect, onConnect, onDisconnect, onModeChange } = {}) {
+async function start(f, { connect, onConnect, onDisconnect, onModeChange, signal } = {}) {
   const offers = [];
   const session = await TalkOpenAI.startSession({
     mic: f.mic,
     env: f.env,
     connect: connect || (async (sdp) => { offers.push(sdp); return 'v=0\r\nanswer\r\n'; }),
-    onConnect, onDisconnect, onModeChange,
+    onConnect, onDisconnect, onModeChange, signal,
   });
   return { session, offers };
 }
@@ -249,5 +249,29 @@ describe('GPT-Live on the page', () => {
     await start(h, { onDisconnect: (d) => hLost.push(d) });
     h.advance(21_000);
     assert.deepEqual(hLost, [{ reason: 'error' }]);
+  });
+
+  test('aborting the signal while the offer is out releases the microphone and the peer at once; the start rejects', async () => {
+    const f = fakeEnv();
+    const controller = new AbortController();
+    let connectCalled;
+    const called = new Promise((r) => { connectCalled = r; });
+    const starting = start(f, {
+      signal: controller.signal,
+      connect: () => { connectCalled(); return new Promise(() => {}); },
+    });
+    await called;
+    controller.abort();
+    assert.deepEqual(f.stopped, ['mic']);
+    assert.equal(f.peers[0].closed, true);
+    // The pending connect is the app's fetch, cancelled by the same signal;
+    // here it never answers, so the start is left pending, released.
+    const g = fakeEnv();
+    const done = new AbortController();
+    done.abort();
+    await assert.rejects(start(g, { signal: done.signal }), (err) => err.code === 'ended');
+    assert.deepEqual(g.stopped, ['mic']);
+    assert.equal(g.peers.length, 0);
+    void starting;
   });
 });

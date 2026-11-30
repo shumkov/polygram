@@ -61,6 +61,8 @@
    * Starts the call. Resolves once the answer is applied; `onConnect` runs
    * when media flows. The returned object is what app.js uses for a
    * session: endSession, setMicMuted, getInputVolume, getOutputVolume.
+   * Aborting `signal` (the call ended while connecting) releases the
+   * microphone and the peer at once, and the start rejects.
    *
    * @param {object} opts
    * @param {MediaStream} opts.mic                  the page's microphone; this module stops it at the end
@@ -68,13 +70,14 @@
    * @param {Function} [opts.onConnect]
    * @param {(details: { reason: string }) => void} [opts.onDisconnect]
    * @param {(mode: { mode: 'speaking'|'listening' }) => void} [opts.onModeChange]
+   * @param {AbortSignal} [opts.signal]
    * @param {object} [opts.env]  window-like: RTCPeerConnection, AudioContext, Audio, MediaStream, setTimeout, clearTimeout, setInterval, clearInterval, Date
    */
   async function startSession(opts) {
     const env = opts.env || self;
     const setTimer = env.setTimeout.bind(env);
     const clearTimer = env.clearTimeout.bind(env);
-    const nowMs = () => env.Date.now();
+    const nowMs = () => (env.Date || Date).now();
     let pc = null;
     let ended = false;
     let connected = false;
@@ -119,6 +122,12 @@
       try { player.srcObject = null; } catch (e) { /* gone */ }
       if (body) { try { body.removeChild(player); } catch (e) { /* not attached */ } }
       if (audioCtx) { try { Promise.resolve(audioCtx.close()).catch(() => {}); } catch (e) { /* closed */ } }
+    }
+
+    const stopped = () => Object.assign(new Error('ended'), { code: 'ended' });
+    if (opts.signal) {
+      if (opts.signal.aborted) { cleanup(); throw stopped(); }
+      opts.signal.addEventListener('abort', () => { if (!ended) cleanup(); });
     }
 
     function lost() {
@@ -172,6 +181,7 @@
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       await waitForIce(peer, ICE_GATHER_MS, setTimer, clearTimer);
+      if (ended) throw stopped();
       return peer.localDescription.sdp;
     }
 
@@ -189,7 +199,7 @@
         try { pc.close(); } catch (e) { /* closed */ }
         answer = await opts.connect(await negotiate(true));
       }
-      if (ended) throw Object.assign(new Error('ended'), { code: 'ended' });
+      if (ended) throw stopped();
       await pc.setRemoteDescription({ type: 'answer', sdp: answer });
       connectTimer = setTimer(lost, CONNECT_TIMEOUT_MS);
       watchMode();
