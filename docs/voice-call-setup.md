@@ -473,6 +473,10 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    Environment=POLYGRAM_TALK_OPENAI_KEY_FILE=/home/shumabit/.config/polygram/openai-stt.key
    ```
 
+   The service needs its state directory (`StateDirectory=polygram-talk`,
+   set on the VPS, or `POLYGRAM_TALK_STATE_DIR`): a stop gives each open
+   session 2 s to close and one hangup, and what is left is closed at the
+   next start from `openai-sessions/` there; without it the start log warns.
    `POLYGRAM_TALK_OPENAI_BACKEND_MODEL` overrides `gpt-6-luna`. Without the
    key file a GPT-Live chat's call is refused ("The voice service is
    unavailable") and its link stays usable. The service needs outbound

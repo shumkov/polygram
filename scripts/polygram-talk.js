@@ -29,7 +29,8 @@
  *                                     (lib/talk/persona.js); without it the page shows the orb
  *   POLYGRAM_TALK_OPENAI_KEY_FILE     the OpenAI API key for chats on GPT-Live (voiceCallEngine
  *                                     "openai"; absolute, owner-only); unset, such a call is
- *                                     refused as voice-unavailable
+ *                                     refused as voice-unavailable. Needs a state directory, so
+ *                                     sessions a stop left open are closed at the next start
  *   POLYGRAM_TALK_OPENAI_BACKEND_MODEL  default gpt-6-luna: the Responses model GPT-Live
  *                                     delegates ask_agent to
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
@@ -135,6 +136,9 @@ function main() {
     } catch (err) {
       fail(`GPT-Live engine: ${err.message}`);
     }
+    // Without a state directory a session left open by a stop is not closed
+    // at the next start, and bills until OpenAI ends it.
+    if (!settings.stateDir) console.error('[talk] warning: GPT-Live sessions need POLYGRAM_TALK_STATE_DIR (or systemd StateDirectory=) to be closed after a restart');
   }
   const { server, shutdown } = createTalkServer({
     staticDir: STATIC_DIR,

@@ -329,6 +329,20 @@ describe('a GPT-Live call in progress', () => {
     assert.equal((await connecting).status, 404);
   });
 
+  test('at service stop a session that does not answer session.close is hung up within the stop\'s wait', async (t) => {
+    // polygram-talk exits 8 s after SIGTERM: a 5 s close wait plus retries
+    // would leave the session open until the next start.
+    const fake = await fakeLive(t, { closeReplies: false });
+    const h = await harness(t, { fake, timing: { closeWaitMs: undefined } });
+    await h.start();
+    await h.connect();
+    const t0 = Date.now();
+    await h.shutdown(3500);
+    assert.deepEqual(h.live.hangups, ['live_1']);
+    assert.ok(Date.now() - t0 < 3500, `took ${Date.now() - t0} ms`);
+    assert.deepEqual(fs.readdirSync(h.sessionsDir), []);
+  });
+
   test('service stop closes the open session before exit', async (t) => {
     const h = await harness(t);
     await h.start();
