@@ -409,7 +409,7 @@ describe('talk-agent-apply', () => {
 
   test('updating an agent updates its own tools in place and adds a missing one', async () => {
     const api = fakeApi({
-      agents: { agent_existing00001: { agent_id: 'agent_existing00001', conversation_config: { agent: { prompt: { tool_ids: ['tool_other00001', 'tool_mine000001'] } }, conversation: { client_events: ['client_tool_call'] } } } },
+      agents: { agent_existing00001: { agent_id: 'agent_existing00001', conversation_config: { agent: { prompt: { tool_ids: ['tool_other00001', 'tool_mine000001'] } }, conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } } },
       tools: { tool_other00001: { id: 'tool_other00001', tool_config: { type: 'client', name: 'something_else' } }, tool_mine000001: { id: 'tool_mine000001', tool_config: { type: 'client', name: 'ask_agent', expects_response: true } } },
     });
     const out = await run(api, { agentId: 'agent_existing00001' });
@@ -498,6 +498,20 @@ describe('talk-agent-apply', () => {
       return keeps.fetchImpl(url, init);
     };
     await assert.rejects(applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, agentId: live, request: createClient({ apiKey: KEY, fetchImpl }) }), /kept the end_call tool on agent agent_2501m8j0xgpbfnybz201zy9f9kys: only the caller ends a call/);
+  });
+
+  test('the agent sends the page every event a call needs: barge-in (interruption) above all', async () => {
+    // Ivan, 2026-11-30: "it did not hear me while it was speaking". Without
+    // "interruption" in the agent's client events ElevenLabs turns barge-in
+    // off, and speech during the talker's turn is dropped.
+    const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
+    const api = fakeApi({ agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['audio', 'agent_response', 'client_tool_call'] } } } } });
+    await run(api, { agentId: live });
+    const events = api.agents.get(live).conversation_config.conversation.client_events;
+    for (const event of ['audio', 'interruption', 'user_transcript', 'agent_response', 'client_tool_call']) assert.ok(events.includes(event), event);
+    // ElevenLabs keeping barge-in off fails the run.
+    const deaf = fakeApi({ alterStored: (a) => { a.conversation_config.conversation.client_events = a.conversation_config.conversation.client_events.filter((e) => e !== 'interruption'); } });
+    await assert.rejects(run(deaf), /Agent agent_new0000000001 does not send the client events a call needs: interruption/);
   });
 
   test('an agent stored with another TTS model or voice fails the apply', async () => {

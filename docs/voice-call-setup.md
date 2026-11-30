@@ -121,7 +121,10 @@ as sent (by its rule count when ElevenLabs does not return the rules). It prints
 `tts: eleven_v4_turbo / JBFqnCBsd6RMkjVDRZzb`,
 `backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
 `built_in_tools` with `skip_turn`, `tools` (`ask_agent` and
-`show_emotion`), `client_events` with `client_tool_call`,
+`show_emotion`), `client_events` with `audio`, `interruption`,
+`user_transcript`, `agent_response` and `client_tool_call` (the apply adds
+missing ones and fails if ElevenLabs drops one: without `interruption`
+barge-in is off and Ivan's speech during the talker's turn is dropped),
 `pronunciation_dictionaries` with one `<id> <version>`. A warning that
 ElevenLabs does not list the agent among the secret's users yet is not a
 failure; check the agent's LLM in the dashboard. If ElevenLabs rejects a
