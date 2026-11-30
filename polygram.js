@@ -164,6 +164,7 @@ const { createDeliveryBarrier } = require('./lib/telegram/delivery-barrier');
 const { createAsyncLock } = require('@shumkov/orchestra');
 const { sweepInbox } = require('./lib/db/inbox');
 const { parseBotArg, parseDbArg, filterConfigToBot, activeBotConfig } = require('./lib/config-scope');
+const { validateClaudeSessionTuningConfig, resolveClaudeSessionTuning } = require('./lib/claude-session-tuning');
 const { createStore: createPairingsStore, parseTtl: parsePairingTtl } = require('./lib/db/pairings');
 const { transcribe: transcribeVoice, isVoiceAttachment, OPENAI_DEFAULT_MODEL } = require('./lib/telegram/voice');
 const {
@@ -759,7 +760,10 @@ async function resolveSessionRuntimeView({
     codexEnabled: runtimeSelection.codexEnabled,
   };
   if (runtimeSelection.runtime !== 'codex') {
-    return Object.freeze(runtimeMetadata);
+    return Object.freeze({
+      ...runtimeMetadata,
+      ...resolveClaudeSessionTuning(config, { chatId, threadId }),
+    });
   }
   if (!runtimeSelection.codexEnabled) {
     return buildUnavailableCodexRuntimeView({
@@ -973,6 +977,7 @@ async function buildSpawnContext(
     chatConfig,
     chatId,
     threadId: threadId || null,
+    ...resolveClaudeSessionTuning(config, { chatId, threadId: threadId || null }),
     label: getSessionLabel(chatConfig, threadId),
     existingSessionId,
     ...(strictResume ? {
@@ -3770,6 +3775,7 @@ async function main() {
   }
   try {
     config = filterConfigToBot(config, BOT_NAME);
+    validateClaudeSessionTuningConfig(config, BOT_NAME);
     // Convenience: config.bot is the current bot's EFFECTIVE config — the
     // per-bot block layered over the shared top-level `bot` block (so shared
     // fields like apiRoot survive; per-bot fields win). A plain
@@ -4570,6 +4576,10 @@ async function main() {
     // the latch is process-lifetime and rare, and the alternative — rebuilding
     // the system prompt on a capability change — would respawn live sessions.
     displayHint: sessionDisplayHint,
+    autoCompactWindow: (chatId, threadId) =>
+      resolveClaudeSessionTuning(config, { chatId, threadId }).autoCompactWindow,
+    promptCacheTtl: (chatId, threadId) =>
+      resolveClaudeSessionTuning(config, { chatId, threadId }).promptCacheTtl,
     // Backend-default outbound cap fallback (per-spawn buildSpawnContext override
     // normally supersedes this; kept so any context-less spawn still gets the backend
     // default rather than orchestra's neutral 100MB).

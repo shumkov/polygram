@@ -340,6 +340,15 @@ describe('loadAgent — rc.49 plugin-qualified names', () => {
 });
 
 describe('composeSdkOptions', () => {
+  test('Polygram-only settings never reach SDK options from any config tier', () => {
+    const scope = { agent: 'curator', autoCompactWindow: '350k', promptCacheTtl: '1h', model: 'opus' };
+    for (const opts of [
+      composeSdkOptions({}, null, scope), composeSdkOptions(scope), composeSdkOptions({}, null, {}, scope),
+    ]) {
+      assert.deepEqual(opts, { model: 'opus' });
+    }
+  });
+
   test('precedence: chatConfig > agent > defaults', () => {
     const chatConfig = { model: 'claude-opus-4-7' };
     const agent = {
