@@ -93,7 +93,8 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'superseded']);
+    assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(out.chatLabel, 'Ivan DM');
     assert.equal(out.callerName, 'Ivan');
@@ -363,6 +364,60 @@ describe('/talk start link', () => {
     const botWide = fixture(t, { configOverrides: { voiceCall: true } });
     assert.equal(botWide.service.isEnabled(OFF_CHAT), true);
     assert.match(botWide.service.createStartLink({ chatId: DM, userId: OPERATOR }).url, /^https:\/\/t\.me\/shumobot\/talk\?startapp=/);
+  });
+
+  describe('voice engine', () => {
+    let tick = 0;
+    const openCall = (f) => {
+      // A fresh start token per call: one link opens one call.
+      f.setNow(NOW + (tick += 1000));
+      const startToken = f.token(DM);
+      return f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    };
+
+    test('a chat set to openai gets GPT-Live with voice marin and a 60 s standby by default', (t) => {
+      const f = fixture(t);
+      f.config.chats[DM].voiceCallEngine = 'openai';
+      const out = openCall(f);
+      assert.equal(out.engine, 'openai');
+      assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 60 });
+      const started = f.events.find((e) => e.kind === 'voice-call-started');
+      assert.equal(started.detail.provider, 'openai');
+    });
+
+    test('the chat wins over the bot, the bot over defaults, field by field for voiceCallOpenAI', (t) => {
+      const f = fixture(t, { configOverrides: { voiceCallEngine: 'openai', voiceCallOpenAI: { voice: 'cedar', idleTimeoutS: 30 } } });
+      f.config.defaults = { voiceCallEngine: 'elevenlabs', voiceCallOpenAI: { voice: 'juni' } };
+      f.config.chats[DM].voiceCallOpenAI = { idleTimeoutS: 0 };
+      const first = openCall(f);
+      assert.equal(first.engine, 'openai');
+      assert.deepEqual(first.openai, { voice: 'cedar', idleTimeoutS: 0 });
+      f.config.chats[DM].voiceCallEngine = 'elevenlabs';
+      const out = openCall(f);
+      assert.equal(out.engine, 'elevenlabs');
+      assert.equal(out.openai, undefined);
+    });
+
+    test('an engine, voice or standby that is set but not understood refuses the call and /talk, and uses no token', (t) => {
+      for (const [field, value] of [
+        ['voiceCallEngine', 'gpt'],
+        ['voiceCallEngine', 'OpenAI'],
+        ['voiceCallOpenAI', { voice: 'Marin Voice' }],
+        ['voiceCallOpenAI', { idleTimeoutS: 3 }],
+        ['voiceCallOpenAI', { idleTimeoutS: 61 }],
+        ['voiceCallOpenAI', { idleTimeoutS: '60' }],
+      ]) {
+        const f = fixture(t);
+        f.config.chats[DM].voiceCallEngine = field === 'voiceCallEngine' ? value : 'openai';
+        if (field === 'voiceCallOpenAI') f.config.chats[DM].voiceCallOpenAI = value;
+        const startToken = f.token(DM);
+        refusedWith(() => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }), 'VOICE_CALL_NOT_CONFIGURED');
+        refusedWith(() => f.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
+        // Fixed, the same link still opens its call.
+        f.config.chats[DM].voiceCallEngine = 'elevenlabs';
+        assert.equal(f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }).engine, 'elevenlabs');
+      }
+    });
   });
 
   test('isEnabled follows the topic → chat override walk and is off by default', (t) => {

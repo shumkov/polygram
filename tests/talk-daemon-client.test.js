@@ -50,8 +50,29 @@ describe('talk daemon client', () => {
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
       callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'],
+      engine: 'elevenlabs',
     });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
+  });
+
+  test('the voice engine and its settings come through; a malformed engine answer is DAEMON_BAD_RESPONSE', async (t) => {
+    const options = fixture(t);
+    let answer = null;
+    await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [], ...answer }));
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    answer = { engine: 'openai', openai: { voice: 'marin', idleTimeoutS: 60, extra: 'dropped' } };
+    const out = await client.validateCall({ initData: 'i', startToken: 's' });
+    assert.equal(out.engine, 'openai');
+    assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 60 });
+    for (const bad of [
+      { engine: 'gpt' },
+      { engine: 'openai' },
+      { engine: 'openai', openai: { voice: 'Marin!', idleTimeoutS: 60 } },
+      { engine: 'openai', openai: { voice: 'marin', idleTimeoutS: 61 } },
+    ]) {
+      answer = bad;
+      await assert.rejects(client.validateCall({ initData: 'i', startToken: 's' }), (err) => err.code === 'DAEMON_BAD_RESPONSE', JSON.stringify(bad));
+    }
   });
 
   test('call_submit, call_status and call_end pass only their own fields and map the answers', async (t) => {
