@@ -10,9 +10,10 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // The user message the page sends when a task result is ready. The talker
-  // is prompted that this is not Ivan speaking; it is never shown.
-  const MARKER = /⟦result:[^⟧]*⟧/g;
+  // The user messages the page sends when a task result is ready or a task
+  // could not be handed over. The talk service turns each into a note for
+  // the talker; they are never shown.
+  const MARKER = /⟦(?:result|refused):[^⟧]*⟧/g;
   const QUIET_MS = 600;
   const THINKING_TIMEOUT_MS = 4000;
   const SPEECH_LEVEL = 0.06;
@@ -63,6 +64,19 @@
 
   function resultMarker(taskId) {
     return `⟦result:${taskId}⟧`;
+  }
+
+  /** Why the talk service refused a task (api/task's error), as the marker names it. */
+  function refusalReason(err) {
+    const status = err && err.status;
+    if (status === 429) return 'too-many-tasks';
+    if (status === 400) return 'too-long';
+    if (status === 404) return 'call-ended';
+    return 'unavailable';
+  }
+
+  function refusalMarker(reason) {
+    return `⟦refused:${reason}⟧`;
   }
 
   /**
@@ -215,7 +229,7 @@
   }
 
   return {
-    parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, canDeliver, isSpeech,
+    parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
     QUIET_MS, THINKING_TIMEOUT_MS,

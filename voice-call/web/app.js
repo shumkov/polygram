@@ -33,6 +33,7 @@
   // How long the stage waits for the persona manifest before showing the orb.
   const PERSONA_WAIT_MS = 2000;
   const MIC_NEEDED = 'Microphone access is needed. Allow it for Telegram and try again.';
+  const TASK_REFUSED = 'The task could not be handed over. Ask again, or type it in the chat.';
 
   // ── Telegram Mini App bridge ─────────────────────────────────────────
   // The few web events this page needs (core.telegram.org/api/web-events),
@@ -233,11 +234,17 @@
     try {
       const { taskId } = await api('api/task', { callId: s.callId, task });
       if (s.attempt !== attempt) return 'The call has ended.';
+      notice('');
       s.pending.set(taskId, { taskId, task, label: L.taskLabel(params) });
       render();
       schedulePoll();
       return 'Task accepted; its result will come later in this call.';
     } catch (e) {
+      if (s.attempt !== attempt) return 'The call has ended.';
+      // ask_agent does not wait for this answer, so the talker learns of the
+      // refusal from a marker at the next pause, like a result.
+      notice(TASK_REFUSED);
+      s.ready.push({ refused: L.refusalReason(e) });
       return 'The task could not be handed over right now.';
     }
   }
@@ -276,7 +283,7 @@
     })) return;
     const item = s.ready.shift();
     try {
-      s.conversation.sendUserMessage(L.resultMarker(item.taskId));
+      s.conversation.sendUserMessage(item.refused ? L.refusalMarker(item.refused) : L.resultMarker(item.taskId));
       s.thinkingSince = now;
       // The result starts a new reply, like a user turn.
       s.userTurnAt = now;

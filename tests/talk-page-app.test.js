@@ -87,7 +87,7 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -102,6 +102,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   const personaAnswered = personaHeld ? new Promise((resolve) => { releasePersona = resolve; }) : Promise.resolve();
   const micCalls = [];
   const sessions = [];
+  const userMessages = [];
   const stoppedTracks = [];
   const audioContexts = [];
   const intervals = [];
@@ -116,7 +117,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     const body = JSON.parse(init.body);
     requests.push({ url, body });
     const res = url === 'api/call/start' ? start
-      : url === 'api/task' ? { status: 200, body: { taskId: `t${requests.length}` } }
+      : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
         : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.' } }
           : { status: 200, body: { ended: true } };
     return { ok: res.status < 400, status: res.status, json: async () => res.body };
@@ -156,7 +157,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
           getOutputVolume: () => levels.output,
           setMicMuted() {},
           sendContextualUpdate() {},
-          sendUserMessage() {},
+          sendUserMessage(text) { userMessages.push(text); },
         };
         options.onConnect?.({ conversationId: 'c' });
         return conversation;
@@ -209,7 +210,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
   return {
     el: (id) => elements.get(id),
-    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals,
+    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages,
     paths: () => requests.map((r) => r.url),
     // The image shown in the portal (the one with the "on" class).
     face: () => {
@@ -325,6 +326,40 @@ describe('voice call page: automatic start', () => {
     assert.deepEqual(page.paths(), []);
     assert.equal(page.micCalls.length, 0);
     assert.match(page.el('notice').textContent, /Open this from Telegram/);
+  });
+});
+
+describe('voice call page: a task that could not be handed over', () => {
+  // PR #179 review: ask_agent does not wait for the page, so ElevenLabs puts
+  // its own placeholder in the history, the talk service answers the next
+  // turn with silence, and a refused hand-over was never said. The page
+  // shows it and, at the next pause, tells the talker with a marker.
+  test('a refused task is shown and told to the talker, by reason', async () => {
+    for (const [answer, reason] of [
+      [{ status: 429, body: { error: 'too-many-tasks' } }, 'too-many-tasks'],
+      [{ status: 400, body: { error: 'bad-request' } }, 'too-long'],
+      [{ status: 404, body: { error: 'unknown-call' } }, 'call-ended'],
+      [{ status: 503, body: { error: 'daemon-unavailable' } }, 'unavailable'],
+    ]) {
+      const page = openPage({ taskAnswer: answer });
+      await settle();
+      assert.equal(await page.sessions[0].clientTools.ask_agent({ task: 'orders', label: 'Заказы' }), 'The task could not be handed over right now.');
+      assert.equal(page.el('notice').textContent, 'The task could not be handed over. Ask again, or type it in the chat.');
+      assert.equal(page.el('task').hidden, true);
+      page.runFrames(1);
+      assert.deepEqual(page.userMessages, [`⟦refused:${reason}⟧`], reason);
+    }
+  });
+
+  test('the next task handed over clears the notice', async () => {
+    const answer = { status: 503, body: { error: 'daemon-unavailable' } };
+    const page = openPage({ taskAnswer: answer });
+    await settle();
+    await page.sessions[0].clientTools.ask_agent({ task: 'orders' });
+    assert.equal(page.el('notice').hidden, false);
+    Object.assign(answer, { status: 200, body: { taskId: 't9' } });
+    await page.sessions[0].clientTools.ask_agent({ task: 'orders' });
+    assert.equal(page.el('notice').hidden, true);
   });
 });
 

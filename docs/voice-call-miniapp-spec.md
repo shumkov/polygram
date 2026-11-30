@@ -218,7 +218,10 @@ result capture, transcript delivery
 - Orb from `getInputVolume()` / `getOutputVolume()`.
 - Polls task status every 2 s; when a result is done, the agent is listening and
   the user has been quiet ~600 ms, sends `sendUserMessage("⟦result:<taskId>⟧")`;
-  captions hide markers.
+  captions hide markers. A task the talk service refused (`api/task` 429,
+  400, 404 or unreachable) shows a notice and, at the next pause, sends
+  `⟦refused:<too-many-tasks|too-long|call-ended|unavailable>⟧`: ask_agent
+  does not wait for the page, so the talker hears of it no other way.
 - End button, `visibilitychange` → end the session and POST end. The talker
   never ends a call (Ivan, 2026-11-29: only he does).
 
@@ -500,8 +503,11 @@ identity to the system prompt, so the talker prompt states who it is.
      user-role note "[Note from the call system, not Ivan speaking; never
      read it aloud] …" with that task's state and result from the service's
      own task record (task and result text treated the same way).
-     Markers stay in ElevenLabs' history, so every later request gets the
-     same notes. A marker inside other text is cut out;
+     A `⟦refused:<reason>⟧` marker becomes a note that the task just handed
+     over did not go through (a known reason in words, nothing quoted), to
+     be said in one sentence. Markers stay in ElevenLabs' history, so every
+     later request gets the same notes. A marker inside other text is cut
+     out;
    - a conversation that ends on the assistant without a tool call gets a
      closing user note (Claude refuses a prefill); this shape is logged.
 5. Forward to CLIProxy `<origin of base_url>/v1/chat/completions` with the
