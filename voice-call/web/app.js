@@ -413,6 +413,8 @@
       if (document.visibilityState === 'hidden') leftApp('hidden');
     };
     const gptLive = started.engine === 'openai';
+    // GPT-Live: no captions on this engine, so no captions button.
+    el.captions.hidden = gptLive;
     const onDisconnect = (details) => {
       if (!mine()) return;
       const lostLine = () => finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected');

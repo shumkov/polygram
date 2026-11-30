@@ -657,7 +657,7 @@ describe('voice call page: a chat on GPT-Live', () => {
     return page;
   };
 
-  test('after call/start the offer goes to call/connect with the callId; live once media flows; no ElevenLabs', async () => {
+  test('after call/start the offer goes to call/connect with the callId; live once media flows; no ElevenLabs, no captions button', async () => {
     const page = gpt();
     await settle();
     assert.deepEqual(page.paths(), ['api/call/start', 'api/call/connect']);
@@ -671,6 +671,7 @@ describe('voice call page: a chat on GPT-Live', () => {
     // The page's own microphone stream is the call's: not released.
     assert.equal(page.stoppedTracks.length, 0);
     assert.ok(page.intervals.some((i) => i.ms === 30_000 && !i.cleared), 'the heartbeat runs');
+    assert.equal(page.el('captions').hidden, true, 'GPT-Live has no captions');
     assert.equal(page.el('task').hidden, true);
   });
 
