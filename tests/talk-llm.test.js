@@ -318,6 +318,22 @@ describe('custom LLM: the stream back', () => {
     assert.ok(body.trimEnd().endsWith('data: [DONE]'));
     await fetch(`${h.base}/api/call/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) });
     assert.match(h.ends[0].transcript, /Shumabit: Секунду, почти готово$/);
+    // A marker cut by the chunk that finishes the answer: what the filter
+    // held and the finish chunk's own text go out in that chunk, filtered
+    // as one, and an unclosed bracket at the end takes its tail with it.
+    const finishing = (content) => `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'claude-haiku-5-5', choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] })}\n\n`;
+    const cases = [
+      [[ev('А ⟦re'), finishing('sult:x⟧ Б ⟦'), 'data: [DONE]\n\n'], 'А  Б '],
+      [[ev('Готово ⟦res'), chunk({}, 'stop'), 'data: [DONE]\n\n'], 'Готово '],
+    ];
+    for (const [parts, expected] of cases) {
+      const p2 = await fakeProxy(t, (req, res) => streamOk(res, parts));
+      const h2 = await harness(t, { proxy: p2 });
+      const events = (await (await h2.llm(h2.request(asked('Что там?')))).text()).split('\n\n').filter((e) => e.startsWith('data: {')).map((e) => JSON.parse(e.slice(6)).choices[0]);
+      assert.equal(events.map((c) => c.delta.content || '').join(''), expected);
+      const stop = events.findIndex((c) => c.finish_reason);
+      assert.equal(stop, events.length - 1, 'nothing after the finish chunk');
+    }
     // A talker message that reached ElevenLabs with a marker before this fix
     // is cleaned in the transcript too.
     assert.deepEqual(shim.extractTurns([{ role: 'assistant', content: '⟦result:pending⟧ Жду.' }]), [{ kind: 'talker', text: 'Жду.' }]);
