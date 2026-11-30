@@ -75,6 +75,29 @@ describe('voice-call/agent.json', () => {
     assert.match(prompt, /never hang up yourself/);
   });
 
+  test('a silent caller is not re-engaged with fillers: the longest turn timeout, no soft-timeout filler, skip_turn waits for the caller', () => {
+    // Ivan, 2026-11-30: while a task ran, the talker said "I'll be right
+    // back" every few seconds. ElevenLabs re-engages a silent caller after
+    // turn_timeout (default 7 s, at most 30 s; it cannot be switched off) by
+    // asking the LLM for a turn; a soft timeout would add a filler of its
+    // own while the LLM is slow. A skip_turn wait of -1 keeps the agent
+    // silent until the caller speaks.
+    assert.deepEqual(cc.turn, { turn_timeout: 30, silence_end_call_timeout: -1, soft_timeout_config: { timeout_seconds: -1 } });
+    assert.deepEqual(cc.agent.prompt.built_in_tools.skip_turn.params, { system_tool_type: 'skip_turn', wait_timeout_secs: -1 });
+  });
+
+  test('the prompt: one short preamble for a task, then quiet until the result or Ivan; "..." is silence', () => {
+    const prompt = cc.agent.prompt.prompt;
+    assert.match(prompt, /say one short preamble such as "Let me check", once/);
+    assert.match(prompt, /Then stay quiet while it runs: no fillers such as "I'll be right back" or "still working"/);
+    assert.match(prompt, /until its result arrives or Ivan asks about it/);
+    assert.match(prompt, /A user message of only "\.\.\." is silence, not Ivan speaking: use skip_turn and say nothing\./);
+    // The tool description is read by the model too: "keep talking" asked
+    // it to fill the wait.
+    assert.doesNotMatch(tool.tool_config.description, /keep talking/);
+    assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until the result arrives/);
+  });
+
   test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {
     assert.equal(cc.agent.language, 'ru');
     assert.deepEqual(Object.keys(cc.language_presets), ['en']);
@@ -172,7 +195,7 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
@@ -184,6 +207,7 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
     const next = merge(existing || { agent_id: id, conversation_config: { conversation: { client_events: [...clientEvents] } } }, body);
     if (dropToolIds) delete next.conversation_config?.agent?.prompt?.tool_ids;
     if (dropCustomLlmKey) delete next.conversation_config?.agent?.prompt?.custom_llm?.api_key;
+    if (alterStored) alterStored(next);
     agents.set(id, next);
   };
   const fetchImpl = async (url, init) => {
@@ -388,6 +412,19 @@ describe('talk-agent-apply', () => {
       return keeps.fetchImpl(url, init);
     };
     await assert.rejects(applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, agentId: live, request: createClient({ apiKey: KEY, fetchImpl }) }), /kept the end_call tool on agent agent_2501m8j0xgpbfnybz201zy9f9kys: only the caller ends a call/);
+  });
+
+  test('an agent stored with other turn settings fails the apply: the talker would fill silences again', async () => {
+    await assert.rejects(
+      run(fakeApi({ alterStored: (a) => { a.conversation_config.turn.turn_timeout = 7; } })),
+      /Agent agent_new0000000001 does not keep the turn settings as sent: turn_timeout 7 \(expected 30\)/,
+    );
+    await assert.rejects(
+      run(fakeApi({ alterStored: (a) => { a.conversation_config.turn.soft_timeout_config.timeout_seconds = 3; } })),
+      /soft_timeout_config\.timeout_seconds 3 \(expected -1\)/,
+    );
+    const out = await run(fakeApi());
+    assert.equal(out.summary.turn_timeout, 30);
   });
 
   test('an agent stored without the custom LLM secret fails the apply: its calls would be refused', async () => {

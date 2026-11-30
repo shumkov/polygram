@@ -83,8 +83,10 @@ to the talk service as `Authorization: Bearer <secret>`.
 
 It then reads everything back and fails unless the agent references each
 tool, each is the client tool of its name with `expects_response: false`,
-and the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
-secret. It prints what ElevenLabs stored: check `auth: true`,
+the agent's custom LLM is `https://chat.umi.store/talk/llm/v1` with that
+secret, and the turn settings are agent.json's (`turn_timeout` 30, soft
+timeout off, no silence hang-up: otherwise the talker fills every silence).
+It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
 `record_voice: false`, `custom_llm_extra_body: true`, `llm: custom-llm`,
 `custom_llm: https://chat.umi.store/talk/llm/v1`, `custom_llm_secret`,
 `backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
@@ -296,8 +298,11 @@ On iOS and Android Telegram, in the enabled chat:
 2. Talk in English, then Russian, then back; interrupt it mid-sentence, on
    the speaker.
 3. Ask for something that needs the agent ("what are this week's orders?"):
-   it says a preamble, the chip shows the task; when the agent has answered in
-   the chat, at your next pause, it speaks a one- or two-sentence result and
+   it says one preamble, the chip shows the task, then it stays quiet (stay
+   silent yourself for over 30 s: at most one "still working on it", then
+   silence; `journalctl` shows `quiet=still-working` / `quiet=skip`); when the
+   agent has answered in the chat, at your next pause, it speaks a one- or
+   two-sentence result and
    says the details are in the chat.
 4. Say goodbye: it says goodbye and keeps listening (only you end a call);
    press End. Nothing is posted to the chat; type a follow-up that needs

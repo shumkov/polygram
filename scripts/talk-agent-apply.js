@@ -32,8 +32,10 @@
  *      (PATCH /v1/convai/agents/<id>) with prompt.tool_ids = those tools;
  *   4. the agent, the tools and the secret are read back. The run fails
  *      unless the agent references every tool, each is the client tool of
- *      its name that does not wait for a response, and the agent's custom
- *      LLM is the URL from agent.json with that secret. client_tool_call is
+ *      its name that does not wait for a response, the agent's custom LLM
+ *      is the URL from agent.json with that secret, and the turn settings
+ *      are agent.json's (a shorter turn timeout or a soft-timeout filler
+ *      makes the talker fill every silence). client_tool_call is
  *      added to the client events when missing (the server's other defaults
  *      are kept).
  *
@@ -165,6 +167,19 @@ function toolMismatch(stored, sent) {
 
 // The agent's own tools by name, so a re-run updates them instead of
 // leaving stale copies behind.
+// The first setting of `sent` (agent.json's, nested) that ElevenLabs did not
+// store as sent, as "<path> <stored> (expected <sent>)".
+function settingsMismatch(stored, sent, at = '') {
+  for (const [key, value] of Object.entries(sent || {})) {
+    const name = at ? `${at}.${key}` : key;
+    const mismatch = value && typeof value === 'object'
+      ? settingsMismatch(stored?.[key], value, name)
+      : stored?.[key] !== value && `${name} ${stored?.[key] ?? 'none'} (expected ${value})`;
+    if (mismatch) return mismatch;
+  }
+  return null;
+}
+
 async function findAgentTools(request, agentId) {
   const current = await request('GET', agentPath(agentId));
   const found = {};
@@ -195,6 +210,7 @@ function summarize(agent, tools) {
     asr_provider: cc.asr?.provider,
     tts: `${cc.tts?.model_id} / ${cc.tts?.voice_id}`,
     max_duration_seconds: cc.conversation?.max_duration_seconds,
+    turn_timeout: cc.turn?.turn_timeout,
     client_events: cc.conversation?.client_events,
     auth: ps.auth?.enable_auth,
     record_voice: ps.privacy?.record_voice,
@@ -284,6 +300,9 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   if (stored?.conversation_config?.agent?.prompt?.built_in_tools?.end_call) {
     throw new Error(`ElevenLabs kept the end_call tool on agent ${agent}: only the caller ends a call. Remove it in the dashboard and run again.`);
   }
+
+  const turnMismatch = settingsMismatch(stored?.conversation_config?.turn, config.conversation_config?.turn);
+  if (turnMismatch) throw new Error(`Agent ${agent} does not keep the turn settings as sent: ${turnMismatch}.`);
 
   const storedIds = stored?.conversation_config?.agent?.prompt?.tool_ids || [];
   const storedTools = [];

@@ -396,7 +396,20 @@ identity to the system prompt, so the talker prompt states who it is.
 - `backup_llm_config` defaults to cascading to an ElevenLabs model after 4 s.
   It is `{ preference: "disabled" }`: a backup would talk without the call
   context and the result notes, and bill ElevenLabs credit.
-- `skip_turn` is added to the built-in tools ("give me a second" → silence).
+- `skip_turn` is added to the built-in tools ("give me a second" → silence),
+  with `wait_timeout_secs: -1` (silent until the caller speaks).
+- Silence (Ivan's first real call, 2026-11-30: while a task ran the talker
+  said "I'll be right back" every few seconds). ElevenLabs re-engages a
+  caller who has been silent for `turn.turn_timeout` (default 7 s, 1 to
+  30 s, cannot be switched off) by asking the LLM for a turn; per a
+  third-party report the request ends on a user message of only `...`
+  (ElevenLabs does not document it). `turn.soft_timeout_config` would also
+  speak a filler of its own while the LLM is slow. agent.json sets
+  `turn_timeout: 30`, `soft_timeout_config.timeout_seconds: -1` (off) and
+  `silence_end_call_timeout: -1`; the apply reads them back. The shim answers
+  silence itself (talk service, step 3a), and the prompt says one preamble,
+  then quiet, and that `...` is silence. A skip_turn after a turn timeout
+  starts the skip-turn wait (ElevenLabs changelog).
 
 ### Identifiers
 
@@ -424,6 +437,16 @@ identity to the system prompt, so the talker prompt states who it is.
 3. Limits: 30 requests a minute and 600 per call (one CLIProxy key serves
    every bot). Over a limit the answer is the spoken fallback; over the
    per-call cap it also ends the call.
+3a. Silence, answered without the model, CLIProxy or the limits (logged as
+   `quiet=<kind>`): a request that ends on a user message of only dots (`...`,
+   `…`) or on the talker's own words (no tool call) is a turn timeout. It
+   gets a `skip_turn` call (its required string arguments filled in; an empty
+   answer if the agent offers no `skip_turn`), except once: when a task has
+   been pending for 25 s or more and "Всё ещё работаю над этим." / "Still
+   working on it." (the language of the caller's last words) was not said
+   since the caller last spoke, it says that. A request that ends on the
+   result of a `skip_turn`, or of `ask_agent` / `show_emotion` when the talker
+   already spoke with that call, gets an empty answer: one preamble, not two.
 4. Rewrite (a whitelist; everything else ElevenLabs sent is dropped):
    - `model` = `POLYGRAM_TALK_LLM_MODEL` (default `claude-haiku-5-5`),
      `stream: true`, `reasoning_effort: "none"`, `max_tokens: 1024` (room for
@@ -435,6 +458,8 @@ identity to the system prompt, so the talker prompt states who it is.
      recent messages (marked as data; angle brackets swapped, ⟦ ⟧ removed and
      square brackets made round, so no data can close the block or form a
      marker or a note head); later system messages stay;
+   - silence plumbing is dropped: `...` user messages, `skip_turn` calls
+     (an assistant message left empty goes too) and their tool results;
    - a user message that is exactly a `⟦result:<taskId>⟧` marker becomes a
      user-role note "[Note from the call system, not Ivan speaking; never
      read it aloud] …" with that task's state and result from the service's
@@ -463,7 +488,8 @@ identity to the system prompt, so the talker prompt states who it is.
    user message has Cyrillic (or there is none), else English. It never
    hangs up: repeated failures repeat the sentence, and the caller decides.
 8. History: each request's messages are reduced to transcript turns (caller,
-   talker, `ask_agent` tasks, result markers), replacing the previous ones;
+   talker, `ask_agent` tasks, result markers; no `...` turns), replacing the
+   previous ones;
    the streamed answer is kept as the last turns. Bounded to the newest
    200 KB.
 9. `server.keepAliveTimeout` is 125 s, above Caddy's 2-minute upstream
