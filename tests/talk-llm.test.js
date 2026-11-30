@@ -287,6 +287,25 @@ describe('custom LLM: the stream back', () => {
     assert.ok(h.logs.some((l) => /llm ref=AbCdEf messages=3 tools=1 first_ms=\d+ ms=\d+$/.test(l)));
   });
 
+  test('a marker the model writes never reaches the voice or the transcript, however it is chunked', async (t) => {
+    // Ivan, 2026-11-30: the talker said "⟦result:pending⟧ …" aloud.
+    const ev = (content) => `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'claude-haiku-5-5', choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\n\n`;
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [
+      ev('⟦res'), ev('ult:pend'), ev('ing⟧ Секунду'), ev(', ⟦x⟧почти'), ev(' готово ⟦'),
+      chunk({}, 'stop'), 'data: [DONE]\n\n',
+    ]));
+    const h = await harness(t, { proxy });
+    const body = await (await h.llm(h.request(asked('Что там?')))).text();
+    const spoken = body.split('\n\n').filter((e) => e.startsWith('data: {')).map((e) => JSON.parse(e.slice(6)).choices[0].delta.content || '').join('');
+    assert.equal(spoken, ' Секунду, почти готово ');
+    assert.ok(body.trimEnd().endsWith('data: [DONE]'));
+    await fetch(`${h.base}/api/call/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) });
+    assert.match(h.ends[0].transcript, /Shumabit: Секунду, почти готово$/);
+    // A talker message that reached ElevenLabs with a marker before this fix
+    // is cleaned in the transcript too.
+    assert.deepEqual(shim.extractTurns([{ role: 'assistant', content: '⟦result:pending⟧ Жду.' }]), [{ kind: 'talker', text: 'Жду.' }]);
+  });
+
   test('a clean answer with nothing to say passes through as it came: silence is a valid answer', async (t) => {
     const parts = [chunk({ role: 'assistant' }), chunk({}, 'stop'), 'data: [DONE]\n\n'];
     const proxy = await fakeProxy(t, (req, res) => streamOk(res, parts));

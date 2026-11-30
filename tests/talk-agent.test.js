@@ -100,7 +100,7 @@ describe('voice-call/agent.json', () => {
     // The tool description is read by the model too: "keep talking" asked
     // it to fill the wait.
     assert.doesNotMatch(tool.tool_config.description, /keep talking/);
-    assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until the result arrives/);
+    assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until its result comes back/);
   });
 
   test('Ivan\'s name is stressed on its second syllable: the greeting and the prompt write Ива́н, and the voice reads every case form so', () => {
@@ -111,6 +111,15 @@ describe('voice-call/agent.json', () => {
     assert.ok(cc.agent.prompt.prompt.includes(`In Russian, write Ivan's name with its stress mark: Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
     const forms = ['Иван', 'Ивана', 'Ивану', 'Иваном', 'Иване'];
     assert.deepEqual(pronunciation, { rules: forms.map((form) => ({ string_to_replace: form, type: 'alias', alias: `Ива${STRESS}${form.slice(3)}` })) });
+  });
+
+  test('no internal marker is model-visible: the talker cannot learn to say one', () => {
+    // Ivan, 2026-11-30: the talker said "⟦result:pending⟧" aloud, copying the
+    // marker form the ask_agent description taught it. The page's result
+    // marker is replaced by a note before the model sees it; nothing the
+    // model reads shows the form.
+    const visible = JSON.stringify([cc.agent.prompt.prompt, cc.agent.first_message, cc.language_presets, tool, emotionTool]);
+    assert.doesNotMatch(visible, /⟦|⟧|result:</);
   });
 
   test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {

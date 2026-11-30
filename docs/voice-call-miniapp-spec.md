@@ -487,7 +487,11 @@ identity to the system prompt, so the talker prompt states who it is.
    not plain-http loopback, or a malformed file → fallback, nothing sent).
    Redirects refused; upstream error bodies are never read into logs.
 6. Stream: relayed event by event, each event unchanged, held only until
-   the first event carrying `content` or a non-empty `tool_calls`. Only whole
+   the first event carrying `content` or a non-empty `tool_calls`. The one
+   change: anything in ⟦ ⟧ the model writes is cut out of its text, across
+   chunks (a lone bracket too), so an internal marker is never spoken (Ivan's
+   call on 0.62.1: the talker said "⟦result:pending⟧", copying the form the
+   `ask_agent` description showed; no model-visible text shows it now). Only whole
    events are written, so a cut stream can still be closed cleanly. An upstream
    error, a refusal (`finish_reason: "content_filter"` or a `refusal` delta),
    a broken stream or 6 s without that first event → the spoken fallback
