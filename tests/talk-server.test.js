@@ -349,6 +349,24 @@ describe('call end and the transcript hand-over', () => {
     assert.deepEqual(h.calls.end, [{ callId: CALL_ID, transcript: '', reason: 'page-end' }]);
   });
 
+  test('the log says what ended a call on the page: End, a closing WebView, a lost session', async (t) => {
+    // Ivan's call on 0.62.1 ended at 51 s with "reason=page-end" and nothing
+    // more: End, a hidden window and a dropped session looked the same.
+    const h = await harness(t, { stub: false });
+    await h.start();
+    h.registry.get(CALL_ID).llm.total = 1;
+    await h.post('/api/call/end', { callId: CALL_ID, trigger: 'pagehide' });
+    assert.ok(h.logs.some((l) => /call end ref=AbCdEf reason=page-end trigger=pagehide tasks=0/.test(l)), h.logs.join('\n'));
+    assert.deepEqual(h.calls.end, [{ callId: CALL_ID, transcript: '', reason: 'page-end' }], 'the daemon\'s reason is unchanged');
+    // A trigger that is not a short word is not logged.
+    const g = await harness(t, { stub: false });
+    await g.start();
+    g.registry.get(CALL_ID).llm.total = 1;
+    await g.post('/api/call/end', { callId: CALL_ID, trigger: 'x y\nreason=forged' });
+    assert.ok(g.logs.some((l) => /call end ref=AbCdEf reason=page-end tasks=0/.test(l)));
+    assert.ok(!g.logs.some((l) => /forged/.test(l)));
+  });
+
   test('a call the page ended before it ever talked is not-started, so its link works for the tap that follows', async (t) => {
     // The automatic start stands down to the orb when the WebView refuses
     // the microphone or audio before a tap; the start token is single-use.

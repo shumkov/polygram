@@ -345,9 +345,10 @@ On iOS and Android Telegram, in the enabled chat:
 4. Say goodbye: it says goodbye and keeps listening (only you end a call);
    press End. Nothing is posted to the chat; type a follow-up that needs
    the call ("the second one, in detail"): the agent has the transcript.
-5. Swipe down: the app must not close. Lock the screen or leave the app: the
-   call ends, and its transcript reaches the session within about two
-   minutes. Mute,
+5. Swipe down: the app must not close. On a phone, lock the screen or leave
+   the app: the call ends, and its transcript reaches the session within
+   about two minutes. On Telegram Desktop, switch windows or take a
+   screenshot: the call goes on. Mute,
    Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
    chat again." A call that stood down to the orb before it talked (a
@@ -370,7 +371,9 @@ code=AUTH headers=… scheme=…` (ElevenLabs' header did not carry the secret:
 the shape tells which header it used), `code=UPSTREAM_HTTP_<status>` /
 `UPSTREAM_TIMEOUT` / `UPSTREAM_REFUSAL` (CLIProxy; the caller heard the
 fallback sentence), `code=CLIPROXY_DISABLED` / `CLIPROXY_NOT_LOOPBACK`
-(its config file), `first_ms=` (first token), `call handed over` /
+(its config file), `first_ms=` (first token), `call end … trigger=` (what
+ended it on the page: `end-button`, `pagehide`, `hidden` or `deactivated`
+on a phone, `disconnected`, `gone`, a failed start), `call handed over` /
 `hand-over retry` / `hand-over failed` (the transcript).
 
 ## 7. Persona (optional)

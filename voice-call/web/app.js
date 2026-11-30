@@ -348,7 +348,7 @@
       return;
     }
     if (!mine()) {
-      api('api/call/end', { callId: started.callId }, { keepalive: true }).catch(() => {});
+      api('api/call/end', { callId: started.callId, trigger: 'superseded' }, { keepalive: true }).catch(() => {});
       return;
     }
     s.callId = started.callId;
@@ -363,15 +363,15 @@
       if (!mine()) return;
       // A refusal on the automatic start waits for the tap; a refusal after
       // the tap, and any other failure, ends the attempt with the reason.
-      if (!L.isPermissionError(e)) finish('Could not start the voice session. Try again.');
-      else if (auto) finish('', 'idle');
-      else finish(MIC_NEEDED);
+      if (!L.isPermissionError(e)) finish('Could not start the voice session. Try again.', undefined, 'start-failed');
+      else if (auto) finish('', 'idle', 'mic-blocked');
+      else finish(MIC_NEEDED, undefined, 'mic-denied');
       return;
     }
     if (!mine()) { stopStream(mic); return; }
     if (auto && !(await audioCanStart())) {
       stopStream(mic);
-      if (mine()) finish('', 'idle');
+      if (mine()) finish('', 'idle', 'audio-blocked');
       return;
     }
     if (!mine()) { stopStream(mic); return; }
@@ -385,12 +385,12 @@
         api('api/call/ping', { callId: s.callId }).catch((e) => {
           // The talk service no longer has the call (it restarted, or ended
           // the call): every further turn would go unanswered.
-          if (mine() && e && e.status === 404) finish('The call has ended.');
+          if (mine() && e && e.status === 404) finish('The call has ended.', undefined, 'gone');
         });
       }, PING_MS);
       render();
       // The user left while the session was connecting.
-      if (document.visibilityState === 'hidden') endCall();
+      if (document.visibilityState === 'hidden') leftApp('hidden');
     };
     let conversation;
     try {
@@ -404,7 +404,7 @@
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
         clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
         onConnect: goLive,
-        onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : ''); },
+        onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected'); },
         onError: (message) => { if (mine() && s.phase !== 'live') notice(String(message || 'Voice connection failed.')); },
         onModeChange: ({ mode }) => {
           if (!mine()) return;
@@ -427,7 +427,7 @@
       if (!mine()) return;
       // The microphone was already granted above, so this is the session
       // failing, whatever its message says.
-      finish('Could not start the voice session. Try again.');
+      finish('Could not start the voice session. Try again.', undefined, 'start-failed');
       return;
     }
     stopStream(mic);
@@ -437,8 +437,9 @@
   }
 
   // Ends the call. 'idle' instead of 'ended' is the automatic start
-  // standing down: the orb offers the start again.
-  function finish(message, phase) {
+  // standing down: the orb offers the start again. `trigger` says what ended
+  // it, for the talk service's log.
+  function finish(message, phase, trigger) {
     s.attempt += 1;
     const callId = s.callId;
     const conversation = s.conversation;
@@ -455,25 +456,31 @@
     s.phase = phase || 'ended';
     tg.confirmClose(false);
     if (conversation) conversation.endSession().catch(() => {});
-    if (callId) api('api/call/end', { callId }, { keepalive: true }).catch(() => {});
+    if (callId) api('api/call/end', { callId, trigger: trigger || 'page' }, { keepalive: true }).catch(() => {});
     notice(message || '');
     render();
   }
 
-  function endCall() {
-    if (s.phase === 'live' || s.phase === 'connecting') finish('');
+  function endCall(trigger) {
+    if (s.phase === 'live' || s.phase === 'connecting') finish('', undefined, trigger);
   }
 
-  // iOS cuts the microphone in the background: leaving the app ends a live
-  // call. While connecting, the microphone prompt may hide the page, so a
-  // hidden page is checked once the session is up instead (goLive).
-  const leftApp = () => { if (s.phase === 'live') endCall(); };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp(); });
-  window.addEventListener('pagehide', endCall);
-  tg.onEvent((type, data) => { if (type === 'visibility_changed' && data && data.is_visible === false) leftApp(); });
+  // A phone takes the microphone from an app in the background: leaving
+  // Telegram there ends a live call. On Desktop the Mini App is a panel
+  // whose focus and visibility change while the microphone keeps working,
+  // so only End or a closing WebView ends it (L.endsWhenHidden). While
+  // connecting, the microphone prompt may hide the page, so a hidden page is
+  // checked once the session is up instead (goLive).
+  const leftApp = (trigger) => { if (s.phase === 'live' && L.endsWhenHidden(launch.platform)) endCall(trigger); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); });
+  window.addEventListener('pagehide', () => endCall('pagehide'));
+  tg.onEvent((type, data) => {
+    if (type === 'visibility_changed' && data && data.is_visible === false) leftApp('hidden');
+    else if (type === 'deactivated') leftApp('deactivated');
+  });
 
   el.orbButton.addEventListener('click', () => startCall());
-  el.end.addEventListener('click', endCall);
+  el.end.addEventListener('click', () => endCall('end-button'));
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;

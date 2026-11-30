@@ -30,7 +30,20 @@
     if (initData) {
       try { startToken = new URLSearchParams(initData).get('start_param') || ''; } catch (e) { startToken = ''; }
     }
-    return { initData, startToken };
+    return { initData, startToken, platform: (hashParams.get('tgWebAppPlatform') || '').toLowerCase() };
+  }
+
+  /**
+   * Whether leaving Telegram (the page hidden, Telegram's visibility_changed
+   * or deactivated) ends the call on this platform. On a phone the system
+   * takes the microphone from an app in the background, so the call is
+   * over. On Desktop and the web clients the Mini App is a panel whose
+   * focus and visibility change with screenshots and window switches while
+   * the microphone keeps working: there only End or a closing WebView ends
+   * it. An unknown platform counts as Desktop.
+   */
+  function endsWhenHidden(platform) {
+    return platform === 'ios' || platform === 'android' || platform === 'android_x';
   }
 
   /** Caption text without result markers; '' when nothing is left to show. */
@@ -191,7 +204,7 @@
   }
 
   return {
-    parseLaunch, captionText, resultMarker, canDeliver, isSpeech,
+    parseLaunch, endsWhenHidden, captionText, resultMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
     QUIET_MS, THINKING_TIMEOUT_MS,

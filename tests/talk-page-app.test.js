@@ -164,12 +164,14 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     },
   };
 
+  const docListeners = {};
+  const winListeners = {};
   const document = {
     visibilityState: 'visible',
     baseURI: 'https://chat.example/talk/',
     getElementById: (id) => elements.get(id) || null,
     createElement: (tag) => new FakeElement(tag),
-    addEventListener() {},
+    addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
   };
 
   const sandbox = {
@@ -196,7 +198,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
     AudioContext: FakeAudioContext,
     ElevenLabsClient,
-    addEventListener() {},
+    addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
   };
   sandbox.window = sandbox;
   sandbox.self = sandbox;
@@ -215,6 +217,11 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       return on.length === 1 ? on[0].src : on.map((img) => img.src);
     },
     runTimers: () => { for (const timer of timers.splice(0)) timer.fn?.(); },
+    // The page going to the background, the WebView closing, a Telegram event.
+    hide: () => { document.visibilityState = 'hidden'; for (const fn of docListeners.visibilitychange || []) fn({}); },
+    pagehide: () => { for (const fn of winListeners.pagehide || []) fn({}); },
+    telegram: (type, data) => sandbox.Telegram.WebView.receiveEvent(type, data),
+    ends: () => requests.filter((r) => r.url === 'api/call/end').map((r) => r.body),
     releasePersona: () => releasePersona(),
     // Runs animation frames 16 ms apart.
     runFrames: (n) => { for (let i = 0; i < n; i += 1) { clock += 16; for (const fn of frames.splice(0)) fn(clock); } },
@@ -256,7 +263,7 @@ describe('voice call page: automatic start', () => {
     assert.equal(page.el('notice').hidden, true, 'a WebView that wants a tap is not reported as an error');
     // The call the talk service opened for the automatic start is closed.
     assert.deepEqual(page.paths(), ['api/call/start', 'api/call/end']);
-    assert.deepEqual(page.requests[1].body, { callId: 'call-1' });
+    assert.deepEqual(page.requests[1].body, { callId: 'call-1', trigger: 'mic-blocked' });
     await settle();
     assert.equal(page.micCalls.length, 1, 'nothing retries by itself');
 
@@ -318,6 +325,61 @@ describe('voice call page: automatic start', () => {
     assert.deepEqual(page.paths(), []);
     assert.equal(page.micCalls.length, 0);
     assert.match(page.el('notice').textContent, /Open this from Telegram/);
+  });
+});
+
+describe('voice call page: what ends a call', () => {
+  // Ivan's call on 0.62.1 from Telegram Desktop on macOS: the page ended the
+  // call at 51 s with no End press. The Mini App is a panel there; focus and
+  // visibility change with screenshots and window switches while the
+  // microphone keeps working.
+  const opened = (platform) => openPage({ hash: `${TELEGRAM_HASH}&tgWebAppPlatform=${platform}` });
+
+  test('on Desktop, hiding or leaving the window does not end the call; End does, and says so', async () => {
+    for (const platform of ['macos', 'tdesktop', 'weba', 'unknownclient']) {
+      const page = opened(platform);
+      await settle();
+      page.hide();
+      page.telegram('visibility_changed', { is_visible: false });
+      page.telegram('deactivated', {});
+      await settle();
+      assert.deepEqual(page.ends(), [], platform);
+      assert.equal(page.el('state').textContent, 'Listening', platform);
+      page.el('end').click();
+      await settle();
+      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }], platform);
+    }
+  });
+
+  test('a closing WebView ends the call everywhere', async () => {
+    const page = opened('macos');
+    await settle();
+    page.pagehide();
+    await settle();
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'pagehide' }]);
+  });
+
+  test('on a phone, leaving Telegram ends the call: the microphone goes with it', async () => {
+    for (const [platform, leave, trigger] of [
+      ['ios', (p) => p.hide(), 'hidden'],
+      ['android', (p) => p.telegram('visibility_changed', { is_visible: false }), 'hidden'],
+      ['ios', (p) => p.telegram('deactivated', {}), 'deactivated'],
+    ]) {
+      const page = opened(platform);
+      await settle();
+      leave(page);
+      await settle();
+      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger }], platform);
+    }
+  });
+
+  test('a lost session or a call the service dropped ends with its reason', async () => {
+    const page = opened('macos');
+    await settle();
+    page.sessions[0].onDisconnect({ reason: 'error' });
+    await settle();
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'disconnected' }]);
+    assert.equal(page.el('notice').textContent, 'The connection was lost.');
   });
 });
 

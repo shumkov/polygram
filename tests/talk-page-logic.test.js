@@ -20,15 +20,21 @@ describe('Mini App launch parameters', () => {
     const out = L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppVersion=8.0&tgWebAppPlatform=ios`);
     assert.equal(out.initData, initData);
     assert.equal(out.startToken, 'TOKEN_A');
+    assert.equal(out.platform, 'ios');
+  });
+
+  test('only a phone ends the call when Telegram goes to the background', () => {
+    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.endsWhenHidden(platform), true, platform);
+    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', '']) assert.equal(L.endsWhenHidden(platform), false, platform);
   });
 
   test('without start_param in initData there is no token: the daemon would refuse the call', () => {
     const initData = 'user=%7B%22id%22%3A42%7D&auth_date=1&hash=ab';
-    assert.deepEqual(L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}`), { initData, startToken: '' });
+    assert.deepEqual(L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}`), { initData, startToken: '', platform: '' });
   });
 
   test('outside Telegram there is no initData', () => {
-    assert.deepEqual(L.parseLaunch(''), { initData: '', startToken: '' });
+    assert.deepEqual(L.parseLaunch(''), { initData: '', startToken: '', platform: '' });
   });
 });
 
@@ -256,7 +262,7 @@ describe('page files', () => {
     const finish = app.slice(app.indexOf('function finish('), app.indexOf('function endCall('));
     assert.match(finish, /s\.attempt \+= 1;/);
     assert.match(app, /const attempt = \+\+s\.attempt;/);
-    assert.match(app, /if \(!mine\(\)\) \{\n\s+api\('api\/call\/end', \{ callId: started\.callId \}/);
+    assert.match(app, /if \(!mine\(\)\) \{\n\s+api\('api\/call\/end', \{ callId: started\.callId, trigger: 'superseded' \}/);
     assert.match(app, /if \(!mine\(\)\) \{ conversation\.endSession\(\)/);
     const poll = app.slice(app.indexOf('async function poll('), app.indexOf('function deliverReadyResult('));
     assert.match(poll, /if \(s\.attempt !== attempt\) return;/);
@@ -272,7 +278,7 @@ describe('page files', () => {
   test('a heartbeat the talk service answers 404 ends the call on the page', () => {
     // After a talk-service restart or its own end of the call, every further
     // turn would go unanswered while the page still looked live.
-    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\('The call has ended\.'\)/);
+    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\('The call has ended\.', undefined, 'gone'\)/);
     assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);
     assert.match(app, /connectionType: 'webrtc'/);
   });

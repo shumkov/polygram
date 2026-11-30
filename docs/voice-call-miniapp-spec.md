@@ -46,8 +46,13 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
 - After the call the agent session has the transcript, so Ivan can continue
   in text. Nothing is posted to the chat at the end: a long call's transcript
   is too long to read there.
-- The page disables Telegram's swipe-to-close and keeps the screen awake;
-  leaving the app ends the call (iOS cuts the mic in the background).
+- The page disables Telegram's swipe-to-close and keeps the screen awake.
+  On a phone (`tgWebAppPlatform` ios/android) leaving Telegram ends the
+  call (the system cuts the mic in the background). On Desktop and the web
+  clients the Mini App is a panel whose focus and visibility change with
+  screenshots and window switches while the mic keeps working, so only End
+  or a closing WebView (`pagehide`) ends it (Ivan's call on 0.62.1 from
+  Telegram Desktop on macOS ended at 51 s without End).
 
 ## Architecture
 
@@ -530,7 +535,9 @@ tools it forwards in case the agent still carries it.
 
 **Heartbeat and the end of a call.** While live the page posts
 `/api/call/ping` every 30 s. A call ends on the page's `/api/call/end` (the
-End button, leaving the app), two minutes without any request for that
+End button, a closing WebView, leaving the app on a phone, a lost session;
+the page sends its `trigger` and the talk log shows it as `trigger=`),
+two minutes without any request for that
 call, 60 minutes, the per-call cap (after 10 s, so the sentence saying so is
 spoken), a newer call of the same caller (`call_validate` returns the call
 keys it ended), the registry's eviction, or service stop (open
