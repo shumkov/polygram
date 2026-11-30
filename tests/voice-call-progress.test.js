@@ -61,6 +61,13 @@ test('the daemon feeds progress from the reactions\' own events, wired before pm
     const at = src.indexOf(hook);
     assert.ok(at > 0 && at < pmAt, `${hook} is set before the process manager spreads the callbacks`);
   }
-  assert.match(src, /noteCallActivity\(sessionKey, \{ tool: toolName \}\);\n\s+return reactToToolUse\(sessionKey, toolName, entry\);/);
-  assert.match(src, /voiceCallService\?\.noteActivity\(sessionKey, activity\)/);
+  assert.match(src, /noteCallActivity\(sessionKey, \{ tool: toolName \}, entry\);\n\s+return reactToToolUse\(sessionKey, toolName, entry\);/);
+  // Only the head turn's own job request: a person's turn has no voice-call origin.
+  assert.match(src, /const requestId = entry\?\.pendingQueue\?\.\[0\]\?\.context\?\.origin\?\.requestId;\n\s+if \(typeof requestId !== 'string' \|\| !requestId\.startsWith\('voice-call:'\)\) return;/);
+  assert.match(src, /voiceCallService\?\.noteActivity\(sessionKey, \{ \.\.\.activity, requestId \}\)/);
+});
+
+test('a job turn carries its request id in its dispatch origin, which is how its activity finds the task', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'lib', 'external-jobs', 'runtime.js'), 'utf8');
+  assert.match(src, /origin: \{ kind: 'external-event', eventId: job\.id, requestId: job\.requestId, routeId: job\.routeId \}/);
 });

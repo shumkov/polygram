@@ -4580,18 +4580,22 @@ async function main() {
 
   // A voice call's task shows the caller what its turn is doing (its
   // progress in call_status), from the same events as the status reactions.
-  // Late-bound: the voice call service is created after pm.
-  const noteCallActivity = (sessionKey, activity) => {
-    try { voiceCallService?.noteActivity(sessionKey, activity); } catch (err) { console.error(`[voice-call] activity record failed: ${err.message}`); }
+  // The event belongs to the session's head turn; its dispatch origin names
+  // the job request it runs, so only a task's own turn counts (CLI and Codex
+  // alike). Late-bound: the voice call service is created after pm.
+  const noteCallActivity = (sessionKey, activity, entry) => {
+    const requestId = entry?.pendingQueue?.[0]?.context?.origin?.requestId;
+    if (typeof requestId !== 'string' || !requestId.startsWith('voice-call:')) return;
+    try { voiceCallService?.noteActivity(sessionKey, { ...activity, requestId }); } catch (err) { console.error(`[voice-call] activity record failed: ${err.message}`); }
   };
   const reactToToolUse = sdkCallbacks.onToolUse;
   sdkCallbacks.onToolUse = (sessionKey, toolName, entry) => {
-    noteCallActivity(sessionKey, { tool: toolName });
+    noteCallActivity(sessionKey, { tool: toolName }, entry);
     return reactToToolUse(sessionKey, toolName, entry);
   };
   const streamChunk = sdkCallbacks.onStreamChunk;
   sdkCallbacks.onStreamChunk = (sessionKey, partial, entry) => {
-    noteCallActivity(sessionKey, { writing: true });
+    noteCallActivity(sessionKey, { writing: true }, entry);
     return streamChunk(sessionKey, partial, entry);
   };
 
