@@ -376,6 +376,50 @@ page now shows what is happening, as Telegram's status reactions do.
   ids of its own). Between polls the page counts the seconds itself. The
   task chip shows the progress under its label ("Reading files · 12 s").
 
+### 9. Silence end
+
+A forgotten call must not run for an hour (Ivan, 2026-11-30). A call ends by
+itself after 10 minutes of silence: no words from the caller, no speech from
+the talker and no task pending. It is a system timeout on both engines; the
+talker still never ends a call or says goodbye.
+
+- **Detected in the talk service**, the same way for both engines. A call
+  keeps the time it was last heard (`heardAt`, from its start), moved by:
+  - the caller's words: on ElevenLabs a custom-LLM request with a new caller
+    turn (silence and result markers are not turns); on GPT-Live a
+    non-empty input transcript delta;
+  - the talker's speech: on ElevenLabs an answer streamed with text; on
+    GPT-Live a non-empty output transcript delta;
+  - a task's result: a task settling (done, failed or lost), and on
+    GPT-Live its result acknowledged as delivered.
+  Room noise without words moves nothing: only transcripts count, never
+  audio levels, and the page's heartbeat keeps a call open but does not
+  make it heard. ElevenLabs' turn-timeout requests (no new caller turn) do
+  not count either; the shim answers them silently unless a task is
+  pending.
+- **A pending task blocks the timeout** (the 60-minute cap still applies);
+  its settling restarts the 10 minutes.
+- **End path:** the registry's sweep (every 15 s) ends the call with reason
+  `silence`, the normal end: a GPT-Live session is closed, the transcript
+  is handed over, and the log says `reason=silence`. The page learns it
+  from its heartbeat (or its peer check on GPT-Live): the talk service
+  remembers why a call ended for 15 minutes and answers the page's ping
+  for that call with `{ error: "ended", reason: "silence", minutes }`. The
+  page says "Call ended: 10 minutes of silence." and ends its session,
+  which stops the microphone.
+- **Chat line:** for this reason only, the daemon's `call_end` posts one
+  line in the call's chat (its topic, if any): "Call ended after 10
+  minutes of silence." No transcript and nothing else; not for the End
+  button or any other end. Posted once, on the call's first end (a
+  retried hand-over does not post again); a failed post is logged and does
+  not hold the hand-over.
+- **Setting:** `voiceCallSilenceEndS`, per chat, then bot, then
+  `defaults`; default 600; 0 turns it off; otherwise a whole number of
+  seconds from 60 to 3600. A value set but not understood refuses the call
+  (`VOICE_CALL_NOT_CONFIGURED`), as the other voice-call settings do. The
+  daemon resolves it in `call_validate`; the minutes in the page's message
+  and the chat line follow it.
+
 ## Failure modes
 
 | Failure | Behaviour |
