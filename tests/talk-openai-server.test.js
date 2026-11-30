@@ -170,6 +170,18 @@ describe('starting a GPT-Live call', () => {
     assert.ok(h.logs.some((l) => /openai connect ref=AbCdEf data_channel=1/.test(l)));
   });
 
+  test('a call gets two session creates at most (the offer and its data-channel retry); a third is 429 and reaches no API', async (t) => {
+    // Each create bills 15 s up front, so a page stuck in a retry loop
+    // must not keep creating sessions.
+    const h = await harness(t);
+    await h.start();
+    h.live.respond = () => new Response('{}', { status: 503 });
+    assert.equal((await h.connect()).status, 502);
+    assert.equal((await h.connect()).status, 502);
+    assert.deepEqual(await h.connect(), { status: 429, body: { error: 'too-many-attempts' } });
+    assert.equal(h.live.sessions.length, 2);
+  });
+
   test('Live down is voice-unavailable; ending that call gives its link back (not-started)', async (t) => {
     const h = await harness(t);
     await h.start();
