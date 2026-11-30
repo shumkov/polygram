@@ -181,6 +181,24 @@ describe('results at a pause', () => {
     assert.equal(appends(f).length, 1);
   });
 
+  test('Ivan\'s voice on the reflected input audio holds a result before any transcript of it arrives; his silence does not', async () => {
+    // Transcript deltas lag the speech, so a result could start over the
+    // first words of a new sentence.
+    const f = fixture();
+    await withResult(f);
+    for (let i = 0; i < 10; i += 1) {
+      f.emit({ type: 'session.input_audio.append', audio: VOICED });
+      await f.clock.advance(250);
+    }
+    assert.equal(appends(f).length, 0);
+    for (let i = 0; i < 4; i += 1) {
+      f.emit({ type: 'session.input_audio.append', audio: SILENT });
+      await f.clock.advance(250);
+    }
+    assert.equal(appends(f).length, 1);
+    assert.ok(f.logs.some((m) => /result sent .*id=t1 .*waited_ms=\d+/.test(m)), f.logs.join('\n'));
+  });
+
   test('never while the model is speaking: voiced output audio or output transcript holds it, silence does not', async () => {
     const f = fixture();
     await withResult(f);

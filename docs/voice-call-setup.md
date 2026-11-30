@@ -501,7 +501,9 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    `openai connect … data_channel=0` (an offer without a data channel was
    accepted; `connect failed … code=OPENAI_REJECTED … data_channel=0`
    followed by `data_channel=1` means Live wanted one), `openai task …
-   queued`, `openai result sent`/`delivered`, and at the end
+   queued`, `openai result sent … waited_ms=<how long it waited for a pause>`/`delivered`
+   (a result that waits long while you are quiet means room noise reads as
+   speech), and at the end
    `openai session end … reason=close_requested s=<billed seconds>`.
 
 Cost: $0.05 a minute active, $0.02 on standby, billed per second to the
