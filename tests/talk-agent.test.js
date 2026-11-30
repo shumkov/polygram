@@ -32,12 +32,15 @@ describe('voice-call/agent.json', () => {
   const cc = agent.conversation_config;
   const ps = agent.platform_settings;
 
-  test('the talker is the talk service\'s custom LLM; voice George on Flash v2.5', () => {
+  test('the talker is the talk service\'s custom LLM; voice George on Eleven v4 Turbo', () => {
     assert.equal(cc.agent.prompt.llm, 'custom-llm');
     assert.deepEqual(cc.agent.prompt.custom_llm, {
       url: 'https://chat.umi.store/talk/llm/v1', model_id: 'claude-haiku-5-5', api_type: 'chat_completions',
     }, 'the secret reference is added by the apply script, never kept in the repo');
-    assert.deepEqual(cc.tts, { model_id: 'eleven_flash_v2_5', voice_id: 'JBFqnCBsd6RMkjVDRZzb' });
+    // Ivan, 2026-11-30: v4 Turbo, ElevenLabs' model for live agents (about
+    // 150 ms to first speech, Russian among its languages), in place of
+    // Flash v2.5.
+    assert.deepEqual(cc.tts, { model_id: 'eleven_v4_turbo', voice_id: 'JBFqnCBsd6RMkjVDRZzb' });
     assert.equal(cc.asr.provider, 'scribe_realtime');
   });
 
@@ -121,11 +124,11 @@ describe('voice-call/agent.json', () => {
   test('an English primary language would need an English-only TTS model', () => {
     // ElevenLabs refuses an agent whose primary language is English with a
     // multilingual TTS model (HTTP 400 "English Agents must use turbo or
-    // flash v2", seen on the first real apply, 2026-11-29). Russian needs the
-    // multilingual Flash v2.5, so English can only be a preset.
+    // flash v2", seen on the first real apply with Flash v2.5, 2026-11-29).
+    // The voice must speak Russian, so English can only be a preset.
     const englishOnly = ['eleven_turbo_v2', 'eleven_flash_v2'];
     if (cc.agent.language === 'en') assert.ok(englishOnly.includes(cc.tts.model_id), cc.tts.model_id);
-    assert.equal(cc.tts.model_id, 'eleven_flash_v2_5');
+    assert.ok(!englishOnly.includes(cc.tts.model_id), cc.tts.model_id);
     assert.notEqual(cc.agent.language, 'en');
   });
 
@@ -468,6 +471,20 @@ describe('talk-agent-apply', () => {
       return keeps.fetchImpl(url, init);
     };
     await assert.rejects(applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, agentId: live, request: createClient({ apiKey: KEY, fetchImpl }) }), /kept the end_call tool on agent agent_2501m8j0xgpbfnybz201zy9f9kys: only the caller ends a call/);
+  });
+
+  test('an agent stored with another TTS model or voice fails the apply', async () => {
+    // ElevenLabs may keep an older model rather than refuse the new one; the
+    // run must say so, not report success.
+    await assert.rejects(
+      run(fakeApi({ alterStored: (a) => { a.conversation_config.tts.model_id = 'eleven_flash_v2_5'; } })),
+      /Agent agent_new0000000001 does not keep the voice as sent: model_id eleven_flash_v2_5 \(expected eleven_v4_turbo\)/,
+    );
+    await assert.rejects(
+      run(fakeApi({ alterStored: (a) => { a.conversation_config.tts.voice_id = 'cjVigY5qzO86Huf0OWal'; } })),
+      /does not keep the voice as sent: voice_id cjVigY5qzO86Huf0OWal \(expected JBFqnCBsd6RMkjVDRZzb\)/,
+    );
+    assert.equal((await run(fakeApi())).summary.tts, 'eleven_v4_turbo / JBFqnCBsd6RMkjVDRZzb');
   });
 
   test('an agent stored with other turn settings fails the apply: the talker would fill silences again', async () => {

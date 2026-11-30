@@ -105,6 +105,7 @@ and the agent reads with the dictionary's new version, which holds the rules
 as sent. It prints what ElevenLabs stored: check `auth: true`, `turn_timeout: 30`,
 `record_voice: false`, `custom_llm_extra_body: true`, `llm: custom-llm`,
 `custom_llm: https://chat.umi.store/talk/llm/v1`, `custom_llm_secret`,
+`tts: eleven_v4_turbo / JBFqnCBsd6RMkjVDRZzb`,
 `backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
 `built_in_tools` with `skip_turn`, `tools` (`ask_agent` and
 `show_emotion`), `client_events` with `client_tool_call`,
@@ -116,10 +117,17 @@ the agent step fails after the tools were created, the message names their
 ids: pass them on the next run as `--tool-id ask_agent=<id> --tool-id
 show_emotion=<id>`.
 
+Voice: George (`JBFqnCBsd6RMkjVDRZzb`) on `eleven_v4_turbo`, ElevenLabs'
+model for live agents (about 150 ms to first speech; Russian is among its
+languages); it replaced `eleven_flash_v2_5`. The read-back fails unless
+ElevenLabs stored that model and voice. If ElevenLabs refuses v4 Turbo for
+this agent, set `tts.model_id` back to `eleven_flash_v2_5` (and the test in
+`tests/talk-agent.test.js` with it) and run the apply again.
+
 Language rule: an agent whose primary language is English must use an
 English-only TTS model (`eleven_turbo_v2` or `eleven_flash_v2`); with the
 multilingual `eleven_flash_v2_5` ElevenLabs refuses it with HTTP 400
-"English Agents must use turbo or flash v2". Russian needs the multilingual
+"English Agents must use turbo or flash v2". Russian needs a multilingual
 model, so the agent's primary language is Russian (greeting "Привет, Ива́н,
 слушаю.") and English is a language preset with its own greeting;
 `language_detection` switches between them mid-call. Keep it that way when

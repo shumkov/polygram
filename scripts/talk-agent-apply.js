@@ -45,7 +45,8 @@
  *      its name that does not wait for a response, the agent's custom LLM
  *      is the URL from agent.json with that secret, and the turn settings
  *      are agent.json's (a shorter turn timeout or a soft-timeout filler
- *      makes the talker fill every silence), and the agent reads with the
+ *      makes the talker fill every silence), the TTS model and voice are
+ *      agent.json's, and the agent reads with the
  *      dictionary's new version, which holds the rules as sent.
  *      client_tool_call is
  *      added to the client events when missing (the server's other defaults
@@ -368,6 +369,10 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
 
   const turnMismatch = settingsMismatch(stored?.conversation_config?.turn, config.conversation_config?.turn);
   if (turnMismatch) throw new Error(`Agent ${agent} does not keep the turn settings as sent: ${turnMismatch}.`);
+  // A model ElevenLabs does not take for this agent may be kept as it was
+  // rather than refused.
+  const voiceMismatch = settingsMismatch(stored?.conversation_config?.tts, config.conversation_config?.tts);
+  if (voiceMismatch) throw new Error(`Agent ${agent} does not keep the voice as sent: ${voiceMismatch}.`);
 
   const storedIds = stored?.conversation_config?.agent?.prompt?.tool_ids || [];
   const storedTools = [];

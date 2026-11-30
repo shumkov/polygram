@@ -54,7 +54,7 @@
       "provider": "scribe_realtime"
     },
     "tts": {
-      "model_id": "eleven_flash_v2_5",
+      "model_id": "eleven_v4_turbo",
       "voice_id": "JBFqnCBsd6RMkjVDRZzb"
     },
     "conversation": {

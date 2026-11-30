@@ -55,7 +55,7 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
 Telegram Mini App (https://chat.umi.store/talk/, static page)
   ├─ @elevenlabs/client (WebRTC): mic, VAD, turns, barge-in, echo, playback
   │     └─ private agent "Shumabit talker" (ElevenLabs)
-  │           ASR Scribe realtime · TTS Flash v2.5 George · language_detection
+  │           ASR Scribe realtime · TTS v4 Turbo George · language_detection
   │           custom LLM ──► talk service /llm/v1/chat/completions
   └─ page ⇄ talk service: start call, ask_agent, task status
 
@@ -219,7 +219,8 @@ result capture, transcript delivery
 
 ### 5. ElevenLabs setup
 
-- Private agent (auth on), TTS Flash v2.5 George, Russian primary + English
+- Private agent (auth on), TTS Eleven v4 Turbo George (was Flash v2.5 until
+  Ivan's first real call; the apply reads the model back), Russian primary + English
   preset with `language_detection` (an English primary language would need an
   English-only TTS model: ElevenLabs answers 400 "English Agents must use
   turbo or flash v2"), `max_duration_seconds` 3600,
