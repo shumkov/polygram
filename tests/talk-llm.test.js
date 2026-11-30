@@ -527,14 +527,21 @@ describe('custom LLM: silence is answered without the model', () => {
     const still = await say(first);
     assert.equal(spoken(still), 'Всё ещё работаю над этим.');
     assert.equal(still.at(-1).choices[0].finish_reason, 'stop');
-    // Said once: the next silence is skipped, also when the sentence was cut short.
+    // Once per task: not again after the caller asked and was answered.
     clock += 30_000;
     assert.ok(skipped(await say([...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: '...' }])));
-    assert.ok(skipped(await say([...first, { role: 'assistant', content: 'Всё ещё' }, { role: 'user', content: '...' }])));
-    // In English after an English question.
-    assert.equal(spoken(await say([...handedOver('How many orders this week?', 'Let me check.'), { role: 'user', content: '...' }])), 'Still working on it.');
+    const asked = [...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: 'Ну что там?' }, { role: 'assistant', content: 'Ещё в процессе.' }, { role: 'user', content: '...' }];
+    assert.ok(skipped(await say(asked)));
+    // A second task gets its own, in English after an English question.
+    assert.deepEqual(await post('/api/task', { callId: CALL_ID, task: 'List the unpaid orders' }), { taskId: 't2' });
+    clock += 30_000;
+    const english = [...handedOver('How many orders this week?', 'Let me check.'), { role: 'user', content: '...' }];
+    assert.equal(spoken(await say(english)), 'Still working on it.');
+    assert.ok(skipped(await say(english)));
     // A finished task is no reason to speak.
-    await post('/api/task/status', { callId: CALL_ID, taskId: 't1' });
+    assert.deepEqual(await post('/api/task', { callId: CALL_ID, task: 'Who paid last' }), { taskId: 't3' });
+    clock += 30_000;
+    await post('/api/task/status', { callId: CALL_ID, taskId: 't3' });
     assert.ok(skipped(await say(first)));
     assert.equal(proxy.seen.length, 0);
     assert.ok(h.logs.some((l) => /quiet=still-working/.test(l)));
