@@ -93,7 +93,7 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'silenceEndS', 'superseded']);
     assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(out.chatLabel, 'Ivan DM');
@@ -420,6 +420,40 @@ describe('/talk start link', () => {
         // Fixed, the same link still opens its call.
         f.config.chats[DM].voiceCallEngine = 'elevenlabs';
         assert.equal(f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }).engine, 'elevenlabs');
+      }
+    });
+  });
+
+  describe('silence end', () => {
+    // A forgotten call ends by itself after voiceCallSilenceEndS of silence;
+    // the talk service needs the chat's value with the call.
+    let tick = 0;
+    const openCall = (f) => {
+      f.setNow(NOW + (tick += 1000));
+      const startToken = f.token(DM);
+      return f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    };
+
+    test('ten minutes by default; the chat wins over the bot, the bot over defaults; 0 turns it off', (t) => {
+      const f = fixture(t);
+      assert.equal(openCall(f).silenceEndS, 600);
+      f.config.defaults = { voiceCallSilenceEndS: 900 };
+      assert.equal(openCall(f).silenceEndS, 900);
+      f.config.bot.voiceCallSilenceEndS = 300;
+      assert.equal(openCall(f).silenceEndS, 300);
+      f.config.chats[DM].voiceCallSilenceEndS = 0;
+      assert.equal(openCall(f).silenceEndS, 0);
+    });
+
+    test('a value set but not understood refuses the call and /talk, and uses no token', (t) => {
+      for (const value of [59, 3601, -1, 1.5, '600']) {
+        const f = fixture(t);
+        f.config.chats[DM].voiceCallSilenceEndS = value;
+        const startToken = f.token(DM);
+        refusedWith(() => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }), 'VOICE_CALL_NOT_CONFIGURED');
+        refusedWith(() => f.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
+        delete f.config.chats[DM].voiceCallSilenceEndS;
+        assert.equal(f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }).silenceEndS, 600, String(value));
       }
     });
   });

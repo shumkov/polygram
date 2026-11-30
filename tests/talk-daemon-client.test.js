@@ -49,7 +49,7 @@ describe('talk daemon client', () => {
     });
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
-      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'],
+      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600,
       engine: 'elevenlabs',
     });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
@@ -64,6 +64,16 @@ describe('talk daemon client', () => {
     const out = await client.validateCall({ initData: 'i', startToken: 's' });
     assert.equal(out.engine, 'openai');
     assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 60 });
+    // The silence end: the daemon's value, 600 when it sends none, 0 off.
+    assert.equal(out.silenceEndS, 600);
+    for (const silenceEndS of [0, 60, 900, 3600]) {
+      answer = { silenceEndS };
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).silenceEndS, silenceEndS);
+    }
+    for (const silenceEndS of [59, 3601, -1, '600', 1.5, null]) {
+      answer = { silenceEndS };
+      await assert.rejects(client.validateCall({ initData: 'i', startToken: 's' }), (err) => err.code === 'DAEMON_BAD_RESPONSE', String(silenceEndS));
+    }
     for (const bad of [
       { engine: 'gpt' },
       { engine: 'openai' },
