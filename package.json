@@ -32,6 +32,7 @@
     "voice-call/ask-agent-tool.json",
     "voice-call/show-emotion-tool.json",
     "voice-call/pronunciation.json",
+    "voice-call/openai-live.json",
     "skills/",
     "commands/",
     ".claude-plugin/",
