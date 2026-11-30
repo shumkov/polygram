@@ -459,7 +459,9 @@
       tg.confirmClose(true);
       s.pingTimer = setInterval(() => {
         if (!s.callId) return;
-        api('api/call/ping', { callId: s.callId }).catch((e) => {
+        // `speaking`: the caller was heard at speech level since the last
+        // heartbeat, so a silence end waits for the sentence to finish.
+        api('api/call/ping', { callId: s.callId, speaking: !s.muted && Date.now() - s.lastUserSoundAt < PING_MS }).catch((e) => {
           // The talk service no longer has the call (it restarted, or ended
           // the call): every further turn would go unanswered.
           if (mine() && e && e.status === 404) finish(L.endedMessage(e), undefined, 'gone');

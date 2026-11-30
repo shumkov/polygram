@@ -826,6 +826,24 @@ describe('silence end on ElevenLabs', () => {
     assert.equal((await s.ping()).status, 404);
   });
 
+  test('the page saying the caller is speaking holds the end for one grace window, then it ends', async (t) => {
+    const s = await silent(t);
+    await (await s.h.llm(s.h.request(asked('Привет')))).text();
+    await s.wait(9);
+    // A long sentence at the limit: the page's heartbeat says speech is in progress.
+    const speaking = () => fetch(`${s.h.base}/api/call/ping`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID, speaking: true }) })
+      .then((res) => res.status);
+    s.advance(30_000);
+    assert.equal(await speaking(), 200);
+    s.advance(30_000);
+    assert.equal(await speaking(), 200, 'held at the ten-minute mark');
+    s.advance(30_000);
+    assert.equal(await speaking(), 200, 'still within the grace window');
+    s.advance(30_000);
+    assert.equal(await speaking(), 404, 'never longer than one window');
+    assert.deepEqual(s.h.ends.map((e) => e.reason), ['silence']);
+  });
+
   test('a call ended any other way answers the page as before: unknown-call', async (t) => {
     const s = await silent(t);
     await fetch(`${s.h.base}/api/call/end`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callId: CALL_ID }) });

@@ -969,3 +969,27 @@ describe('voice call page: silence end on ElevenLabs', () => {
     assert.equal(page.conversation().ended, 1, 'the voice session (and its microphone) ends');
   });
 });
+
+describe('voice call page: the heartbeat says whether the caller is speaking', () => {
+  // The service ends a silent call; words reach it only at a turn's end, so
+  // the heartbeat tells it a sentence is in progress (speech-level input
+  // since the last heartbeat) and the end waits a little.
+  test('speech since the last heartbeat is sent with it; quiet, or the microphone muted, is not', async () => {
+    const page = openPage({ wallClock: true });
+    await settle();
+    page.ping();
+    page.levels.input = 0.5;
+    page.runFrames(5);
+    page.ping();
+    page.levels.input = 0;
+    page.runFrames(2000); // about 32 s of quiet
+    page.ping();
+    page.el('mute').click();
+    page.levels.input = 0.5;
+    page.runFrames(5);
+    page.ping();
+    await settle();
+    const pings = page.requests.filter((r) => r.url === 'api/call/ping').map((r) => r.body.speaking);
+    assert.deepEqual(pings, [false, true, false, false]);
+  });
+});

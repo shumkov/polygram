@@ -232,6 +232,9 @@ describe('a GPT-Live call in progress', () => {
     assert.equal(call.heardAt, 0, 'noise and blank transcripts are not heard');
     conn.send({ type: 'session.input_transcript.delta', event_id: 'a4', delta: 'Алло', start_ms: 0, end_ms: 400 });
     await waitFor(() => call.heardAt > 0);
+    // The caller's speech-level audio marks speech in progress (it holds the
+    // end at the limit a little), without counting as words.
+    assert.ok(call.voiceAt > 0, 'the reflected voice was seen');
   });
 
   test('the model\'s ask_agent reaches the daemon, its result is spoken, and the end hands the transcript over and closes the session', async (t) => {

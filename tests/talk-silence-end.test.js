@@ -90,6 +90,29 @@ describe('silence end', () => {
     assert.deepEqual(f.dropped, ['silence']);
   });
 
+  test('someone speaking at the limit holds the end for one grace window, never longer', () => {
+    // Words reach the service only when a turn ends (ElevenLabs) or is
+    // transcribed (GPT-Live): a sentence in progress at the ten-minute mark
+    // must not be cut. Speech-level input in the last 45 s (the page's 30 s
+    // heartbeat plus a 15 s sweep) holds the end, at most 45 s past the
+    // limit, so noise at speech level cannot keep a call alive.
+    const f = fixture();
+    f.advance(10 * MIN, () => f.registry.voice(f.call));
+    assert.deepEqual(f.dropped, [], 'held at the limit: someone is speaking');
+    f.advance(30_000, () => f.registry.voice(f.call));
+    assert.deepEqual(f.dropped, [], 'still within the grace window');
+    f.advance(30_000, () => f.registry.voice(f.call));
+    assert.deepEqual(f.dropped, ['silence'], 'one grace window, no more');
+  });
+
+  test('speech-level input older than the grace window does not hold the end', () => {
+    const f = fixture();
+    f.advance(9 * MIN);
+    f.registry.voice(f.call);
+    f.advance(MIN);
+    assert.deepEqual(f.dropped, ['silence']);
+  });
+
   test('0 turns it off; another value is the chat\'s own', () => {
     const off = fixture({ silenceEndS: 0 });
     off.advance(59 * MIN);

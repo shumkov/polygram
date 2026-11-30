@@ -58,8 +58,10 @@ function fixture({ submit, refresh, open = true } = {}) {
   const closedWith = [];
   const logs = [];
   const heard = [];
+  const voiced = [];
   const live = createLiveCall({
     call, sideband, tasks, onClosed: (reason) => closedWith.push(reason), onHeard: () => heard.push(clock.now()),
+    onVoice: () => voiced.push(clock.now()),
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
     logger: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, ref: 'AbCdEf',
   });
@@ -70,7 +72,7 @@ function fixture({ submit, refresh, open = true } = {}) {
     event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: callId, name, arguments: JSON.stringify(args) } },
   });
   const setSideband = (value) => { open = value; };
-  return { clock, sent, calls, states, call, live, emit, functionCall, closedWith, logs, setSideband, heard };
+  return { clock, sent, calls, states, call, live, emit, functionCall, closedWith, logs, setSideband, heard, voiced };
 }
 
 const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -405,5 +407,19 @@ describe('silence end: what counts as heard', () => {
     assert.ok(append);
     f.emit({ type: 'session.commentary.appended', client_event_id: append.event_id, start_ms: 1, end_ms: 2 });
     assert.equal(f.heard.length, 3);
+  });
+});
+
+describe('silence end: speech in progress', () => {
+  test('the caller\'s speech-level audio says someone is speaking; silence and the talker\'s audio do not', () => {
+    // Words arrive as transcript deltas, but a sentence in progress at the
+    // limit must not be cut: speech-level input holds the end a little.
+    const f = fixture();
+    f.emit({ type: 'session.input_audio.append', audio: SILENT });
+    f.emit({ type: 'session.output_audio.delta', delta: VOICED });
+    assert.equal(f.voiced.length, 0);
+    f.emit({ type: 'session.input_audio.append', audio: VOICED });
+    assert.equal(f.voiced.length, 1);
+    assert.equal(f.heard.length, 0, 'speech-level audio is not words: it does not restart the ten minutes');
   });
 });

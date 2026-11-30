@@ -400,7 +400,7 @@ describe('page files', () => {
   test('a heartbeat the talk service answers 404 ends the call on the page', () => {
     // After a talk-service restart or its own end of the call, every further
     // turn would go unanswered while the page still looked live.
-    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\(L\.endedMessage\(e\), undefined, 'gone'\)/);
+    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId, speaking: [^}]+\}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\(L\.endedMessage\(e\), undefined, 'gone'\)/);
     // Why it ended, when the service says: its silence.
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 10 }), 'Call ended: 10 minutes of silence.');
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 1 }), 'Call ended: 1 minute of silence.');

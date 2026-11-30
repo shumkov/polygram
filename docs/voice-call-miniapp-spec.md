@@ -402,6 +402,14 @@ talker still never ends a call or says goodbye.
   confirmed it pending in the last 60 s (both engines poll every 2 s): a
   task nobody polls any more (the page gave up on a failed poll, the
   daemon refused the status request) does not hold a silent call open.
+- **Speech in progress holds the end a little.** Words reach the service
+  only at a turn's end (ElevenLabs) or with a transcript (GPT-Live), so at
+  the limit the caller may be mid-sentence. Speech-level input seen in the
+  last 45 s holds the end: on GPT-Live the reflected microphone, on
+  ElevenLabs the page's heartbeat flag `speaking` (speech-level input,
+  unmuted, since the last heartbeat). The hold lasts at most 45 s past the
+  limit (the 30 s heartbeat plus a 15 s sweep), so noise cannot keep a
+  call alive; words in that window restart the 10 minutes.
 - **End path:** the registry's sweep (every 15 s) ends the call with reason
   `silence`, the normal end: a GPT-Live session is closed, the transcript
   is handed over, and the log says `reason=silence`. The page learns it
