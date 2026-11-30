@@ -397,6 +397,20 @@ describe('call end and the transcript hand-over', () => {
     assert.ok(h.logs.some((l) => /call handed over ref=AbCdEf/.test(l)));
   });
 
+  test('a transcript the session refused for good is not retried', async (t) => {
+    const h = await harness(t, {
+      stub: false,
+      daemon: { endCall: () => { throw Object.assign(new Error('x'), { code: 'VOICE_CALL_END_JOB_REFUSED' }); } },
+    });
+    await h.start();
+    await h.post('/api/call/end', { callId: CALL_ID });
+    await new Promise((r) => setImmediate(r));
+    h.runTimers();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(h.calls.end.length, 1);
+    assert.ok(h.logs.some((l) => /call hand-over failed ref=AbCdEf code=VOICE_CALL_END_JOB_REFUSED/.test(l)));
+  });
+
   test('a hand-over that found the daemon away is retried with backoff; a refusal is final', async (t) => {
     let answers = ['DAEMON_UNAVAILABLE', 'DAEMON_UNAVAILABLE', null];
     const h = await harness(t, {

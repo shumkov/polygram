@@ -605,8 +605,13 @@ result, created_at, settled_at)`. An older polygram runs on it unchanged.
   job is the only place the transcript goes, so a submit that throws (a
   busy database, a job service not built yet) answers
   `VOICE_CALL_END_JOB_FAILED` and leaves the row unfinalized: the talk
-  service retries with the same request id. A chat that no longer allows
-  calls has no session to take it: the call is finalized without a job.
+  service retries with the same request id. A refusal the same job would
+  get again (`EXTERNAL_JOB_QUEUE_FULL`, `_IDENTITY_CONFLICT`, `_TOO_LARGE`,
+  `_INVALID`, `_ROUTE_UNAVAILABLE`) finalizes the row and answers
+  `VOICE_CALL_END_JOB_REFUSED`, which the talk service does not retry or
+  spool. A chat that no longer allows calls (or a bot whose external jobs
+  were switched off) has no session to take it: the call is finalized
+  without a job.
 
 **Job framing.** `renderJobVoice` gets `voiceCall: 'task' | 'end'`, chosen in
 the dispatch from the request-id prefix:

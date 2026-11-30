@@ -62,12 +62,13 @@ function fixture(t, { send } = {}) {
     resolveTarget: createExternalJobTargetResolver({ config, getSessionKey, resolveBackend }),
     dispatch: async () => ({ deferred: true }), deliverPart: async () => ({}), logger: { error() {}, warn() {} },
   });
-  // The next `failing` submits throw, as a busy database would.
+  // The next `failing` submits throw with `failCode` (a busy database by default).
   let failing = 0;
+  let failCode = 'SQLITE_BUSY';
   jobs = new Proxy(realJobs, {
     get(target, prop) {
       if (prop === 'submit' && failing > 0) {
-        return () => { failing -= 1; throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }); };
+        return () => { failing -= 1; throw Object.assign(new Error('refused'), { code: failCode }); };
       }
       const value = target[prop];
       return typeof value === 'function' ? value.bind(target) : value;
@@ -83,7 +84,7 @@ function fixture(t, { send } = {}) {
   const endJob = (callId, chatId = DM) => db.raw.prepare('SELECT * FROM external_jobs WHERE route_id=? AND request_id=?').get(`session:${chatId}`, `voice-call-end:${callKeyOf(callId)}`);
   return {
     config, db, service, sent, link, open, endJob, setNow: (ms) => { clock = ms; },
-    failSubmits: (n) => { failing = n; }, setJobsAbsent: (absent) => { jobsAbsent = absent; },
+    failSubmits: (n, code = 'SQLITE_BUSY') => { failing = n; failCode = code; }, setJobsAbsent: (absent) => { jobsAbsent = absent; },
   };
 }
 
@@ -131,6 +132,19 @@ describe('call_end', () => {
     assert.deepEqual(out, { ended: true, jobSubmitted: true });
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
     assert.equal(JSON.parse(f.endJob(callId).payload).voiceCall.transcript, TRANSCRIPT);
+  });
+
+  test('a refusal a retry cannot change ends the call with a final code: no retries, no spool for a day', async (t) => {
+    // A full queue, an identity conflict, a job too large or invalid, a
+    // route that no longer resolves: the same job would be refused again.
+    for (const code of ['EXTERNAL_JOB_QUEUE_FULL', 'EXTERNAL_JOB_IDENTITY_CONFLICT', 'EXTERNAL_JOB_TOO_LARGE', 'EXTERNAL_JOB_INVALID', 'EXTERNAL_JOB_ROUTE_UNAVAILABLE']) {
+      const f = fixture(t);
+      const callId = f.open();
+      f.failSubmits(1, code);
+      await assert.rejects(f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), (err) => err.code === 'VOICE_CALL_END_JOB_REFUSED', code);
+      assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at, code);
+      assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), { ended: true, duplicate: true });
+    }
   });
 
   test('a daemon whose job service is not there yet keeps the transcript for the retry', async (t) => {
