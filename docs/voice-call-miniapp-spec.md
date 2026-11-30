@@ -528,8 +528,9 @@ spoken), a newer call of the same caller (`call_validate` returns the call
 keys it ended), the registry's eviction, or service stop (open
 calls are handed over before exit, up to 8 s). Ending drops the call at once
 (later requests are 404) and sends IPC `call_end` with the transcript; while
-the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) it is retried after
-2, 5, 15, 30 and 60 s. With a
+the daemon is away (`DAEMON_UNAVAILABLE`, `DAEMON_AUTH`) or the session could
+not take the transcript (`VOICE_CALL_END_JOB_FAILED`) it is retried after 2,
+5, 15, 30 and 60 s. With a
 state directory (`POLYGRAM_TALK_STATE_DIR`, else systemd's
 `$STATE_DIRECTORY`), each hand-over is first written there as one
 owner-only file (callId, reason, transcript), removed once delivered or
@@ -600,10 +601,12 @@ result, created_at, settled_at)`. An older polygram runs on it unchanged.
   the call's own session as a silent job `voice-call-end:<callKey>`; its
   task line carries the summary (`Voice call · 12 min · 2 tasks`) and its
   payload the transcript tail (cut at a line start to fit 28 KB of the
-  32 KB job limit). Then the row is finalized; a repeat is a duplicate. If
-  the job is refused, the call is still finalized and `voice-call-ended`
-  logs `ok: false`: the transcript is context for text follow-ups, not an
-  archive, and is kept nowhere else.
+  32 KB job limit). Then the row is finalized; a repeat is a duplicate. The
+  job is the only place the transcript goes, so a submit that throws (a
+  busy database, a full queue) answers `VOICE_CALL_END_JOB_FAILED` and
+  leaves the row unfinalized: the talk service retries with the same
+  request id. A chat that no longer allows calls, or a bot without external
+  jobs, has no session to take it: the call is finalized without a job.
 
 **Job framing.** `renderJobVoice` gets `voiceCall: 'task' | 'end'`, chosen in
 the dispatch from the request-id prefix:

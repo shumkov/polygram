@@ -56,10 +56,21 @@ function fixture(t, { send } = {}) {
     config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot', getJobs: () => jobs,
     bot: { id: 'bot' }, tg, botName: 'shumabit', now: () => clock, logEvent: () => {}, logger: { warn() {}, error() {}, log() {} },
   });
-  jobs = createExternalJobService({
+  const realJobs = createExternalJobService({
     config, db, botName: 'shumabit', now: () => clock,
     resolveTarget: createExternalJobTargetResolver({ config, getSessionKey, resolveBackend }),
     dispatch: async () => ({ deferred: true }), deliverPart: async () => ({}), logger: { error() {}, warn() {} },
+  });
+  // The next `failing` submits throw, as a busy database would.
+  let failing = 0;
+  jobs = new Proxy(realJobs, {
+    get(target, prop) {
+      if (prop === 'submit' && failing > 0) {
+        return () => { failing -= 1; throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }); };
+      }
+      const value = target[prop];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
   });
   t.after(() => { cleanupDb(dbPath, db); fs.rmSync(dir, { recursive: true, force: true }); });
   const link = (chatId = DM, threadId = null) => {
@@ -69,7 +80,7 @@ function fixture(t, { send } = {}) {
   };
   const open = (chatId, threadId) => service.validate(link(chatId, threadId)).callId;
   const endJob = (callId, chatId = DM) => db.raw.prepare('SELECT * FROM external_jobs WHERE route_id=? AND request_id=?').get(`session:${chatId}`, `voice-call-end:${callKeyOf(callId)}`);
-  return { config, db, service, sent, link, open, endJob, setNow: (ms) => { clock = ms; } };
+  return { config, db, service, sent, link, open, endJob, setNow: (ms) => { clock = ms; }, failSubmits: (n) => { failing = n; } };
 }
 
 const TRANSCRIPT = 'Ivan: Сколько заказов на этой неделе?\nShumabit: Секунду, уточню.\nShumabit → agent: Count this week\'s orders\n(result of task t1 arrived)\nShumabit: Двенадцать заказов, детали в чате.';
@@ -101,6 +112,21 @@ describe('call_end', () => {
     assert.deepEqual(await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'idle' }), { ended: true, duplicate: true });
     assert.equal(f.db.raw.prepare("SELECT COUNT(*) n FROM external_jobs WHERE request_id LIKE 'voice-call-end:%'").get().n, 1);
     assert.deepEqual(f.sent, []);
+  });
+
+  test('a session that cannot take the transcript now leaves the call open to a retry, so the transcript is not lost', async (t) => {
+    // The end job is the only place the transcript goes: a failed submit
+    // must not finalize the call, or the talk service's retry is a duplicate.
+    const f = fixture(t);
+    const callId = f.open();
+    f.failSubmits(1);
+    await assert.rejects(f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' }), (err) => err.code === 'VOICE_CALL_END_JOB_FAILED');
+    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).finalized_at, null);
+    assert.equal(f.endJob(callId), undefined);
+    const out = await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'page-end' });
+    assert.deepEqual(out, { ended: true, jobSubmitted: true });
+    assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
+    assert.equal(JSON.parse(f.endJob(callId).payload).voiceCall.transcript, TRANSCRIPT);
   });
 
   test('the summary gives the call\'s own length, not the time of a later hand-over', async (t) => {
