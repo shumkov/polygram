@@ -210,6 +210,7 @@ facts the code relies on (OpenAI's Live reference and guides, read
   callId }`; the page then posts its offer to `call/connect`, which creates
   the Live session, attaches the sideband and returns the answer. A call
   with no Live session yet is still "not started" (its link works again).
+  A call gets two session creates at most (each bills 15 s up front).
 - **Data channel.** The page's first offer has no data channel. If Live
   refuses the offer (HTTP 400), `call/connect` answers `offer-rejected`
   and the page retries once with one. Either way the session locks the
@@ -220,8 +221,9 @@ facts the code relies on (OpenAI's Live reference and guides, read
   wake, in case results appended in standby turn out not to be spoken. An
   unknown value refuses the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
 - **Pause timing** on the server: a result goes out when 600 ms have passed
-  since the last input transcript delta and since the last voiced reflected
-  output audio or output transcript delta, and not before the previous
+  since Ivan's last voiced reflected input audio or input transcript delta
+  and since the last voiced reflected output audio or output transcript
+  delta, and not before the previous
   result was acknowledged and had 1.5 s to start. A refused append is
   retried at the next pause, at most three times.
 - **Transcript** for `call_end`: input and output deltas grouped into turns
@@ -230,9 +232,17 @@ facts the code relies on (OpenAI's Live reference and guides, read
 - **Lifecycle.** The sideband re-attaches with backoff and drops replayed
   events by `event_id`. A call end sends `session.close` and waits up to
   5 s for `session.closed`; a session the sideband cannot reach is closed
-  with `POST /v1/live/sessions/{id}/hangup`. Session ids are saved in
-  `<state dir>/openai-sessions/` until closed, and closed on the next start.
-  A `session.closed` from OpenAI ends the call.
+  with `POST /v1/live/sessions/{id}/hangup`, and one that will not close is
+  tried again twice within about a minute. At service stop the wait is 2 s
+  and one hangup, so it fits the 8 s stop. Session ids are saved in
+  `<state dir>/openai-sessions/` until closed, and closed on the next start
+  (so the engine needs the state directory). A call that ends while its
+  session is being created gets the session closed once it exists. A
+  `session.closed` from OpenAI ends the call.
+- **Page:** a reply the WebView will not play without a tap asks for one;
+  End while connecting releases the microphone at once and cancels
+  `call/connect`; a lost peer asks the service before saying the
+  connection was lost; no Captions button.
 - **Probe:** `scripts/talk-openai-probe.js` opens a WebSocket session with
   the engine's own configuration and sideband code, speaks a short audio or
   text prompt, and checks that `ask_agent` runs, its stub result is spoken,
