@@ -17,6 +17,7 @@ const path = require('node:path');
 
 const { createTalkServer } = require('../lib/talk/server');
 const shim = require('../lib/talk/llm-shim');
+const { createStubTasks } = require('../lib/talk/stub-tasks');
 
 const CALL_ID = 'AbCdEfGhIjKlMnOpQrStUv';
 const SECRET = 'custom-llm-secret-0123456789abcdef';
@@ -545,6 +546,18 @@ describe('custom LLM: silence is answered without the model', () => {
     assert.ok(skipped(await say(first)));
     assert.equal(proxy.seen.length, 0);
     assert.ok(h.logs.some((l) => /quiet=still-working/.test(l)));
+  });
+
+  test('a stub task (POLYGRAM_TALK_STUB_TASKS, the probe) gets its "still working" too', () => {
+    let clock = Date.UTC(2026, 10, 30, 9, 0, 0);
+    const stub = createStubTasks({ delayMs: 600_000, now: () => clock, setTimer: () => ({ unref() {} }), clearTimer() {} });
+    const call = { taskCount: 0, tasks: new Map(), callerName: 'Ivan' };
+    stub.submit(call, 'Count this week\'s orders');
+    clock += 30_000;
+    const messages = [...handedOver('Сколько заказов?', 'Секунду, уточню.'), { role: 'user', content: '...' }];
+    const quiet = shim.quietTurn({ messages, tools: [ASK_AGENT, SKIP_TURN], call, model: 'm', now: clock });
+    assert.equal(quiet.kind, 'still-working');
+    assert.equal(quiet.text, 'Всё ещё работаю над этим.');
   });
 
   test('a task handed over with a preamble gets no second one when ElevenLabs asks again after the tool', async (t) => {
