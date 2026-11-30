@@ -44,7 +44,8 @@ function tempDir(t, prefix) {
  * sideband server answers session.close with session.closed.
  */
 async function fakeLive(t, { closeReplies = true } = {}) {
-  const live = { sessions: [], hangups: [], respond: null, seq: 0 };
+  // hangupStatuses: the answers to successive hangups (then 200).
+  const live = { sessions: [], hangups: [], hangupStatuses: [], respond: null, seq: 0 };
   const sideband = await startFakeWsServer((conn) => {
     conn.onMessage((msg) => {
       if (msg.type === 'session.close' && closeReplies) conn.send({ type: 'session.closed', event_id: `closed_${Date.now()}`, reason: 'close_requested', usage: { seconds: 12 } });
@@ -61,13 +62,13 @@ async function fakeLive(t, { closeReplies = true } = {}) {
       return new Response(JSON.stringify({ session: { id: `live_${live.seq}` }, transport: { type: 'webrtc', sdp: ANSWER } }), { status: 201 });
     }
     const hang = /^\/v1\/live\/sessions\/([^/]+)\/hangup$/.exec(u.pathname);
-    if (hang) { live.hangups.push(hang[1]); return new Response(null, { status: 200 }); }
+    if (hang) { live.hangups.push(hang[1]); return new Response(null, { status: live.hangupStatuses.shift() ?? 200 }); }
     return new Response(null, { status: 404 });
   };
   return { live, sideband, fetchImpl };
 }
 
-async function harness(t, { fake, engine = true, stateDir, validate = {}, daemon = {}, stub = false } = {}) {
+async function harness(t, { fake, engine = true, stateDir, validate = {}, daemon = {}, stub = false, timing = {} } = {}) {
   const f = fake || await fakeLive(t);
   const dir = tempDir(t, 'talk-openai-srv-');
   const keyFile = path.join(dir, 'openai.key');
@@ -81,7 +82,7 @@ async function harness(t, { fake, engine = true, stateDir, validate = {}, daemon
   const openai = engine ? createOpenAIEngine({
     keyFile, prompts: PROMPTS, stateDir: sessionsDir, fetchImpl: f.fetchImpl,
     sidebandBase: f.sideband.url('').replace(/\/$/, ''), apiBase: 'https://api.openai.test', logger,
-    timing: { closeWaitMs: 500, reattachDelaysMs: [20] },
+    timing: { closeWaitMs: 500, reattachDelaysMs: [20], ...timing },
   }) : null;
   const { createStubTasks } = require('../lib/talk/stub-tasks');
   const { server, registry, leftovers, shutdown } = createTalkServer({
@@ -275,6 +276,22 @@ describe('a GPT-Live call in progress', () => {
     assert.equal(h.calls.end[0].reason, 'voice-lost');
     await waitFor(() => h.live.hangups.length === 1);
     assert.deepEqual(h.live.hangups, ['live_1']);
+  });
+
+  test('a hangup that fails is tried again in the service with backoff, three times in all; then the id is forgotten', async (t) => {
+    // Without a retry an open session kept billing until the next restart.
+    const fake = await fakeLive(t);
+    let n = 0;
+    const flaky = await startFakeWsServer((conn) => { n += 1; if (n === 1) setTimeout(() => conn.close(1011), 50); else conn.close(1011); });
+    t.after(() => flaky.close());
+    const h = await harness(t, { fake: { ...fake, sideband: flaky }, timing: { closeRetryDelaysMs: [30, 60] } });
+    h.live.hangupStatuses.push(503, 502);
+    await h.start();
+    assert.equal((await h.connect()).status, 200);
+    await waitFor(() => h.calls.end.length === 1);
+    await waitFor(() => h.live.hangups.length === 3);
+    await waitFor(() => fs.readdirSync(h.sessionsDir).length === 0);
+    assert.ok(h.logs.some((l) => /openai session end ref=AbCdEf reason=hangup s=- tries=3/.test(l)), h.logs.join('\n'));
   });
 
   test('stub tasks work on GPT-Live too: the canned result is spoken', async (t) => {

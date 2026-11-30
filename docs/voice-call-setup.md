@@ -507,7 +507,10 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
 Cost: $0.05 a minute active, $0.02 on standby, billed per second to the
 OpenAI project (creating a session bills 15 s up front, credited), plus a
 few backend tokens per task. Rollback: remove `voiceCallEngine` (or set it
-to `elevenlabs`) and restart the daemon.
+to `elevenlabs`) and restart the daemon. Keep the key file and
+`POLYGRAM_TALK_OPENAI_KEY_FILE` until `/var/lib/polygram-talk/openai-sessions/`
+is empty: a session that would not close is retried for about a minute, and
+one still listed there is closed at the next start, which needs the key.
 
 ## Limits
 
