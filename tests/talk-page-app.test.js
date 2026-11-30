@@ -69,7 +69,9 @@ class FakeElement {
   }
 }
 
-const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
+const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
+
+const WALL0 = Date.UTC(2026, 10, 30, 12, 0, 0);
 
 // What the talk service answers at persona/persona.json for a bot with a persona.
 const PERSONA = {
@@ -96,16 +98,16 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, playRejects = false, reducedMotion = false } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, playRejects = false, reducedMotion = false, wallClock = false, taskProgress = null, callTasks = [] } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
-  for (const id of ['sticker', 'avatar']) elements.get(id).hidden = true;
+  for (const id of ['sticker', 'avatar', 'progress']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
   const requests = [];
   const gets = [];
   const frames = [];
   const timers = [];
   let clock = 0;
-  const status = { task: taskState };
+  const status = { task: taskState, progress: taskProgress, callTasks };
   const levels = { input: 0, output: 0 };
   let releasePersona = () => {};
   const personaAnswered = personaHeld ? new Promise((resolve) => { releasePersona = resolve; }) : Promise.resolve();
@@ -140,7 +142,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       : url === 'api/call/connect' ? connectAnswer
       : url === 'api/call/ping' ? { status: pingStatus, body: pingStatus === 200 ? { ok: true } : { error: 'unknown-call' } }
       : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
-        : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.' } }
+        : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.', ...(status.progress ? { progress: status.progress } : {}) } }
+          : url === 'api/call/tasks' ? { status: 200, body: { tasks: status.callTasks } }
           : { status: 200, body: { ended: true } };
     return { ok: res.status < 400, status: res.status, json: async () => res.body };
   };
@@ -251,6 +254,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     MediaStream: FakeMediaStream,
     AbortController,
     matchMedia: (query) => ({ matches: reducedMotion && query === '(prefers-reduced-motion: reduce)' }),
+    // With wallClock, Date.now follows the frames (16 ms each) from a fixed start.
+    ...(wallClock ? { Date: class extends Date { static now() { return WALL0 + clock; } } } : {}),
     addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
   };
   sandbox.window = sandbox;
@@ -826,5 +831,79 @@ describe('voice call page: a chat on GPT-Live', () => {
     assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'start-failed' }]);
     assert.ok(page.stoppedTracks.length >= 1, 'the microphone is released');
     assert.equal(page.peers[0].closed, true);
+  });
+});
+
+describe('voice call page: live status', () => {
+  // The screen said only "Listening" while Shumabit worked. The status line
+  // follows the talker (Listening, Thinking…, Speaking) and, while a task
+  // runs, a line under its chip says what the real agent's turn is doing.
+
+  test('ElevenLabs: Thinking… from the caller\'s transcript until the talker speaks, longer than the 4 s result wait', async () => {
+    const page = openPage({ wallClock: true });
+    await settle();
+    const session = page.sessions[0];
+    session.onMessage({ role: 'user', message: 'What are this week\'s orders?' });
+    assert.equal(page.el('state').textContent, 'Thinking…');
+    page.runFrames(320); // about 5 s
+    assert.equal(page.el('state').textContent, 'Thinking…');
+    session.onModeChange({ mode: 'speaking' });
+    assert.equal(page.el('state').textContent, 'Speaking');
+  });
+
+  test('Thinking… ends when the caller speaks again, or after 15 s without an answer', async () => {
+    const page = openPage({ wallClock: true });
+    await settle();
+    const session = page.sessions[0];
+    session.onMessage({ role: 'user', message: 'Hmm.' });
+    page.runFrames(950); // about 15 s
+    assert.equal(page.el('state').textContent, 'Listening');
+    session.onMessage({ role: 'user', message: 'Are you there?' });
+    page.levels.input = 0.5;
+    page.runFrames(30);
+    assert.equal(page.el('state').textContent, 'Listening');
+  });
+
+  test('ElevenLabs: the open task\'s progress shows under its chip, its seconds counting on between polls', async () => {
+    const page = openPage({ wallClock: true, taskProgress: { label: 'Reading files', elapsedS: 3 } });
+    await settle();
+    await page.sessions[0].clientTools.ask_agent({ task: 'Check the orders', label: 'Checking orders' });
+    assert.equal(page.el('progress').hidden, true, 'nothing before the first status');
+    page.runTimers();
+    await settle();
+    assert.equal(page.el('progress').hidden, false);
+    assert.equal(page.el('progress').textContent, 'Reading files · 3 s');
+    page.runFrames(130); // about 2 s
+    assert.equal(page.el('progress').textContent, 'Reading files · 5 s');
+    assert.equal(page.el('state').textContent, 'Listening · working on it');
+    page.status.task = 'done';
+    page.runTimers();
+    await settle();
+    assert.equal(page.el('progress').hidden, true);
+  });
+
+  test('GPT-Live: the service\'s open tasks show the chip, the progress and the working face', async () => {
+    const page = openPage({
+      wallClock: true, persona: PERSONA,
+      start: { status: 200, body: { engine: 'openai', callId: 'call-1', chatLabel: 'Test chat' } },
+      callTasks: [{ taskId: 't1', progress: { label: 'Running a command', elapsedS: 7 } }],
+    });
+    await settle();
+    page.peerState('connected');
+    await settle();
+    assert.equal(page.el('task').hidden, true);
+    page.runTimers();
+    await settle();
+    assert.ok(page.paths().includes('api/call/tasks'));
+    assert.equal(page.el('task').hidden, false);
+    assert.equal(page.el('taskText').textContent, 'Working on it');
+    assert.equal(page.el('progress').textContent, 'Running a command · 7 s');
+    assert.equal(page.el('state').textContent, 'Listening · working on it');
+    assert.equal(page.face(), PERSONA.images.working);
+    page.status.callTasks = [];
+    page.runTimers();
+    await settle();
+    assert.equal(page.el('task').hidden, true);
+    assert.equal(page.el('progress').hidden, true);
   });
 });

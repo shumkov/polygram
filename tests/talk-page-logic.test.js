@@ -290,6 +290,35 @@ describe('persona', () => {
   });
 });
 
+describe('live status', () => {
+  test('GPT-Live: the caller\'s turn ends after real speech and then quiet; a cough or a breath is no turn', () => {
+    const run = (samples) => {
+      let track = null;
+      const ends = [];
+      for (const [at, speech] of samples) {
+        const r = L.voiceTurn(track, speech, at);
+        track = r.track;
+        if (r.ended) ends.push(at);
+      }
+      return ends;
+    };
+    // Speech from 0 to 800 ms, then quiet: the turn ends QUIET_MS after the last sound.
+    const speech = [...Array.from({ length: 9 }, (_, i) => [i * 100, true]), [1000, false], [1300, false], [1400, false], [1500, false]];
+    assert.deepEqual(run(speech), [1400]);
+    // 200 ms of sound is shorter than MIN_TURN_MS.
+    assert.deepEqual(run([[0, true], [100, true], [200, true], [900, false], [1000, false]]), []);
+    // Still quiet afterwards: no second turn.
+    assert.deepEqual(run([...speech, [2000, false], [3000, false]]), [1400]);
+  });
+
+  test('the progress line counts the seconds on and turns minutes into words', () => {
+    assert.equal(L.progressText({ label: 'Reading files', elapsedS: 3, at: 10_000 }, 10_000), 'Reading files · 3 s');
+    assert.equal(L.progressText({ label: 'Reading files', elapsedS: 3, at: 10_000 }, 12_900), 'Reading files · 5 s');
+    assert.equal(L.progressText({ label: 'Running a command', elapsedS: 125 }, 0), 'Running a command · 2 min 5 s');
+    for (const bad of [null, {}, { label: 'x' }, { label: 'x', elapsedS: 1.5 }]) assert.equal(L.progressText(bad, 0), '');
+  });
+});
+
 describe('page files', () => {
   const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');

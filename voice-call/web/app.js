@@ -97,7 +97,7 @@
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
     mute: $('mute'), captions: $('captions'), end: $('end'),
-    head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'),
+    head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'), progress: $('progress'),
   };
 
   const launch = L.parseLaunch(location.hash);
@@ -105,6 +105,9 @@
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
+    // The call's engine, and on GPT-Live the tasks the service handed over
+    // (the page polls their list) and the caller's voice turn tracker.
+    engine: null, serverTasks: [], tasksTimer: null, voice: null,
     // GPT-Live: the abort for a start in progress, and a reply waiting for a tap.
     abort: null, audioBlocked: false,
     // What the talker last showed with show_emotion, when it last spoke, and
@@ -116,10 +119,15 @@
     attempt: 0,
   };
 
+  // The tasks running now: ElevenLabs' are the page's own (ask_agent is a
+  // client tool), GPT-Live's come from the service's list.
+  const openTasks = () => (s.engine === 'openai' ? s.serverTasks : [...s.pending.values()]);
+
   function render() {
+    const tasks = openTasks();
     el.state.textContent = L.stateLabel({
       phase: s.phase, mode: s.mode, muted: s.muted,
-      thinking: s.thinkingSince != null, pendingTasks: s.pending.size,
+      thinking: s.thinkingSince != null, pendingTasks: tasks.length,
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
@@ -127,11 +135,49 @@
     el.mute.classList.toggle('muted', s.muted);
     el.mute.setAttribute('aria-pressed', String(s.muted));
     el.orbButton.disabled = live || s.phase === 'connecting';
-    const tasks = [...s.pending.values()];
     el.task.hidden = tasks.length === 0;
     if (tasks.length === 1) el.taskText.textContent = tasks[0].label;
     else if (tasks.length > 1) el.taskText.textContent = `${tasks.length} tasks running`;
+    showProgress(Date.now());
     showFace(Date.now());
+  }
+
+  // Under the task chip: what the oldest open task's turn is doing, with
+  // its seconds counted on between polls.
+  let progressShown = '';
+  function showProgress(now) {
+    const task = openTasks().find((item) => item.progress);
+    const text = task ? L.progressText(task.progress, now) : '';
+    if (text === progressShown) return;
+    progressShown = text;
+    el.progress.textContent = text;
+    el.progress.hidden = !text;
+  }
+
+  // GPT-Live: the service hands the tasks over, so the page polls the call's
+  // list of open tasks every POLL_MS while the call is live.
+  function scheduleTasksPoll() {
+    if (s.tasksTimer || s.engine !== 'openai' || s.phase !== 'live') return;
+    s.tasksTimer = setTimeout(pollTasks, POLL_MS);
+  }
+
+  async function pollTasks() {
+    s.tasksTimer = null;
+    const callId = s.callId;
+    const attempt = s.attempt;
+    if (!callId) return;
+    try {
+      const { tasks } = await api('api/call/tasks', { callId });
+      if (s.attempt !== attempt) return;
+      const at = Date.now();
+      s.serverTasks = (Array.isArray(tasks) ? tasks : []).map((item) => ({
+        taskId: item.taskId, label: L.taskLabel(null), progress: item.progress ? { ...item.progress, at } : null,
+      }));
+      render();
+    } catch (e) {
+      // A missed poll keeps the last list; the next one may answer.
+    }
+    if (s.attempt === attempt) scheduleTasksPoll();
   }
 
   // ── Persona ───────────────────────────────────────────────────────────
@@ -143,7 +189,7 @@
     const m = persona.manifest;
     if (!m) return;
     const url = m.images[L.personaFace({
-      live: s.phase === 'live', pendingTasks: s.pending.size,
+      live: s.phase === 'live', pendingTasks: openTasks().length,
       emotion: s.emotion, emotionAt: s.emotionAt, lastSpeakingAt: s.lastSpeakingAt, userTurnAt: s.userTurnAt, now,
     })];
     if (url === persona.shown) return;
@@ -280,7 +326,10 @@
         status = { state: 'failed', error: 'its status was lost' };
       }
       if (s.attempt !== attempt) return;
-      if (status.state === 'pending') continue;
+      if (status.state === 'pending') {
+        if (status.progress) item.progress = { ...status.progress, at: Date.now() };
+        continue;
+      }
       s.pending.delete(item.taskId);
       s.ready.push({ ...item, state: status.state, result: status.result, error: status.error });
     }
@@ -409,10 +458,12 @@
         });
       }, PING_MS);
       render();
+      scheduleTasksPoll();
       // The user left while the session was connecting.
       if (document.visibilityState === 'hidden') leftApp('hidden');
     };
     const gptLive = started.engine === 'openai';
+    s.engine = gptLive ? 'openai' : 'elevenlabs';
     // GPT-Live: no captions on this engine, so no captions button.
     el.captions.hidden = gptLive;
     const onDisconnect = (details) => {
@@ -505,11 +556,14 @@
     s.conversation = null;
     s.callId = null;
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
+    if (s.tasksTimer) { clearTimeout(s.tasksTimer); s.tasksTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
     if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
     if (s.abort) { s.abort.abort(); s.abort = null; }
     s.audioBlocked = false;
     s.pending.clear();
+    s.serverTasks = [];
+    s.voice = null;
     s.ready = [];
     s.thinkingSince = null;
     s.mode = 'listening';
@@ -603,9 +657,27 @@
     lastFrameMs = nowMs;
     const now = Date.now();
     const { input, output } = levels();
-    if (!s.muted && L.isSpeech(input)) s.lastUserSoundAt = now;
+    const speech = !s.muted && L.isSpeech(input);
+    if (speech) s.lastUserSoundAt = now;
     if (s.phase === 'live' && s.mode === 'speaking') s.lastSpeakingAt = now;
-    if (s.thinkingSince != null && now - s.thinkingSince >= L.THINKING_TIMEOUT_MS) { s.thinkingSince = null; render(); }
+    // "Thinking…" lasts until the talker's voice starts (onModeChange), the
+    // caller speaks again, or THINKING_SHOW_MS.
+    if (s.thinkingSince != null && (now - s.thinkingSince >= L.THINKING_SHOW_MS || (speech && now - s.thinkingSince > 300))) {
+      s.thinkingSince = null;
+      render();
+    }
+    // GPT-Live tells the page nothing between turns: the caller's voice
+    // falling quiet after speech hands the turn to the talker.
+    if (s.engine === 'openai' && s.phase === 'live' && s.mode === 'listening' && !s.muted) {
+      const turn = L.voiceTurn(s.voice, speech, now);
+      s.voice = turn.track;
+      if (turn.ended && s.thinkingSince == null) {
+        s.thinkingSince = now;
+        s.userTurnAt = now;
+        render();
+      }
+    }
+    showProgress(now);
     deliverReadyResult(now);
     if (persona.manifest) {
       drawPersona(t, dt, now, input, output);
@@ -721,7 +793,7 @@
     const live = s.phase === 'live';
     const speaking = live && s.mode === 'speaking';
     const userTalking = live && s.mode === 'listening' && s.thinkingSince == null && !s.muted;
-    const working = live && s.pending.size > 0;
+    const working = live && openTasks().length > 0;
     const target = speaking ? Math.min(1, output * 1.6) : userTalking ? Math.min(1, input * 1.6) : 0;
     personaLevel = lerp(personaLevel, target, 0.2);
     const look = L.personaLook({

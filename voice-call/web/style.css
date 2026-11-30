@@ -102,6 +102,8 @@ body {
   gap: 8px;
 }
 .task #taskText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* What the open task's turn is doing, under the chip. */
+.progress { margin-top: 4px; max-width: 100%; text-align: center; font-size: 12px; opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .spin {
   flex: none;
   width: 12px;

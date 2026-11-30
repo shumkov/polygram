@@ -16,6 +16,12 @@
   const MARKER = /⟦(?:result|refused):[^⟧]*⟧/g;
   const QUIET_MS = 600;
   const THINKING_TIMEOUT_MS = 4000;
+  // How long "Thinking…" may show with no voice from the talker (it may
+  // choose not to answer); result delivery keeps THINKING_TIMEOUT_MS.
+  const THINKING_SHOW_MS = 15_000;
+  // GPT-Live tells the page nothing between turns: at least this much of the
+  // caller's speech, then QUIET_MS of quiet, is the caller's turn ending.
+  const MIN_TURN_MS = 300;
   const SPEECH_LEVEL = 0.06;
 
   /**
@@ -137,6 +143,32 @@
   /** Outer radius of the glow; it grows with the voice up to the canvas edge. */
   function orbGlowRadius(amp) {
     return Math.min(GLOW_EDGE, ORB.BASE * 1.65 + amp * 30);
+  }
+
+  /**
+   * The caller's turn, from their own voice (GPT-Live). `track` is the
+   * previous tracker (or null); returns the next one and whether a turn of
+   * at least MIN_TURN_MS of speech just ended with QUIET_MS of quiet.
+   */
+  function voiceTurn(track, speech, now) {
+    const t = track || { startedAt: null, lastAt: null };
+    if (speech) return { track: { startedAt: t.startedAt == null ? now : t.startedAt, lastAt: now }, ended: false };
+    if (t.startedAt != null && now - t.lastAt >= QUIET_MS) {
+      return { track: { startedAt: null, lastAt: null }, ended: t.lastAt - t.startedAt >= MIN_TURN_MS };
+    }
+    return { track: t, ended: false };
+  }
+
+  /**
+   * The line under the task chip: what the task's turn is doing and for how
+   * long ("Reading files · 12 s"), its seconds counted on since the status
+   * arrived (`at`). '' without a progress.
+   */
+  function progressText(progress, now) {
+    if (!progress || typeof progress.label !== 'string' || !Number.isInteger(progress.elapsedS)) return '';
+    const secs = progress.elapsedS + Math.max(0, Math.floor((now - (progress.at != null ? progress.at : now)) / 1000));
+    const time = secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`;
+    return `${progress.label} · ${time}`;
   }
 
   // ── Persona ──────────────────────────────────────────────────────────
@@ -297,6 +329,6 @@
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,
-    QUIET_MS, THINKING_TIMEOUT_MS,
+    voiceTurn, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,
   };
 }));
