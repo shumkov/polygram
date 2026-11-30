@@ -189,6 +189,16 @@ Migration 032 (`voice_calls`) runs on that start.
 valid 10 minutes; anyone else gets "Voice calls are only for the bot
 operator". Where `voiceCall` is off, `/talk` is ordinary text for the agent.
 
+**Silence end.** A forgotten call ends by itself after 10 minutes with no
+words from you, no speech from the talker and no task pending, on both
+engines: the page says "Call ended: 10 minutes of silence." and the chat
+gets one line, "Call ended after 10 minutes of silence." Room noise
+without words does not keep a call alive (only transcripts count); a task
+the agent is still working on does (the 60-minute cap still applies).
+`voiceCallSilenceEndS` (per chat, then bot, then `defaults`) sets the
+seconds, 60–3600; 0 turns it off. A value that is set but not understood
+refuses `/talk` and the call (`VOICE_CALL_NOT_CONFIGURED`).
+
 ## 4. The talk service (umi-vps-infra)
 
 It must run as the daemon's user with the daemon's working directory (or the

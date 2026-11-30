@@ -320,6 +320,17 @@
     busy: 'Too many attempts. Wait a minute and try again.',
   };
 
+  /**
+   * What the page says when the service no longer has the call: why, when
+   * it ended for its silence, else just that it ended.
+   */
+  function endedMessage(err) {
+    if (err && err.reason === 'silence' && Number.isInteger(err.minutes) && err.minutes > 0) {
+      return `Call ended: ${err.minutes} ${err.minutes === 1 ? 'minute' : 'minutes'} of silence.`;
+    }
+    return 'The call has ended.';
+  }
+
   function startErrorMessage(code) {
     return START_ERRORS[code] || 'Could not reach the call service. Check the connection and try again.';
   }
@@ -338,7 +349,7 @@
 
   return {
     parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
-    isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
+    isPermissionError, startErrorMessage, endedMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,
     voiceTurn, progressParts, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,

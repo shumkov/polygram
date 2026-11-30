@@ -349,6 +349,33 @@ describe('real tasks through the daemon', () => {
     assert.equal((await h.post('/api/call/tasks', { callId: 'OtherCallIdOtherCallId' })).status, 404);
   });
 
+  test('a pending task whose status nobody polls, or the daemon keeps refusing, does not hold a silent call open', async (t) => {
+    // The call ends after its silence unless a task is pending. The page gives
+    // a task up when its poll fails; the service's copy stays pending, so only
+    // a task polled (and answered) within the last minute counts.
+    for (const refuse of [false, true]) {
+      let clock = 1_700_000_000_000;
+      const h = await harness(t, {
+        stub: false, now: () => clock,
+        daemon: { taskStatus: () => { if (refuse && clock > 1_700_000_000_000 + 60_000) throw Object.assign(new Error('x'), { code: 'VOICE_CALL_UNKNOWN_TASK' }); return { state: 'pending' }; } },
+      });
+      await h.start();
+      await h.post('/api/task', { callId: CALL_ID, task: 'orders' });
+      await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' });
+      let gone = null;
+      for (let minute = 1; minute <= 12 && !gone; minute += 1) {
+        clock += 60_000;
+        // The page's heartbeat; with a refusing daemon it keeps polling too.
+        if (refuse) await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' });
+        const ping = await h.post('/api/call/ping', { callId: CALL_ID }).then(h.json);
+        if (ping.status === 404) gone = { minute, body: ping.body };
+      }
+      assert.ok(gone, `refuse=${refuse}: the call should have ended for its silence`);
+      assert.deepEqual(gone.body, { error: 'ended', reason: 'silence', minutes: 10 });
+      assert.ok(gone.minute <= 11, `refuse=${refuse}: ended at minute ${gone.minute}`);
+    }
+  });
+
   test('30 tasks per call; an unknown call or task is 404', async (t) => {
     const h = await harness(t, { stub: false });
     await h.start();

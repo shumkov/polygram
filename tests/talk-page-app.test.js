@@ -98,7 +98,7 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, playRejects = false, reducedMotion = false, wallClock = false, taskProgress = null, callTasks = [] } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } }, connectAnswer = { status: 200, body: { answer: 'v=0 answer' } }, connectHeld = false, pingStatus = 200, pingBody = null, playRejects = false, reducedMotion = false, wallClock = false, taskProgress = null, callTasks = [] } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['sticker', 'avatar', 'progress']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -140,7 +140,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     requests.push({ url, body });
     const res = url === 'api/call/start' ? start
       : url === 'api/call/connect' ? connectAnswer
-      : url === 'api/call/ping' ? { status: pingStatus, body: pingStatus === 200 ? { ok: true } : { error: 'unknown-call' } }
+      : url === 'api/call/ping' ? { status: pingStatus, body: pingBody || (pingStatus === 200 ? { ok: true } : { error: 'unknown-call' }) }
       : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
         : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.', ...(status.progress ? { progress: status.progress } : {}) } }
           : url === 'api/call/tasks' ? { status: 200, body: { tasks: status.callTasks } }
@@ -172,13 +172,15 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     close() { this.closed = true; return Promise.resolve(); }
   }
 
+  const conversations = [];
   const ElevenLabsClient = {
     Conversation: {
       async startSession(options) {
         sessions.push(options);
         if (sessionError) throw sessionError;
         const conversation = {
-          endSession: async () => {},
+          ended: 0,
+          endSession: async () => { conversation.ended += 1; },
           getInputVolume: () => levels.input,
           getOutputVolume: () => levels.output,
           setMicMuted() {},
@@ -186,6 +188,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
           sendUserMessage(text) { userMessages.push(text); },
         };
         options.onConnect?.({ conversationId: 'c' });
+        conversations.push(conversation);
         return conversation;
       },
     },
@@ -292,6 +295,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     telegram: (type, data) => sandbox.Telegram.WebView.receiveEvent(type, data),
     ends: () => requests.filter((r) => r.url === 'api/call/end').map((r) => r.body),
     releasePersona: () => releasePersona(),
+    // The ElevenLabs session the page holds.
+    conversation: () => conversations.at(-1),
     // Runs animation frames 16 ms apart.
     runFrames: (n) => { for (let i = 0; i < n; i += 1) { clock += 16; for (const fn of frames.splice(0)) fn(clock); } },
   };
@@ -790,6 +795,22 @@ describe('voice call page: a chat on GPT-Live', () => {
     assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'gone' }]);
   });
 
+  test('a call the service ended for its silence says so, and the microphone stops', async () => {
+    // A forgotten call ends by itself after ten minutes of silence; the
+    // heartbeat (or the peer check) brings the reason.
+    const silence = { error: 'ended', reason: 'silence', minutes: 10 };
+    const page = await live({ pingStatus: 404, pingBody: silence });
+    page.ping();
+    await settle();
+    assert.equal(page.el('notice').textContent, 'Call ended: 10 minutes of silence.');
+    assert.equal(page.stoppedTracks.length, 1, 'the microphone is released');
+    assert.equal(page.peers[0].closed, true);
+    const lost = await live({ pingStatus: 404, pingBody: { ...silence, minutes: 1 } });
+    lost.peerState('failed');
+    await settle();
+    assert.equal(lost.el('notice').textContent, 'Call ended: 1 minute of silence.');
+  });
+
   test('the service ending the call reads as ended, not as a lost connection; a real loss still says lost', async () => {
     const ended = await live({ pingStatus: 404 });
     ended.peerState('failed');
@@ -934,5 +955,41 @@ describe('voice call page: live status', () => {
     await settle();
     assert.equal(page.el('task').hidden, true);
     assert.equal(page.el('progress').hidden, true);
+  });
+});
+
+describe('voice call page: silence end on ElevenLabs', () => {
+  test('the heartbeat brings the silence end: the page says so and ends its session', async () => {
+    const page = openPage({ pingStatus: 404, pingBody: { error: 'ended', reason: 'silence', minutes: 10 } });
+    await settle();
+    page.ping();
+    await settle();
+    assert.equal(page.el('notice').textContent, 'Call ended: 10 minutes of silence.');
+    assert.equal(page.el('state').textContent, 'Call ended · tap to call again');
+    assert.equal(page.conversation().ended, 1, 'the voice session (and its microphone) ends');
+  });
+});
+
+describe('voice call page: the heartbeat says whether the caller is speaking', () => {
+  // The service ends a silent call; words reach it only at a turn's end, so
+  // the heartbeat tells it a sentence is in progress (speech-level input
+  // since the last heartbeat) and the end waits a little.
+  test('speech since the last heartbeat is sent with it; quiet, or the microphone muted, is not', async () => {
+    const page = openPage({ wallClock: true });
+    await settle();
+    page.ping();
+    page.levels.input = 0.5;
+    page.runFrames(5);
+    page.ping();
+    page.levels.input = 0;
+    page.runFrames(2000); // about 32 s of quiet
+    page.ping();
+    page.el('mute').click();
+    page.levels.input = 0.5;
+    page.runFrames(5);
+    page.ping();
+    await settle();
+    const pings = page.requests.filter((r) => r.url === 'api/call/ping').map((r) => r.body.speaking);
+    assert.deepEqual(pings, [false, true, false, false]);
   });
 });

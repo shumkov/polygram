@@ -57,8 +57,11 @@ function fixture({ submit, refresh, open = true } = {}) {
   const call = { callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [], lastReply: null };
   const closedWith = [];
   const logs = [];
+  const heard = [];
+  const voiced = [];
   const live = createLiveCall({
-    call, sideband, tasks, onClosed: (reason) => closedWith.push(reason),
+    call, sideband, tasks, onClosed: (reason) => closedWith.push(reason), onHeard: () => heard.push(clock.now()),
+    onVoice: () => voiced.push(clock.now()),
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
     logger: { log: (m) => logs.push(m), error: (m) => logs.push(m) }, ref: 'AbCdEf',
   });
@@ -69,7 +72,7 @@ function fixture({ submit, refresh, open = true } = {}) {
     event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: callId, name, arguments: JSON.stringify(args) } },
   });
   const setSideband = (value) => { open = value; };
-  return { clock, sent, calls, states, call, live, emit, functionCall, closedWith, logs, setSideband };
+  return { clock, sent, calls, states, call, live, emit, functionCall, closedWith, logs, setSideband, heard, voiced };
 }
 
 const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -380,5 +383,43 @@ describe('transcript and lifecycle', () => {
     f.emit({ type: 'error', error: { code: 'bad thing with spaces', message: 'SECRET-MESSAGE' } });
     assert.ok(f.logs.length > 0);
     for (const line of f.logs) assert.ok(!/SECRET/.test(line), line);
+  });
+});
+
+describe('silence end: what counts as heard', () => {
+  // The call ends after its silence (calls.js); only words and results move
+  // that clock, never audio levels: room noise must not keep a call alive.
+  test('the caller\'s and the talker\'s words and an acknowledged result count; loud audio and blank deltas do not', async () => {
+    const f = fixture();
+    f.emit({ type: 'session.input_audio.append', audio: VOICED });
+    f.emit({ type: 'session.output_audio.delta', delta: VOICED });
+    f.emit({ type: 'session.input_transcript.delta', delta: '   ' });
+    assert.equal(f.heard.length, 0, 'noise and blank transcripts are not heard');
+    f.emit({ type: 'session.input_transcript.delta', delta: 'Сколько заказов?', start_ms: 0, end_ms: 900 });
+    f.emit({ type: 'session.output_transcript.delta', delta: 'Сейчас проверю.', start_ms: 1000, end_ms: 1800 });
+    assert.equal(f.heard.length, 2);
+    // A task's result, acknowledged by Live, counts too.
+    f.functionCall({ task: 'Count the orders' });
+    await flush();
+    f.states.set('t1', { state: 'done', result: 'Twelve.' });
+    await f.clock.advance(2_500);
+    const append = f.sent.find((e) => e.type === 'session.commentary.append');
+    assert.ok(append);
+    f.emit({ type: 'session.commentary.appended', client_event_id: append.event_id, start_ms: 1, end_ms: 2 });
+    assert.equal(f.heard.length, 3);
+  });
+});
+
+describe('silence end: speech in progress', () => {
+  test('the caller\'s speech-level audio says someone is speaking; silence and the talker\'s audio do not', () => {
+    // Words arrive as transcript deltas, but a sentence in progress at the
+    // limit must not be cut: speech-level input holds the end a little.
+    const f = fixture();
+    f.emit({ type: 'session.input_audio.append', audio: SILENT });
+    f.emit({ type: 'session.output_audio.delta', delta: VOICED });
+    assert.equal(f.voiced.length, 0);
+    f.emit({ type: 'session.input_audio.append', audio: VOICED });
+    assert.equal(f.voiced.length, 1);
+    assert.equal(f.heard.length, 0, 'speech-level audio is not words: it does not restart the ten minutes');
   });
 });

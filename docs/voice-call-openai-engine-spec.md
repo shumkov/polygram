@@ -245,6 +245,13 @@ facts the code relies on (OpenAI's Live reference and guides, read
   (so the engine needs the state directory). A call that ends while its
   session is being created gets the session closed once it exists. A
   `session.closed` from OpenAI ends the call.
+- **Silence end** (voice-call-miniapp-spec.md §9): the call's input and
+  output transcript deltas and an acknowledged result move its `heardAt`;
+  reflected audio levels do not (room noise must not keep a call alive).
+  After `voiceCallSilenceEndS` (600) with none and no task pending, the
+  call ends with reason `silence`: `session.close`, the hand-over, and a
+  line in the chat. Standby does not change this: a paused session hears
+  no words.
 - **Page:** a reply the WebView will not play without a tap asks for one;
   End while connecting releases the microphone at once and cancels
   `call/connect`; a lost peer asks the service before saying the
