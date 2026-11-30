@@ -84,8 +84,10 @@ to the talk service as `Authorization: Bearer <secret>`.
 The voice reads with the workspace pronunciation dictionary
 `polygram_talk_pronunciation` (`/v1/pronunciation-dictionaries`), whose
 rules are `voice-call/pronunciation.json` (`--pronunciation` names another
-file): a new version with those rules when it exists, else created; the
-agent's `tts.pronunciation_dictionary_locators` names that version. The
+file): a new version with those rules when it exists (an archived one is
+not reused), else created; the agent's `tts.pronunciation_dictionary_locators`
+is set to that version alone, so a dictionary attached in the dashboard is
+dropped: add its rules to the file instead. The
 rules are alias rules that write Ivan's name and its case forms with a
 stress mark (Иван → Ива́н, the combining acute U+0301 after the stressed
 vowel): the voice said И́ван. An alias changes the text before the voice

@@ -174,7 +174,8 @@ async function applyPronunciation(request, rules) {
   let found = null;
   let cursor = null;
   for (let page = 0; page < DICTIONARY_PAGES && !found; page += 1) {
-    const listed = await request('GET', `/v1/pronunciation-dictionaries?page_size=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+    // An archived dictionary of that name is never reused.
+    const listed = await request('GET', `/v1/pronunciation-dictionaries?page_size=100&include_archived=false${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
     found = (listed?.pronunciation_dictionaries || []).find((d) => d?.name === PRONUNCIATION_NAME) || null;
     if (!listed?.has_more || typeof listed.next_cursor !== 'string') break;
     cursor = listed.next_cursor;
@@ -195,7 +196,7 @@ async function applyPronunciation(request, rules) {
 function checkRules(pronunciation) {
   const rules = pronunciation?.rules;
   const valid = (rule) => rule && typeof rule.string_to_replace === 'string' && rule.string_to_replace.trim()
-    && ((rule.type === 'alias' && typeof rule.alias === 'string')
+    && ((rule.type === 'alias' && typeof rule.alias === 'string' && rule.alias.trim())
       || (rule.type === 'phoneme' && typeof rule.phoneme === 'string' && typeof rule.alphabet === 'string'));
   if (!Array.isArray(rules) || !rules.length || !rules.every(valid)) {
     throw new Error('The pronunciation file must hold { "rules": [...] }: alias rules { string_to_replace, type: "alias", alias } or phoneme rules { string_to_replace, type: "phoneme", phoneme, alphabet }');
@@ -218,8 +219,6 @@ function toolMismatch(stored, sent) {
   return null;
 }
 
-// The agent's own tools by name, so a re-run updates them instead of
-// leaving stale copies behind.
 // The first setting of `sent` (agent.json's, nested) that ElevenLabs did not
 // store as sent, as "<path> <stored> (expected <sent>)".
 function settingsMismatch(stored, sent, at = '') {
@@ -233,6 +232,8 @@ function settingsMismatch(stored, sent, at = '') {
   return null;
 }
 
+// The agent's own tools by name, so a re-run updates them instead of
+// leaving stale copies behind.
 async function findAgentTools(request, agentId) {
   const current = await request('GET', agentPath(agentId));
   const found = {};
@@ -408,11 +409,18 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
       throw new Error(`Agent ${agent} does not read with pronunciation dictionary ${dictionary.id} version ${dictionary.versionId}.`);
     }
     const storedDictionary = await request('GET', dictionaryPath(dictionary.id));
+    const storedRules = Array.isArray(storedDictionary?.rules) ? storedDictionary.rules : [];
+    // Rules are matched by the text they replace: the order they come back
+    // in is not promised.
     const mismatch = storedDictionary?.latest_version_id !== dictionary.versionId
       ? `latest_version_id ${storedDictionary?.latest_version_id ?? 'none'} (expected ${dictionary.versionId})`
-      : (storedDictionary.rules || []).length !== rules.length
-        ? `${(storedDictionary.rules || []).length} rules (expected ${rules.length})`
-        : settingsMismatch({ rules: storedDictionary.rules }, { rules });
+      : storedRules.length !== rules.length
+        ? `${storedRules.length} rules (expected ${rules.length})`
+        : rules.map((rule) => {
+          const kept = storedRules.find((r) => r?.string_to_replace === rule.string_to_replace);
+          const differs = kept && settingsMismatch(kept, rule);
+          return !kept ? `no rule for ${rule.string_to_replace}` : differs && `the rule for ${rule.string_to_replace} has ${differs}`;
+        }).find(Boolean);
     if (mismatch) throw new Error(`Pronunciation dictionary ${dictionary.id} does not keep the rules as sent: ${mismatch}.`);
   }
 

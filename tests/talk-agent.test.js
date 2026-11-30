@@ -516,7 +516,17 @@ describe('talk-agent-apply', () => {
     assert.ok(api.steps().includes('POST /v1/pronunciation-dictionaries/pdict000001/set-rules'));
     assert.deepEqual(api.dictionaries.get('pdict000001').rules, pronunciation.rules);
     assert.deepEqual(api.agents.get(live).conversation_config.tts.pronunciation_dictionary_locators, [{ pronunciation_dictionary_id: 'pdict000001', version_id: 'pver00000002' }]);
-    assert.ok(api.calls.filter((c) => c.path === '/v1/pronunciation-dictionaries').every((c) => new URL(c.url).searchParams.get('page_size') === '100'));
+    // 100 a page, and never an archived dictionary of that name.
+    const lists = api.calls.filter((c) => c.path === '/v1/pronunciation-dictionaries').map((c) => new URL(c.url).searchParams);
+    assert.ok(lists.every((q) => q.get('page_size') === '100' && q.get('include_archived') === 'false'));
+  });
+
+  test('rules ElevenLabs returns in another order are the rules as sent; an empty alias is refused before anything is sent', async () => {
+    assert.equal((await run(fakeApi({ alterRules: (rules) => rules.reverse() }))).pronunciationId, 'pdict000001');
+    const api = fakeApi();
+    // An empty alias would make the voice drop the name.
+    await assert.rejects(run(api, { pronunciation: { rules: [{ string_to_replace: 'Иван', type: 'alias', alias: ' ' }] } }), /The pronunciation file must hold/);
+    assert.equal(api.calls.length, 0);
   });
 
   test('an agent stored without the dictionary, or a dictionary stored with other rules, fails the apply', async () => {
@@ -526,8 +536,9 @@ describe('talk-agent-apply', () => {
     );
     await assert.rejects(
       run(fakeApi({ alterRules: (rules) => { rules[0].alias = 'Иван'; } })),
-      /Pronunciation dictionary pdict000001 does not keep the rules as sent: rules\[0\]\.alias Иван \(expected Ива\u0301н\)/,
+      /Pronunciation dictionary pdict000001 does not keep the rules as sent: the rule for Иван has alias Иван \(expected Ива\u0301н\)/,
     );
+    await assert.rejects(run(fakeApi({ alterRules: (rules) => { rules.pop(); } })), /does not keep the rules as sent: 4 rules \(expected 5\)/);
   });
 
   test('an agent stored without the custom LLM secret fails the apply: its calls would be refused', async () => {
