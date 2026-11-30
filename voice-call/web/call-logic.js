@@ -160,15 +160,22 @@
   }
 
   /**
-   * The line under the task chip: what the task's turn is doing and for how
-   * long ("Reading files · 12 s"), its seconds counted on since the status
-   * arrived (`at`). '' without a progress.
+   * The line under the task chip, in two parts: what the task's turn is
+   * doing (label) and for how long (time, " · 12 s"), its seconds counted on
+   * since the status arrived (`at`). Empty parts without a progress. Only
+   * the label is announced; the time changes every second.
    */
-  function progressText(progress, now) {
-    if (!progress || typeof progress.label !== 'string' || !Number.isInteger(progress.elapsedS)) return '';
+  function progressParts(progress, now) {
+    if (!progress || typeof progress.label !== 'string' || !Number.isInteger(progress.elapsedS)) return { label: '', time: '' };
     const secs = progress.elapsedS + Math.max(0, Math.floor((now - (progress.at != null ? progress.at : now)) / 1000));
     const time = secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${secs % 60} s`;
-    return `${progress.label} · ${time}`;
+    return { label: progress.label, time: ` · ${time}` };
+  }
+
+  /** The progress line as one string ("Reading files · 12 s"). */
+  function progressText(progress, now) {
+    const { label, time } = progressParts(progress, now);
+    return label + time;
   }
 
   // ── Persona ──────────────────────────────────────────────────────────
@@ -329,6 +336,6 @@
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,
-    voiceTurn, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,
+    voiceTurn, progressParts, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,
   };
 }));

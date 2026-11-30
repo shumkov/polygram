@@ -69,7 +69,7 @@ class FakeElement {
   }
 }
 
-const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
+const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'progressLabel', 'progressTime', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
 
 const WALL0 = Date.UTC(2026, 10, 30, 12, 0, 0);
 
@@ -835,6 +835,9 @@ describe('voice call page: a chat on GPT-Live', () => {
 });
 
 describe('voice call page: live status', () => {
+  // The progress line as shown: its label, then its seconds.
+  const line = (page) => `${page.el('progressLabel').textContent}${page.el('progressTime').textContent}`;
+
   // The screen said only "Listening" while Shumabit worked. The status line
   // follows the talker (Listening, Thinking…, Speaking) and, while a task
   // runs, a line under its chip says what the real agent's turn is doing.
@@ -872,9 +875,14 @@ describe('voice call page: live status', () => {
     page.runTimers();
     await settle();
     assert.equal(page.el('progress').hidden, false);
-    assert.equal(page.el('progress').textContent, 'Reading files · 3 s');
+    assert.equal(line(page), 'Reading files · 3 s');
+    const label = page.el('progressLabel');
+    let announced = 0;
+    let text = label.textContent;
+    Object.defineProperty(label, 'textContent', { get: () => text, set: (v) => { text = v; announced += 1; } });
     page.runFrames(130); // about 2 s
-    assert.equal(page.el('progress').textContent, 'Reading files · 5 s');
+    assert.equal(line(page), 'Reading files · 5 s');
+    assert.equal(announced, 0, 'the live region (the label) is not rewritten as the seconds tick');
     assert.equal(page.el('state').textContent, 'Listening · working on it');
     page.status.task = 'done';
     page.runTimers();
@@ -897,7 +905,7 @@ describe('voice call page: live status', () => {
     assert.ok(page.paths().includes('api/call/tasks'));
     assert.equal(page.el('task').hidden, false);
     assert.equal(page.el('taskText').textContent, 'Working on it');
-    assert.equal(page.el('progress').textContent, 'Running a command · 7 s');
+    assert.equal(line(page), 'Running a command · 7 s');
     assert.equal(page.el('state').textContent, 'Listening · working on it');
     assert.equal(page.face(), PERSONA.images.working);
     page.status.callTasks = [];

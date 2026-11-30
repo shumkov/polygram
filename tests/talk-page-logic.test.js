@@ -323,6 +323,16 @@ describe('page files', () => {
   const html = fs.readFileSync(path.join(WEB, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
 
+  test('the progress line\'s seconds are not announced: only its label is a live region', () => {
+    // Its seconds change every second; in a live region a screen reader
+    // would read them over the call.
+    const line = /<div class="progress" id="progress"([^>]*)>([\s\S]*?)<\/div>/.exec(html);
+    assert.ok(line, 'the progress line');
+    assert.doesNotMatch(line[1], /aria-live|role=/);
+    assert.match(line[2], /<span id="progressLabel" role="status" aria-live="polite"><\/span>/);
+    assert.match(line[2], /<span id="progressTime" aria-hidden="true"><\/span>/);
+  });
+
   test('the page loads only relative, existing scripts and styles: no third-party code', () => {
     const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
     assert.ok(refs.length >= 4);

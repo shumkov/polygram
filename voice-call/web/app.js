@@ -97,7 +97,8 @@
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
     mute: $('mute'), captions: $('captions'), end: $('end'),
-    head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'), progress: $('progress'),
+    head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'),
+    progress: $('progress'), progressLabel: $('progressLabel'), progressTime: $('progressTime'),
   };
 
   const launch = L.parseLaunch(location.hash);
@@ -143,15 +144,21 @@
   }
 
   // Under the task chip: what the oldest open task's turn is doing, with
-  // its seconds counted on between polls.
-  let progressShown = '';
+  // its seconds counted on between polls. The label is a live region and is
+  // written only when it changes; the seconds are not announced.
+  const progressShown = { label: '', time: '' };
   function showProgress(now) {
     const task = openTasks().find((item) => item.progress);
-    const text = task ? L.progressText(task.progress, now) : '';
-    if (text === progressShown) return;
-    progressShown = text;
-    el.progress.textContent = text;
-    el.progress.hidden = !text;
+    const parts = task ? L.progressParts(task.progress, now) : { label: '', time: '' };
+    if (parts.label !== progressShown.label) {
+      progressShown.label = parts.label;
+      el.progressLabel.textContent = parts.label;
+      el.progress.hidden = !parts.label;
+    }
+    if (parts.time !== progressShown.time) {
+      progressShown.time = parts.time;
+      el.progressTime.textContent = parts.time;
+    }
   }
 
   // GPT-Live: the service hands the tasks over, so the page polls the call's
