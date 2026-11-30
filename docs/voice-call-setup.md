@@ -489,17 +489,18 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    "chats": { "<Ivan's chat id>": {
      "voiceCall": true,
      "voiceCallEngine": "openai",
-     "voiceCallOpenAI": { "voice": "marin", "idleTimeoutS": 60 }
+     "voiceCallOpenAI": { "voice": "marin" }
    } }
    ```
 
-   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS`: seconds
-   without speech before the session pauses at the standby rate (5–60,
-   default 60); `0` keeps it active after the first wake. A value that is
-   set but not understood refuses `/talk` and the call
+   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS` turns
+   standby on: the session waits for speech before it starts and pauses at
+   the standby rate after that many seconds without speech (5–60). It is
+   off by default (`0`: inference runs for the whole call) until a real
+   call has shown that a result arriving during standby is still spoken.
+   A value that is set but not understood refuses `/talk` and the call
    (`VOICE_CALL_NOT_CONFIGURED`).
-5. **Phone test.** `/talk`, Start call. The model waits for you to speak
-   first (no greeting: inference wakes on speech). Check Russian, an
+5. **Phone test.** `/talk`, Start call. Check Russian, an
    interruption, and a task: the result should be spoken once you are
    quiet. In `journalctl -u polygram-talk`: `call start … engine=openai`,
    `openai connect … data_channel=0` (an offer without a data channel was

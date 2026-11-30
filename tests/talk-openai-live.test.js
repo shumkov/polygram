@@ -86,14 +86,16 @@ describe('the session configuration', () => {
     assert.equal(config({ backendModel: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
   });
 
-  test('standby: inference waits for speech and pauses after idleTimeoutS; 0 keeps it active after the first wake', () => {
+  test('standby is off unless idleTimeoutS is set: then wake_policy and idle_timeout_s go together, as Live takes them', () => {
+    // A wake policy without the timeout still holds inference until the
+    // caller speaks; neither is sent until standby is turned on.
+    const off = config({ settings: { voice: 'cedar', idleTimeoutS: 0 } });
+    assert.equal('wake_policy' in off, false);
+    assert.equal('idle_timeout_s' in off, false);
+    assert.equal(off.audio.output.voice, 'cedar');
     const on = config();
     assert.deepEqual(on.wake_policy, { type: 'speech' });
     assert.equal(on.idle_timeout_s, 60);
-    const off = config({ settings: { voice: 'cedar', idleTimeoutS: 0 } });
-    assert.deepEqual(off.wake_policy, { type: 'speech' });
-    assert.equal('idle_timeout_s' in off, false);
-    assert.equal(off.audio.output.voice, 'cedar');
   });
 
   test('the chat\'s messages are startup history marked as data, never part of the instructions', () => {
