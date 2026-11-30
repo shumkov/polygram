@@ -484,8 +484,8 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    and an offer without a data channel. Add `--standby` to check the
    standby fields too (`wake_policy`, `idle_timeout_s` 60): standby exists
    only on WebRTC and SIP sessions, so the WebSocket probe cannot test it.
-   Whether a result is still spoken in standby needs a phone call with
-   `idleTimeoutS` set (step 4).
+   A result appended in standby is spoken: Ivan's phone calls on 0.63.1
+   showed it.
 3. **The talk service.** Add to the unit and restart `polygram-talk`; the
    start line then says `openai=on`:
 
@@ -513,13 +513,14 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    } }
    ```
 
-   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS` turns
-   standby on: the session waits for speech before it starts and pauses at
-   the standby rate after that many seconds without speech (5–60). It is
-   off by default (`0`: inference runs for the whole call) until a real
-   call has shown that a result arriving during standby is still spoken.
-   A value that is set but not understood refuses `/talk` and the call
-   (`VOICE_CALL_NOT_CONFIGURED`).
+   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS` is the
+   standby: the session waits for speech before it starts and pauses at the
+   standby rate after that many seconds without speech (5–60, default 60).
+   Leave it on. `0` turns standby off and is not recommended: a call on
+   0.63.1 without it connected over WebRTC but GPT-Live never heard the
+   caller, while with 60 the same chat heard him, ran a task and spoke the
+   result. A value that is set but not understood refuses `/talk` and the
+   call (`VOICE_CALL_NOT_CONFIGURED`).
 5. **Phone test.** `/talk`, Start call. Check Russian, an
    interruption, and a task: the result should be spoken once you are
    quiet. In `journalctl -u polygram-talk`: `call start … engine=openai`,

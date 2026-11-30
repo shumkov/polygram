@@ -170,7 +170,7 @@
       "codexEffort": "xhigh",
       "_comment_voiceCall": "OPTIONAL per-chat (or per-topic; topic wins). Default OFF. Lets the operator start a live voice call here with /talk. Needs the bot's voiceCallApp block, externalJobs.enabled and a Claude CLI or Codex backend; in a forum, set it on an isolated topic. Avoid setting it in defaults: that enables every chat.",
       "voiceCall": true,
-      "_comment_voiceCallEngine": "OPTIONAL per chat (then bot, then defaults). The voice of a live call: \"elevenlabs\" (default: the ElevenLabs agent with the Claude talker) or \"openai\" (OpenAI GPT-Live-1.1 speech-to-speech; needs POLYGRAM_TALK_OPENAI_KEY_FILE for polygram-talk). voiceCallOpenAI sets its voice (default marin) and idleTimeoutS: 5-60 turns standby on (GPT-Live waits for speech, then pauses at the standby rate after that many seconds without it); 0, the default, keeps it off until verified on a real call. An unknown value refuses the call.",
+      "_comment_voiceCallEngine": "OPTIONAL per chat (then bot, then defaults). The voice of a live call: \"elevenlabs\" (default: the ElevenLabs agent with the Claude talker) or \"openai\" (OpenAI GPT-Live-1.1 speech-to-speech; needs POLYGRAM_TALK_OPENAI_KEY_FILE for polygram-talk). voiceCallOpenAI sets its voice (default marin) and idleTimeoutS, the standby: GPT-Live waits for speech, then pauses at the standby rate after that many seconds without it (5-60, default 60). 0 turns standby off and is not recommended: a WebRTC call without it was seen to leave the caller unheard. An unknown value refuses the call.",
       "voiceCallEngine": "openai",
       "voiceCallOpenAI": { "voice": "marin" },
       "cwd": "/Users/you/codex-workspace",
