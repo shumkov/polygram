@@ -114,6 +114,35 @@ describe('filterEnv — env scrub', () => {
 });
 
 describe('buildSdkOptions — basic shape', () => {
+  test('a spawn can replace or clear each ambient Claude setting independently', () => {
+    const processEnv = {
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+      CLAUDE_CODE_PROMPT_CACHE_TTL: '5m',
+    };
+    const build = createBuildSdkOptions(baseDeps({ processEnv }));
+    for (const [autoCompactWindow, promptCacheTtl, expectedWindow, expectedTtl] of [
+      [350000, '1h', '350000', '1h'], [null, null, undefined, undefined],
+      [250000, null, '250000', undefined], [null, '5m', undefined, '5m'],
+      [undefined, undefined, '700000', '5m'],
+    ]) {
+      const { env } = build('12345', baseCtx({ autoCompactWindow, promptCacheTtl }));
+      assert.equal(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, expectedWindow);
+      assert.equal(env.CLAUDE_CODE_PROMPT_CACHE_TTL, expectedTtl);
+      assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'), expectedWindow !== undefined);
+      assert.equal(Object.hasOwn(env, 'CLAUDE_CODE_PROMPT_CACHE_TTL'), expectedTtl !== undefined);
+    }
+  });
+
+  test('topic SDK env honors tuning without mutating config on a cold spawn', () => {
+    const env = Object.freeze({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '900000', TOPIC_VAR: 'kept' });
+    const build = createBuildSdkOptions(baseDeps());
+    const options = build('42:7', baseCtx({
+      chatId: '42', threadId: '7', autoCompactWindow: null, promptCacheTtl: '1h',
+      chatConfig: { isolateTopics: true, topics: { 7: { env } } },
+    }));
+    assert.deepEqual(options.env, { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h', TOPIC_VAR: 'kept' });
+  });
+
   test('produces SdkOptions with model, effort, cwd, env', () => {
     const fn = createBuildSdkOptions(baseDeps());
     const out = fn('chat-12345', baseCtx());

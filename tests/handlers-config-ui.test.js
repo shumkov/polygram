@@ -367,6 +367,20 @@ function assertNoTechnicalLines(body) {
 }
 
 describe('createFormatConfigInfoText', () => {
+  test('only the full Claude card shows the effective window and TTL', () => {
+    const format = createFormatConfigInfoText();
+    for (const [autoCompactWindow, promptCacheTtl, windowText, ttlText] of [
+      [250000, '1h', '250k', '1h'], [350123, '5m', '350.123k', '5m'], [null, null, 'auto', 'auto'],
+    ]) {
+      const view = { runtime: 'claude', autoCompactWindow, promptCacheTtl };
+      const card = (show, runtimeView) => format({}, show, '42:7', {}, false, runtimeView);
+      assert.ok(card('all', view).includes(`Auto-compact window: ${windowText}\nPrompt cache TTL: ${ttlText}`));
+      for (const text of [card('model', view), card('effort', view), card('all', CODEX_VIEW)]) {
+        assert.doesNotMatch(text, /auto-compact window|prompt cache ttl/i);
+      }
+    }
+  });
+
   // The formatter takes no process, db or session-id context — the card stopped
   // reporting any of it, so there is nothing to inject.
   function buildFormat() {

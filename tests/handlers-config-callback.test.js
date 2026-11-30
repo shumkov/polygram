@@ -17,7 +17,10 @@ const {
 const { resolveRichTextEnabled } = require('../lib/telegram/rich');
 const {
   buildConfigKeyboard: buildRealConfigKeyboard,
+  createFormatConfigInfoText,
 } = require('../lib/handlers/config-ui');
+const { resolveClaudeSessionTuning } = require('../lib/claude-session-tuning');
+const { getSessionKey } = require('../lib/session-key');
 
 // What buildSpawnContext (polygram.js) derives the session's thread from: the
 // session key, which collapses every topic of a non-isolated chat onto the chat.
@@ -299,6 +302,32 @@ describe('handleConfigCallback — happy path', () => {
     assert.equal(ctx._edits.length, 1);
     assert.match(ctx._edits[0].text, /Model: sonnet, Effort: max/);
   });
+});
+
+test('topic settings survive both a model edit and a switch back to Claude on the full card', async () => {
+  const config = {
+    bot: { allowConfigCommands: true },
+    chats: { 42: {
+      pm: 'sdk', model: 'sonnet', isolateTopics: true, autoCompactWindow: '200k', promptCacheTtl: '5m',
+      topics: { 7: { autoCompactWindow: '350k', promptCacheTtl: '1h' } },
+    } },
+  };
+  const { deps } = makeDeps({
+    config, getSessionKey,
+    resolveRuntimeView: (scope) => ({ runtime: 'claude', ...resolveClaudeSessionTuning(config, scope) }),
+    formatConfigInfoText: createFormatConfigInfoText(),
+    buildSpawnContext: async (key) => {
+      assert.equal(key, '42:7');
+      return { runtime: 'claude', backend: 'cli', ...resolveClaudeSessionTuning(config, { chatId: 42, threadId: 7 }) };
+    },
+  });
+  const handle = createHandleConfigCallback(deps);
+  for (const data of ['cfg:model:opus', 'cfg:runtime:cli']) {
+    const ctx = makeCtx({ data, chatId: '42', existingRows: 4 });
+    ctx.callbackQuery.message.message_thread_id = 7;
+    await handle(ctx);
+    assert.match(ctx._edits[0].text, /Auto-compact window: 350k\nPrompt cache TTL: 1h/);
+  }
 });
 
 describe('handleConfigCallback — Codex model and effort', () => {
