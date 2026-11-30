@@ -4,7 +4,8 @@
  * configuration and server code, for a smoke test before a phone call.
  *
  *   node scripts/talk-openai-probe.js --key-file /home/shumabit/.config/polygram/openai-stt.key
- *        [--audio prompt.m4a | --text "Check how many orders came in today."]
+ *        (--audio prompt.m4a | --elevenlabs-key-file /home/shumabit/.config/polygram/elevenlabs.key
+ *         [--text "Проверь, сколько новых заказов пришло сегодня."])
  *        [--voice marin] [--backend-model gpt-6-luna] [--out ./probe]
  *   node scripts/talk-openai-probe.js --key-file … --webrtc-check [--standby]
  *
@@ -23,9 +24,12 @@
  * asks for standby (wake_policy and idle_timeout_s 60). A created session
  * is closed at once; no audio flows (about 15 s billed at creation).
  *
- * The prompt: --audio (any file ffmpeg reads, streamed at real time like a
- * microphone) or --text (default; given to the model as an instruction,
- * since this connection has no microphone). The probe then checks, in
+ * The prompt is spoken audio, streamed at real time like a microphone:
+ * --audio (any file ffmpeg reads), or --text read aloud by ElevenLabs
+ * text-to-speech with --elevenlabs-key-file (a default sentence when --text
+ * is left out). A typed prompt is not offered: GPT-Live answers an appended
+ * instruction but does not delegate from one. ffmpeg decodes either. The
+ * probe then checks, in
  * order: the session started; the sideband attached; the model delegated;
  * the backend called ask_agent with a task; the stub result went out as
  * commentary and was acknowledged; the model spoke after it; the session
@@ -48,12 +52,15 @@ const { spawn } = require('child_process');
 const live = require('../lib/talk/openai-live');
 const { createLiveCall, speechLevel, SPEECH_RMS } = require('../lib/talk/openai-call');
 const { createStubTasks } = require('../lib/talk/stub-tasks');
+const { readApiKey: readElevenLabsKey } = require('../lib/talk/elevenlabs');
+const { synthesizeRaw } = require('../lib/telegram/tts-elevenlabs');
 
 const PROMPTS = path.join(__dirname, '..', 'voice-call', 'openai-live.json');
 const SAMPLE_RATE = 24_000;
 const CHUNK_MS = 40;
 const HARD_MAX_S = 180;
-const DEFAULT_TEXT = 'Please check how many new orders came in today.';
+const DEFAULT_TEXT = 'Проверь, пожалуйста, сколько новых заказов пришло сегодня.';
+const TTS_TIMEOUT_MS = 30_000;
 
 // The standby the WebRTC check asks for: the largest idle timeout Live takes.
 const CHECK_IDLE_TIMEOUT_S = 60;
@@ -73,13 +80,16 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const args = { keyFile: null, audio: null, text: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90 };
+  const args = {
+    keyFile: null, audio: null, text: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => { if (i + 1 >= argv.length) fail(`${a} needs a value`); return argv[++i]; };
     if (a === '--key-file') args.keyFile = next();
     else if (a === '--audio') args.audio = next();
     else if (a === '--text') args.text = next();
+    else if (a === '--elevenlabs-key-file') args.elevenlabsKeyFile = next();
     else if (a === '--voice') args.voice = next();
     else if (a === '--backend-model') args.backendModel = next();
     else if (a === '--standby') args.standby = true;
@@ -93,25 +103,53 @@ function parseArgs(argv) {
   if (args.standby && !args.webrtcCheck) {
     fail('--standby needs --webrtc-check: Live takes standby on WebRTC and SIP sessions only, not on the WebSocket the probe talks over');
   }
-  if (args.webrtcCheck && (args.audio || args.text || args.out)) fail('--webrtc-check sends no audio: drop --audio, --text and --out');
+  if (args.webrtcCheck && (args.audio || args.text || args.elevenlabsKeyFile || args.out)) {
+    fail('--webrtc-check sends no audio: drop --audio, --text, --elevenlabs-key-file and --out');
+  }
+  if (args.elevenlabsKeyFile && !path.isAbsolute(args.elevenlabsKeyFile)) fail('--elevenlabs-key-file must be an absolute path');
+  if (args.audio && args.elevenlabsKeyFile) fail('give --audio or --elevenlabs-key-file, not both');
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(args.voice)) fail('--voice must be a GPT-Live voice name');
   if (args.backendModel && !/^[A-Za-z0-9._:()-]{1,80}$/.test(args.backendModel)) fail('--backend-model is not a model name');
   if (!Number.isFinite(args.maxS) || args.maxS < 20 || args.maxS > HARD_MAX_S) fail(`--max-s must be from 20 to ${HARD_MAX_S}`);
-  if (!args.audio && !args.text) args.text = DEFAULT_TEXT;
+  if (!args.webrtcCheck && !args.audio) {
+    // GPT-Live delegates from speech, not from an appended instruction.
+    if (!args.elevenlabsKeyFile) fail('give --audio <file>, or --elevenlabs-key-file (with an optional --text) to speak the prompt: a typed prompt does not make GPT-Live delegate');
+    if (!args.text) args.text = DEFAULT_TEXT;
+  }
   return args;
 }
 
-/** Any audio file → PCM16LE mono 24 kHz, through ffmpeg. */
-function decodeAudio(file) {
+/** An audio file, or audio bytes, → PCM16LE mono 24 kHz, through ffmpeg. */
+function decodeAudio(input) {
   return new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', file, '-f', 's16le', '-acodec', 'pcm_s16le', '-ar', String(SAMPLE_RATE), '-ac', '1', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const bytes = Buffer.isBuffer(input);
+    const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', bytes ? 'pipe:0' : input, '-f', 's16le', '-acodec', 'pcm_s16le', '-ar', String(SAMPLE_RATE), '-ac', '1', 'pipe:1'], { stdio: [bytes ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     const out = [];
     let err = '';
     child.stdout.on('data', (d) => out.push(d));
     child.stderr.on('data', (d) => { err = (err + d).slice(-500); });
-    child.on('error', () => reject(new Error('ffmpeg is needed for --audio')));
+    child.on('error', () => reject(new Error('ffmpeg is needed to decode the prompt')));
     child.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg failed: ${err.trim().split('\n').pop()}`))));
+    if (bytes) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   });
+}
+
+/**
+ * The prompt read aloud by ElevenLabs (MP3). The key goes only into the
+ * xi-api-key header; redirects are refused; an error body is not read.
+ */
+async function speakText(text, keyFile, fetchImpl) {
+  let key;
+  try { key = readElevenLabsKey(keyFile, fs.readFileSync); } catch { throw new Error('the ElevenLabs key file cannot be read'); }
+  const request = async (url, { auth: _auth, isQuotaError: _quota, ...init }) => {
+    const res = await fetchImpl(url, { ...init, headers: { ...init.headers, 'xi-api-key': key }, redirect: 'error', signal: AbortSignal.timeout(TTS_TIMEOUT_MS) });
+    if (!res.ok) {
+      try { await res.body?.cancel(); } catch {}
+      throw new Error(`ElevenLabs text-to-speech failed: HTTP ${res.status}`);
+    }
+    return res;
+  };
+  return (await synthesizeRaw(text, {}, { request })).audio;
 }
 
 function wav(pcm) {
@@ -153,7 +191,8 @@ function openPrimary(url, key, { WebSocketImpl, timeoutMs, onEvent }) {
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
- * Runs the probe. `deps` is for tests: { WebSocket, liveUrl, sidebandBase, timing, print, now }.
+ * Runs the probe. `deps` is for tests: { WebSocket, liveUrl, sidebandBase, timing, print, now,
+ * fetch (ElevenLabs), decodeAudio }.
  * @returns {Promise<{ ok: boolean, checks: object[], sessionId: ?string, usageSeconds: ?number }>}
  */
 async function runProbe(args, deps = {}) {
@@ -164,7 +203,9 @@ async function runProbe(args, deps = {}) {
   const now = deps.now || Date.now;
   const key = live.readOpenAIKey(args.keyFile);
   const prompts = JSON.parse(fs.readFileSync(PROMPTS, 'utf8'));
-  const promptPcm = args.audio ? await decodeAudio(args.audio) : null;
+  const decode = deps.decodeAudio || decodeAudio;
+  const promptPcm = await decode(args.audio || await speakText(args.text, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch));
+  if (!promptPcm.length) throw new Error('the prompt decoded to no audio');
 
   const checks = [];
   const check = (name, ok, detail = '') => {
@@ -224,7 +265,7 @@ async function runProbe(args, deps = {}) {
     let promptOffset = 0;
     micTimer = setInterval(() => {
       let chunk = silence;
-      if (promptPcm && promptAt !== null && now() >= promptAt && promptOffset < promptPcm.length) {
+      if (promptAt !== null && now() >= promptAt && promptOffset < promptPcm.length) {
         chunk = promptPcm.subarray(promptOffset, promptOffset + chunkBytes);
         promptOffset += chunkBytes;
       }
@@ -277,13 +318,8 @@ async function runProbe(args, deps = {}) {
     }
 
     await delay(timing.leadInMs);
-    if (promptPcm) {
-      promptAt = now();
-      print(`  prompt: ${(promptPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio`);
-    } else {
-      sideband.send({ type: 'session.instructions.append', event_id: 'probe_prompt', delegation_id: null, content: `Ivan just asked (typed, since this test call has no microphone): «${args.text}» Answer him now, as you would in the call.` });
-      print(`  prompt: ${args.text}`);
-    }
+    promptAt = now();
+    print(`  prompt: ${(promptPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio${args.text ? ` (${args.text})` : ''}`);
 
     const waitUntil = async (predicate) => {
       while (!predicate()) {
@@ -405,7 +441,7 @@ async function main(argv = process.argv.slice(2)) {
   let args;
   try { args = parseArgs(argv); } catch (err) {
     console.error(err.message);
-    console.error('usage: talk-openai-probe.js --key-file <file> [--audio <file> | --text "<prompt>"] [--voice marin] [--backend-model gpt-6-luna] [--out <dir>] [--max-s 90]');
+    console.error('usage: talk-openai-probe.js --key-file <file> (--audio <file> | --elevenlabs-key-file <file> [--text "<prompt>"]) [--voice marin] [--backend-model gpt-6-luna] [--out <dir>] [--max-s 90]');
     console.error('       talk-openai-probe.js --key-file <file> --webrtc-check [--standby] [--voice marin] [--backend-model gpt-6-luna]');
     process.exitCode = 2;
     return;
@@ -421,4 +457,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main();
 
-module.exports = { parseArgs, runProbe, runWebrtcCheck, syntheticOffer, DEFAULT_TEXT, HARD_MAX_S };
+module.exports = { parseArgs, runProbe, runWebrtcCheck, syntheticOffer, decodeAudio, DEFAULT_TEXT, HARD_MAX_S };

@@ -454,16 +454,22 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
 
    ```sh
    node /usr/lib/node_modules/polygram/scripts/talk-openai-probe.js \
-     --key-file /home/shumabit/.config/polygram/openai-stt.key --out /tmp/gpt-live-probe
+     --key-file /home/shumabit/.config/polygram/openai-stt.key \
+     --elevenlabs-key-file /home/shumabit/.config/polygram/elevenlabs.key \
+     --out /tmp/gpt-live-probe
    ```
 
    It opens a real session over the Live WebSocket with the engine's own
    configuration and sideband code and stub tasks (nothing reaches the
-   daemon or a chat), asks it to check today's orders, and prints PASS/FAIL
-   for: started, sideband attached, delegated, `ask_agent` called, task id
-   returned, result appended and acknowledged, result spoken, closed with
-   usage. `--audio <file>` speaks a recording instead of the typed prompt
-   (needs ffmpeg); `/tmp/gpt-live-probe/reply.wav` is the spoken reply.
+   daemon or a chat), speaks a request to check today's orders into it, and
+   prints PASS/FAIL for: started, sideband attached, delegated, `ask_agent`
+   called, task id returned, result appended and acknowledged, result
+   spoken, closed with usage. The prompt is always audio: GPT-Live answers
+   a typed instruction but does not delegate from one. ElevenLabs reads
+   `--text "…"` (or a default Russian sentence) with a key that may use
+   text-to-speech; `--audio <file>` streams a recording instead and needs no
+   ElevenLabs key. Both need ffmpeg. `/tmp/gpt-live-probe/reply.wav` is the
+   spoken reply.
 
    `--webrtc-check` (about 15 s billed) instead sends the talk service's
    own WebRTC create with a synthetic audio-only offer and closes the

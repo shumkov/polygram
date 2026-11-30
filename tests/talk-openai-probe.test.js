@@ -11,25 +11,51 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { parseArgs, runProbe, runWebrtcCheck } = require('../scripts/talk-openai-probe');
+const { parseArgs, runProbe, runWebrtcCheck, decodeAudio } = require('../scripts/talk-openai-probe');
 const { startFakeWsServer } = require('./_helpers/fake-ws-server');
 
 const KEY = 'sk-test-0123456789abcdefghijklmnop';
 const TIMING = { connectTimeoutMs: 2000, leadInMs: 50, stubDelayMs: 100, spokenQuietMs: 200, closeWaitMs: 1000 };
+
+const ELEVENLABS_KEY = 'xi-test-key-0123456789';
 
 function keyFile(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-probe-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'openai.key');
   fs.writeFileSync(file, `${KEY}\n`, { mode: 0o600 });
-  return { file, dir };
+  const elevenlabs = path.join(dir, 'elevenlabs.key');
+  fs.writeFileSync(elevenlabs, `${ELEVENLABS_KEY}\n`, { mode: 0o600 });
+  return { file, dir, elevenlabs };
 }
+
+// Half a second of speech-level audio: what the prompt decodes to here.
+const SPOKEN = (() => {
+  const pcm = Buffer.alloc(24000);
+  for (let i = 0; i < 12000; i += 1) pcm.writeInt16LE(i % 2 ? 4000 : -4000, i * 2);
+  return pcm;
+})();
+
+/** ElevenLabs text-to-speech, faked: MP3 bytes for the text it was given. */
+function fakeTts() {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push({ url: String(url), init, body: JSON.parse(init.body) });
+    return new Response(Buffer.from('ID3-fake-mp3'), { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+  };
+  return { requests, fetchImpl };
+}
+
+// The probe's prompt as a test runs it: spoken by the fake ElevenLabs,
+// decoded to SPOKEN without ffmpeg.
+const spokenPrompt = (tts) => ({ fetch: tts.fetchImpl, decodeAudio: async () => SPOKEN });
 
 /** A fake Live API that delegates, takes the task id back and speaks the result. */
 async function fakeLive(t, { delegate = true, startError = null } = {}) {
   const seen = { primary: [], sideband: [] };
   let sideband = null;
   let primary = null;
+  let heard = false;
   const server = await startFakeWsServer((conn) => {
     if (conn.req.url === '/v1/live/sessions') {
       primary = conn;
@@ -38,6 +64,15 @@ async function fakeLive(t, { delegate = true, startError = null } = {}) {
         if (msg.type === 'session.start') {
           conn.send(startError ? { type: 'error', event_id: 'err', error: startError } : { type: 'session.started', event_id: 's1', session: { id: 'live_probe' } });
         }
+        // GPT-Live delegates from speech: the first voiced microphone chunk.
+        if (msg.type === 'session.input_audio.append' && delegate && !heard && Buffer.from(msg.audio, 'base64').some((b) => b !== 0)) {
+          heard = true;
+          sideband?.send({ type: 'session.delegation.created', event_id: 'd1', delegation: { id: 'item_1', target: 'responses', type: 'delegation' } });
+          sideband?.send({
+            type: 'response.event', event_id: 'r1', delegation_id: 'item_1',
+            event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_1', name: 'ask_agent', arguments: '{"task":"Check the new orders today"}' } },
+          });
+        }
         if (msg.type === 'session.close') conn.send({ type: 'session.closed', event_id: 'closed', reason: 'close_requested', usage: { seconds: 31 } });
       });
       return;
@@ -45,13 +80,6 @@ async function fakeLive(t, { delegate = true, startError = null } = {}) {
     sideband = conn;
     conn.onMessage((msg) => {
       seen.sideband.push(msg);
-      if (msg.type === 'session.instructions.append' && delegate) {
-        conn.send({ type: 'session.delegation.created', event_id: 'd1', delegation: { id: 'item_1', target: 'responses', type: 'delegation' } });
-        conn.send({
-          type: 'response.event', event_id: 'r1', delegation_id: 'item_1',
-          event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_1', name: 'ask_agent', arguments: '{"task":"Check the new orders today"}' } },
-        });
-      }
       if (msg.type === 'session.commentary.append') {
         conn.send({ type: 'session.commentary.appended', event_id: 'a1', client_event_id: msg.event_id, start_ms: 5000, end_ms: 5000 });
         conn.send({ type: 'session.output_transcript.delta', event_id: 'o1', delta: 'This is a test result.', start_ms: 5100, end_ms: 6000 });
@@ -69,10 +97,12 @@ async function fakeLive(t, { delegate = true, startError = null } = {}) {
 describe('talk-openai-probe', () => {
   test('a full round trip passes every check and closes the session with its usage', async (t) => {
     const fake = await fakeLive(t);
-    const { file, dir } = keyFile(t);
+    const keys = keyFile(t);
+    const { file, dir } = keys;
     const out = path.join(dir, 'out');
     const lines = [];
-    const result = await runProbe(parseArgs(['--key-file', file, '--out', out, '--max-s', '30']), { ...fake.deps, print: (l) => lines.push(l) });
+    const tts = fakeTts();
+    const result = await runProbe(parseArgs(['--key-file', file, '--elevenlabs-key-file', keys.elevenlabs, '--out', out, '--max-s', '30']), { ...fake.deps, ...spokenPrompt(tts), print: (l) => lines.push(l) });
     assert.equal(result.ok, true, lines.join('\n'));
     assert.equal(result.sessionId, 'live_probe');
     assert.equal(result.usageSeconds, 31);
@@ -88,8 +118,16 @@ describe('talk-openai-probe', () => {
     assert.deepEqual(start.audio, { format: { type: 'audio/pcm', rate: 24000 }, output: { voice: 'marin' } });
     assert.equal(start.client, undefined);
     assert.equal(start.wake_policy, undefined);
-    // The microphone streamed silence the whole time.
-    assert.ok(fake.seen.primary.some((m) => m.type === 'session.input_audio.append'));
+    // The prompt was spoken into the microphone; nothing was typed to the model.
+    assert.ok(fake.seen.primary.some((m) => m.type === 'session.input_audio.append' && Buffer.from(m.audio, 'base64').some((b) => b !== 0)));
+    assert.ok(!fake.seen.sideband.some((m) => m.type === 'session.instructions.append'));
+    // ElevenLabs read the default prompt, with its key in the header only.
+    const [speech] = tts.requests;
+    assert.match(speech.url, /^https:\/\/api\.elevenlabs\.io\/v1\/text-to-speech\/[A-Za-z0-9]+\?/);
+    assert.equal(speech.init.headers['xi-api-key'], ELEVENLABS_KEY);
+    assert.equal(speech.init.redirect, 'error');
+    assert.equal(speech.body.text, 'Проверь, пожалуйста, сколько новых заказов пришло сегодня.');
+    for (const line of lines) assert.ok(!line.includes(ELEVENLABS_KEY), line);
     // The stub result, framed as data.
     assert.match(fake.seen.sideband.find((m) => m.type === 'session.commentary.append').content, /This is a test result for the task/);
     assert.ok(fs.existsSync(path.join(out, 'reply.wav')));
@@ -100,12 +138,12 @@ describe('talk-openai-probe', () => {
 
   test('a model that never delegates fails that step, and the session is still closed', async (t) => {
     const fake = await fakeLive(t, { delegate: false });
-    const { file } = keyFile(t);
+    const { file, elevenlabs } = keyFile(t);
     const lines = [];
     // A clock 100 times faster, so the 20 s cap passes in a fifth of a second.
     const t0 = Date.now();
     const fast = () => t0 + (Date.now() - t0) * 100;
-    const result = await runProbe(parseArgs(['--key-file', file, '--max-s', '20']), { ...fake.deps, print: (l) => lines.push(l), now: fast });
+    const result = await runProbe(parseArgs(['--key-file', file, '--elevenlabs-key-file', elevenlabs, '--max-s', '20']), { ...fake.deps, ...spokenPrompt(fakeTts()), print: (l) => lines.push(l), now: fast });
     assert.equal(result.ok, false);
     assert.equal(result.checks.find((c) => c.name === 'the model delegated').ok, false);
     assert.equal(result.checks.at(-1).name, 'the session closed');
@@ -117,9 +155,9 @@ describe('talk-openai-probe', () => {
     // (invalid_value session.idle_timeout_s); Live takes standby on WebRTC
     // and SIP sessions only.
     const fake = await fakeLive(t, { startError: { type: 'invalid_request_error', code: 'invalid_value', param: 'session.voice', message: 'm' } });
-    const { file } = keyFile(t);
+    const { file, elevenlabs } = keyFile(t);
     const lines = [];
-    const result = await runProbe(parseArgs(['--key-file', file]), { ...fake.deps, print: (l) => lines.push(l) });
+    const result = await runProbe(parseArgs(['--key-file', file, '--elevenlabs-key-file', elevenlabs]), { ...fake.deps, ...spokenPrompt(fakeTts()), print: (l) => lines.push(l) });
     assert.equal(result.ok, false);
     assert.deepEqual(result.checks, [{ name: 'session started', ok: false, detail: 'invalid_value session.voice' }]);
     const start = fake.seen.primary.find((m) => m.type === 'session.start').session;
@@ -136,8 +174,25 @@ describe('talk-openai-probe', () => {
     assert.throws(() => parseArgs(['--key-file', '/k', '--standby']), /--standby needs --webrtc-check: Live takes standby on WebRTC and SIP sessions only/);
     assert.throws(() => parseArgs(['--key-file', '/k', '--webrtc-check', '--audio', 'a.wav']), /sends no audio/);
     assert.equal(parseArgs(['--key-file', '/k', '--webrtc-check', '--standby']).standby, true);
-    assert.equal(parseArgs(['--key-file', '/k']).text, 'Please check how many new orders came in today.');
+    // GPT-Live does not delegate from typed text: the prompt is always spoken.
+    assert.throws(() => parseArgs(['--key-file', '/k']), /a typed prompt does not make GPT-Live delegate/);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--text', 'x']), /--elevenlabs-key-file/);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--elevenlabs-key-file', 'rel.key']), /absolute/);
+    assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e']).text, 'Проверь, пожалуйста, сколько новых заказов пришло сегодня.');
+    assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--text', 'Hi']).text, 'Hi');
+    assert.equal(parseArgs(['--key-file', '/k', '--audio', '/a.m4a']).text, null);
   });
+});
+
+test('ElevenLabs MP3 bytes decode through ffmpeg\'s stdin to 24 kHz mono PCM16', { skip: require('node:child_process').spawnSync('ffmpeg', ['-version']).status !== 0 && 'ffmpeg not installed' }, async (t) => {
+  const { execFileSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-probe-mp3-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'sine.mp3');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-f', 'mp3', file]);
+  const pcm = await decodeAudio(fs.readFileSync(file));
+  // One second, give or take the MP3 frame padding.
+  assert.ok(Math.abs(pcm.length / 48000 - 1) < 0.1, String(pcm.length));
 });
 
 describe('talk-openai-probe --webrtc-check', () => {

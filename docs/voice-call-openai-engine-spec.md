@@ -246,8 +246,9 @@ facts the code relies on (OpenAI's Live reference and guides, read
   `call/connect`; a lost peer asks the service before saying the
   connection was lost; no Captions button.
 - **Probe:** `scripts/talk-openai-probe.js` opens a WebSocket session with
-  the engine's own configuration and sideband code, speaks a short audio or
-  text prompt, and checks that `ask_agent` runs, its stub result is spoken,
+  the engine's own configuration and sideband code, speaks a short prompt
+  (a recording, or text read by ElevenLabs: an appended instruction does
+  not make GPT-Live delegate), and checks that `ask_agent` runs, its stub result is spoken,
   and the session closes with usage. `--webrtc-check [--standby]` sends the
   engine's WebRTC create with a synthetic audio-only offer and closes the
   session at once (standby cannot be tried over WebSocket).
