@@ -162,3 +162,78 @@ next to ours, switchable by a setting.
 9. **Cut for v1:** per-call delegation cap (daemon caps tasks) and per-topic
    engine resolution (calls are private-chat only); voice `marin` until the
    audition picks one.
+
+## Implementation (2026-11-30, after the audition)
+
+Ivan auditioned GPT-Live-1.1 on 2026-11-30: Russian works in practice, so the
+engine is GPT-Live-1.1 with voice `marin`. This section records the API
+facts the code relies on (OpenAI's Live reference and guides, read
+2026-11-30) and where the build differs from the sections above.
+
+### API facts
+
+- `POST /v1/live/sessions` takes JSON `{ session, transport: { type:
+  "webrtc", sdp } }` and answers 201 `{ session: { id }, transport: { sdp } }`.
+  Creating a WebRTC session bills 15 s up front, credited once it runs.
+- `session.client.data_channel.allowed_client_events: []` and
+  `allowed_server_events: []` lock the page's data channel: an empty list
+  allows nothing; the sideband is not affected. This is the documented
+  control the "Facts" section said was missing.
+- Responses delegation: `delegation: { type: "responses", responses: {
+  model, instructions, tools, tool_choice, parallel_tool_calls, reasoning,
+  max_output_tokens } }`. Backend events reach the sideband as
+  `response.event` envelopes `{ delegation_id, event }`; a finished function
+  call is the nested `response.output_item.done` whose `item` is a
+  `function_call` with `call_id`, `name` and `arguments`. The answer is
+  `response.item.create` with a `function_call_output`, then `response.create`.
+- `session.commentary.append` takes `delegation_id: null` (a non-null id is
+  refused with Responses delegation) and at most 500 tokens; it is
+  acknowledged by `session.commentary.appended` with `client_event_id`.
+- Standby: `wake_policy: { type: "speech" }` plus `idle_timeout_s` (5–60);
+  the sideband gets `session.paused` / `session.resumed`. With a wake policy
+  the model waits for speech, so it does not greet first.
+- The sideband reflects output audio (`session.output_audio.delta`, PCM16
+  24 kHz, with `start_ms`/`end_ms`) and input audio; it replays the last
+  3 s on attach, and replayed events keep their `event_id`.
+- Startup `input`: at most 128 messages and 8,192 tokens together.
+- `session.closed` carries `reason` (`close_requested`, `expired`,
+  `content`, `remote_hangup`, `connection_lost`) and final usage.
+
+### Build
+
+- **Backend model:** `gpt-6-luna`, reasoning `none`, `tool_choice: "auto"`,
+  no parallel tool calls. It is the cheapest model the Live guides name
+  ($0.10 / $0.50 per 1M tokens) and its only job is to call `ask_agent`.
+  `POLYGRAM_TALK_OPENAI_BACKEND_MODEL` overrides it.
+- **Two-step start.** The page learns the engine from `call/start`, so it
+  cannot send its offer there. `call/start` answers `{ engine: "openai",
+  callId }`; the page then posts its offer to `call/connect`, which creates
+  the Live session, attaches the sideband and returns the answer. A call
+  with no Live session yet is still "not started" (its link works again).
+- **Data channel.** The page's first offer has no data channel. If Live
+  refuses the offer (HTTP 400), `call/connect` answers `offer-rejected`
+  and the page retries once with one. Either way the session locks the
+  channel with the empty allowlists above, and the page never reads it.
+- **Settings.** Per chat, then bot, then `defaults`: `voiceCallEngine`
+  (`elevenlabs` | `openai`) and `voiceCallOpenAI: { voice, idleTimeoutS }`
+  (`marin`, 60). `idleTimeoutS: 0` keeps inference active after the first
+  wake, in case results appended in standby turn out not to be spoken. An
+  unknown value refuses the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
+- **Pause timing** on the server: a result goes out when 600 ms have passed
+  since the last input transcript delta and since the last voiced reflected
+  output audio or output transcript delta, and not before the previous
+  result was acknowledged and had 1.5 s to start. A refused append is
+  retried at the next pause, at most three times.
+- **Transcript** for `call_end`: input and output deltas grouped into turns
+  by speaker and a gap of 1.5 s on the session timeline, plus task and
+  result lines; the finaliser is unchanged.
+- **Lifecycle.** The sideband re-attaches with backoff and drops replayed
+  events by `event_id`. A call end sends `session.close` and waits up to
+  5 s for `session.closed`; a session the sideband cannot reach is closed
+  with `POST /v1/live/sessions/{id}/hangup`. Session ids are saved in
+  `<state dir>/openai-sessions/` until closed, and closed on the next start.
+  A `session.closed` from OpenAI ends the call.
+- **Probe:** `scripts/talk-openai-probe.js` opens a WebSocket session with
+  the engine's own configuration and sideband code, speaks a short audio or
+  text prompt, and checks that `ask_agent` runs, its stub result is spoken,
+  and the session closes with usage.
