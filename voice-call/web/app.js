@@ -412,14 +412,27 @@
       // The user left while the session was connecting.
       if (document.visibilityState === 'hidden') leftApp('hidden');
     };
-    const onDisconnect = (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected'); };
+    const gptLive = started.engine === 'openai';
+    const onDisconnect = (details) => {
+      if (!mine()) return;
+      const lostLine = () => finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected');
+      if (!gptLive) { lostLine(); return; }
+      // The talk service ends a GPT-Live call by closing its session, which
+      // the peer sees as a lost connection: ask the service first.
+      api('api/call/ping', { callId: started.callId })
+        .then(() => { if (mine()) lostLine(); })
+        .catch((e) => {
+          if (!mine()) return;
+          if (e && e.status === 404) finish('The call has ended.', undefined, 'gone');
+          else lostLine();
+        });
+    };
     const onModeChange = ({ mode }) => {
       if (!mine()) return;
       s.mode = mode;
       if (mode === 'speaking') s.thinkingSince = null;
       render();
     };
-    const gptLive = started.engine === 'openai';
     // Aborted when the call ends while GPT-Live connects: the microphone and
     // the peer go at once, and the pending call/connect is cancelled.
     const Abort = window.AbortController;

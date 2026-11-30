@@ -698,6 +698,20 @@ describe('voice call page: a chat on GPT-Live', () => {
     assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'gone' }]);
   });
 
+  test('the service ending the call reads as ended, not as a lost connection; a real loss still says lost', async () => {
+    const ended = await live({ pingStatus: 404 });
+    ended.peerState('failed');
+    await settle();
+    assert.equal(ended.el('notice').textContent, 'The call has ended.');
+    assert.deepEqual(ended.ends(), [{ callId: 'call-1', trigger: 'gone' }]);
+    const lost = await live();
+    lost.peerState('failed');
+    await settle();
+    assert.equal(lost.el('notice').textContent, 'The connection was lost.');
+    assert.deepEqual(lost.ends(), [{ callId: 'call-1', trigger: 'disconnected' }]);
+    assert.equal(lost.stoppedTracks.length, 1);
+  });
+
   test('a closing WebView ends a live call and closes the peer', async () => {
     const page = await live();
     page.pagehide();
