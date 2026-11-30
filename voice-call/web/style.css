@@ -7,9 +7,10 @@
   --user: #8fd3ff;
   --end: #e5484d;
   --warn: #f2a65a;
-  /* Height the stage leaves for the rest: header, status line and call
-     buttons (about 170px), plus the safe areas added where it is used. */
-  --stage-reserve: 170px;
+  /* Height the stage leaves for the rest, each in its own row: header,
+     status line, task chip, at least three lines of captions and the call
+     buttons (about 300px), plus the safe areas added where it is used. */
+  --stage-reserve: 300px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -27,11 +28,14 @@ body {
   height: 100%;
   max-width: 480px;
   margin: 0 auto;
-  padding: max(16px, env(safe-area-inset-top)) 16px 0;
+  padding: max(16px, env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: center;
 }
+/* Everything but the captions keeps its height; the captions take what is
+   left between the task chip and the buttons. */
+.call > * { flex: none; }
 .head { width: 100%; min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 10px; }
 .head .who { min-width: 0; text-align: center; }
 .head.with-avatar .who { text-align: left; }
@@ -84,10 +88,10 @@ body {
   transition: opacity .45s ease;
 }
 .portal img.on { opacity: 1; }
-.state { text-align: center; font-size: 15px; letter-spacing: .2px; min-height: 22px; opacity: .85; }
+.state { margin-top: 4px; text-align: center; font-size: 15px; letter-spacing: .2px; min-height: 22px; opacity: .85; }
 .task {
-  margin: 12px auto 0;
-  max-width: 300px;
+  margin: 8px auto 0;
+  max-width: min(300px, 100%);
   padding: 7px 12px;
   border-radius: 999px;
   background: var(--chip);
@@ -116,11 +120,10 @@ body {
   color: var(--warn);
 }
 .caps {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: calc(118px + env(safe-area-inset-bottom));
-  height: 120px;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  margin-top: 12px;
   overflow: hidden;
   font-size: 14px;
   line-height: 1.45;
@@ -134,14 +137,12 @@ body {
 .caps .u { color: var(--user); }
 .caps .b { color: var(--fg); }
 .bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: calc(34px + env(safe-area-inset-bottom));
+  width: 100%;
+  margin-top: 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0 36px;
+  padding: 0 20px;
 }
 .btn {
   width: 58px;
@@ -160,9 +161,10 @@ body {
 .btn.muted { background: var(--fg); color: var(--bg); }
 .btn[aria-pressed="false"]#captions { color: var(--muted-fg); }
 .btn svg { width: 24px; height: 24px; }
-/* Short screens (landscape): the header gives its room to the task chip,
-   so the stage, its status line and the chip all stay above the buttons. */
+/* Short screens (landscape): the header gives its room to the stage, so
+   it, its status line and the chip stay above the buttons; the captions get
+   what is left, if anything. */
 @media (max-height: 480px) {
-  :root { --stage-reserve: 176px; }
+  :root { --stage-reserve: 190px; }
   .head { display: none; }
 }

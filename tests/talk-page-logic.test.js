@@ -210,6 +210,19 @@ describe('persona', () => {
     assert.ok(P.PORTAL * (1 + P.BREATH) < P.RING - P.RING_WIDTH_MAX / 2);
   });
 
+  test('the status line, the task chip and the captions each have their own row above the buttons', () => {
+    // Ivan's screenshots on 0.62.1 (Telegram Desktop): the status line ran
+    // over the captions and the task chip over the last caption. The
+    // captions were pinned to the bottom over whatever the stage left.
+    const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
+    const rule = (selector) => new RegExp(`(^|\\n)${selector.replace('.', '\\.')} \\{([^}]*)\\}`).exec(css)[2];
+    for (const selector of ['.caps', '.bar', '.state', '.task']) assert.doesNotMatch(rule(selector), /position: absolute/, selector);
+    assert.match(rule('.call'), /flex-direction: column/);
+    assert.match(rule('.caps'), /flex: 1 1 auto/, 'the captions take the room left between the chip and the buttons');
+    assert.match(rule('.caps'), /min-height: 0/);
+    assert.match(rule('.caps'), /justify-content: flex-end/, 'the newest caption sits right above the buttons');
+  });
+
   test('the portal in the CSS sits where the canvas geometry expects it', () => {
     const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
     const inset = Number(/\.portal \{[^}]*inset: ([\d.]+)%;/.exec(css)[1]);
