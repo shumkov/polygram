@@ -82,7 +82,7 @@ async function harness(t, { fake, engine = true, stateDir, validate = {}, daemon
   const openai = engine ? createOpenAIEngine({
     keyFile, prompts: PROMPTS, stateDir: sessionsDir, fetchImpl: f.fetchImpl,
     sidebandBase: f.sideband.url('').replace(/\/$/, ''), apiBase: 'https://api.openai.test', logger,
-    timing: { closeWaitMs: 500, reattachDelaysMs: [20], ...timing },
+    timing: { closeWaitMs: 500, reattachDelaysMs: [20], closeRetryDelaysMs: [20, 40], ...timing },
   }) : null;
   const { createStubTasks } = require('../lib/talk/stub-tasks');
   const { server, registry, leftovers, shutdown } = createTalkServer({
@@ -306,6 +306,27 @@ describe('a GPT-Live call in progress', () => {
     await waitFor(() => conn.messages.some((m) => m.type === 'session.commentary.append'), 6000);
     assert.match(conn.messages.find((m) => m.type === 'session.commentary.append').content, /This is a test result for the task/);
     assert.equal(h.calls.submit.length, 0);
+  });
+
+  test('a call dropped while its session is being created still gets it closed, and service stop waits for that', async (t) => {
+    const h = await harness(t);
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    h.live.respond = async () => {
+      await held;
+      return new Response(JSON.stringify({ session: { id: 'live_late' }, transport: { type: 'webrtc', sdp: ANSWER } }), { status: 201 });
+    };
+    await h.start();
+    const connecting = h.connect();
+    await waitFor(() => h.live.sessions.length === 1);
+    const stopping = h.shutdown(4000);
+    release();
+    await stopping;
+    // Closed before the service would exit: over its sideband, or hung up.
+    const closedOverSideband = h.sideband.connections.some((c) => c.messages.some((m) => m.type === 'session.close'));
+    assert.ok(closedOverSideband || h.live.hangups.includes('live_late'), 'the late session was closed');
+    assert.deepEqual(fs.readdirSync(h.sessionsDir), []);
+    assert.equal((await connecting).status, 404);
   });
 
   test('service stop closes the open session before exit', async (t) => {
