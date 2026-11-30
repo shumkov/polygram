@@ -351,7 +351,7 @@ On iOS and Android Telegram, in the enabled chat:
 5. Swipe down: the app must not close. On a phone, lock the screen or leave
    the app: the call ends, and its transcript reaches the session within
    about two minutes. On Telegram Desktop, switch windows or take a
-   screenshot: the call goes on. Mute,
+   screenshot: the call goes on (it ends after five minutes hidden). Mute,
    Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
    chat again." A call that stood down to the orb before it talked (a
@@ -379,7 +379,8 @@ caller's turn number, and how many requests in a row ElevenLabs sent for
 the same turn: each `again` is a whole new generation the caller waits
 through), `call end … trigger=` (what
 ended it on the page: `end-button`, `pagehide`, `hidden` on a phone,
-`disconnected`, `gone`, a failed start), `call handed over` /
+`hidden-timeout` on Desktop, `disconnected`, `gone`, a failed start),
+`call handed over` /
 `hand-over retry` / `hand-over failed` (the transcript).
 
 ## 7. Persona (optional)

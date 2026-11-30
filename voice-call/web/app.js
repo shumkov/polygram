@@ -34,6 +34,9 @@
   const PERSONA_WAIT_MS = 2000;
   const MIC_NEEDED = 'Microphone access is needed. Allow it for Telegram and try again.';
   const TASK_REFUSED = 'The task could not be handed over. Ask again, or type it in the chat.';
+  // On Desktop a hidden call goes on, but not for good: a window forgotten
+  // behind others must not hold the call and the microphone for the hour.
+  const HIDDEN_END_MS = 5 * 60_000;
 
   // ── Telegram Mini App bridge ─────────────────────────────────────────
   // The few web events this page needs (core.telegram.org/api/web-events),
@@ -94,7 +97,7 @@
   const s = {
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
-    pending: new Map(), ready: [], pollTimer: null, pingTimer: null,
+    pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
     // What the talker last showed with show_emotion, when it last spoke, and
     // when the user's latest turn started (it ends the previous emotion).
     emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
@@ -454,6 +457,7 @@
     s.callId = null;
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
+    if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
     s.pending.clear();
     s.ready = [];
     s.thinkingSince = null;
@@ -475,15 +479,24 @@
   // A phone takes the microphone from an app in the background: leaving
   // Telegram there ends a live call. On Desktop the Mini App is a panel
   // whose focus and visibility change while the microphone keeps working,
-  // so only End or a closing WebView ends it (L.endsWhenHidden). While
-  // connecting, the microphone prompt may hide the page, so a hidden page is
-  // checked once the session is up instead (goLive).
-  const leftApp = (trigger) => { if (s.phase === 'live' && L.endsWhenHidden(launch.platform)) endCall(trigger); };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); });
+  // so only End, a closing WebView, or HIDDEN_END_MS hidden ends it
+  // (L.endsWhenHidden). While connecting, the microphone prompt may hide
+  // the page, so a hidden page is checked once the session is up instead
+  // (goLive).
+  const leftApp = (trigger) => {
+    if (s.phase !== 'live') return;
+    if (L.endsWhenHidden(launch.platform)) { endCall(trigger); return; }
+    if (!s.hiddenTimer) s.hiddenTimer = setTimeout(() => { s.hiddenTimer = null; endCall('hidden-timeout'); }, HIDDEN_END_MS);
+  };
+  const cameBack = () => { if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; } };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); else cameBack(); });
   window.addEventListener('pagehide', () => endCall('pagehide'));
   // Telegram's "deactivated" (the Mini App minimized inside Telegram) is
   // not leaving: the app stays in the foreground with its microphone.
-  tg.onEvent((type, data) => { if (type === 'visibility_changed' && data && data.is_visible === false) leftApp('hidden'); });
+  tg.onEvent((type, data) => {
+    if (type !== 'visibility_changed' || !data) return;
+    if (data.is_visible === false) leftApp('hidden'); else if (data.is_visible === true) cameBack();
+  });
 
   el.orbButton.addEventListener('click', () => startCall());
   el.end.addEventListener('click', () => endCall('end-button'));

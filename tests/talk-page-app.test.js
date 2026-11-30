@@ -189,7 +189,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     // task poll, the stage's loading fallback) wait for runTimers().
     setTimeout: (fn, ms) => {
       if (ms <= 500) { setImmediate(fn); return 0; }
-      const timer = { fn };
+      const timer = { fn, ms };
       timers.push(timer);
       return timer;
     },
@@ -220,6 +220,8 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     runTimers: () => { for (const timer of timers.splice(0)) timer.fn?.(); },
     // The page going to the background, the WebView closing, a Telegram event.
     hide: () => { document.visibilityState = 'hidden'; for (const fn of docListeners.visibilitychange || []) fn({}); },
+    show: () => { document.visibilityState = 'visible'; for (const fn of docListeners.visibilitychange || []) fn({}); },
+    timerDelays: () => timers.filter((timer) => timer.fn).map((timer) => timer.ms),
     pagehide: () => { for (const fn of winListeners.pagehide || []) fn({}); },
     telegram: (type, data) => sandbox.Telegram.WebView.receiveEvent(type, data),
     ends: () => requests.filter((r) => r.url === 'api/call/end').map((r) => r.body),
@@ -383,6 +385,31 @@ describe('voice call page: what ends a call', () => {
       page.el('end').click();
       await settle();
       assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }], platform);
+    }
+  });
+
+  test('on Desktop a call hidden for five minutes ends; one shown again in time goes on', async () => {
+    // PR #179 review: a forgotten Desktop window must not keep a call (and
+    // the microphone) open for the full hour.
+    const page = opened('macos');
+    await settle();
+    page.hide();
+    assert.ok(page.timerDelays().includes(5 * 60_000));
+    page.runTimers();
+    await settle();
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'hidden-timeout' }]);
+    for (const [hide, show] of [
+      [(p) => p.hide(), (p) => p.show()],
+      [(p) => p.telegram('visibility_changed', { is_visible: false }), (p) => p.telegram('visibility_changed', { is_visible: true })],
+    ]) {
+      const back = opened('macos');
+      await settle();
+      hide(back);
+      show(back);
+      back.runTimers();
+      await settle();
+      assert.deepEqual(back.ends(), []);
+      assert.equal(back.el('state').textContent, 'Listening');
     }
   });
 

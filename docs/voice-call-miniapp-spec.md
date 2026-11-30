@@ -50,9 +50,10 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
   On a phone (`tgWebAppPlatform` ios/android) leaving Telegram ends the
   call (the system cuts the mic in the background). On Desktop and the web
   clients the Mini App is a panel whose focus and visibility change with
-  screenshots and window switches while the mic keeps working, so only End
-  or a closing WebView (`pagehide`) ends it (Ivan's call on 0.62.1 from
-  Telegram Desktop on macOS ended at 51 s without End).
+  screenshots and window switches while the mic keeps working, so only End,
+  a closing WebView (`pagehide`) or five minutes hidden (a window forgotten
+  behind others) ends it (Ivan's call on 0.62.1 from Telegram Desktop on
+  macOS ended at 51 s without End).
 
 ## Architecture
 
