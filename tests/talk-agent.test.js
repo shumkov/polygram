@@ -210,7 +210,7 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, omitRules = false, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, omitRules = false, dictionaryStatus = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
@@ -269,6 +269,10 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
       const { value, ...rest } = found;
       const usedBy = [...agents.values()].filter((a) => a.conversation_config?.agent?.prompt?.custom_llm?.api_key?.secret_id === found.secret_id).map((a) => ({ id: a.agent_id, type: 'available' }));
       return reply(200, { ...rest, used_by: { agents: usedBy } });
+    }
+    // A key without the pronunciation dictionary permission.
+    if (dictionaryStatus && u.pathname.startsWith('/v1/pronunciation-dictionaries')) {
+      return reply(dictionaryStatus, { detail: { status: 'missing_permissions', message: 'The API key you used is missing the permission pronunciation_dictionaries_read' } });
     }
     const dictionaryMatch = /^\/v1\/pronunciation-dictionaries\/([^/]+?)(\/set-rules)?$/.exec(u.pathname);
     if (u.pathname === '/v1/pronunciation-dictionaries' && init.method === 'GET') {
@@ -586,6 +590,46 @@ describe('talk-agent-apply', () => {
       (err) => err.status === 422 && /bad field/.test(err.message) && !err.message.includes(KEY) && !err.message.includes(LLM_SECRET)
         && /--tool-id ask_agent=tool_ask000001 --tool-id show_emotion=tool_ask000002/.test(err.message),
     );
+  });
+
+  test('a key without the dictionary permission applies everything else, with one warning', async () => {
+    // The first live apply (2026-11-30): GET /v1/pronunciation-dictionaries
+    // answered 401 and the whole run stopped, so the agent kept Flash and the
+    // 7 s turn timeout. The stress mark in the prompt and greeting still works
+    // without the dictionary.
+    for (const status of [401, 403]) {
+      const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
+      const api = fakeApi({ dictionaryStatus: status, agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['client_tool_call'] } } } } });
+      const out = await run(api, { agentId: live });
+      assert.equal(out.pronunciationId, null, String(status));
+      assert.equal(out.warnings.length, 1);
+      assert.match(out.warnings[0], new RegExp(`pronunciation dictionary skipped: ElevenLabs answered HTTP ${status}`));
+      assert.ok(!out.warnings[0].includes(KEY));
+      assert.equal(api.steps().filter((step) => step.includes('pronunciation-dictionaries')).length, 1, 'one try, then skipped');
+      const stored = api.agents.get(live).conversation_config;
+      assert.deepEqual([stored.tts.model_id, stored.turn.turn_timeout], ['eleven_v4_turbo', 30]);
+      assert.equal(stored.tts.pronunciation_dictionary_locators, undefined);
+    }
+    // Any other failure still stops the run.
+    await assert.rejects(run(fakeApi({ dictionaryStatus: 500 })), /GET \/v1\/pronunciation-dictionaries.* failed: HTTP 500/);
+  });
+
+  test('--no-pronunciation-dictionary leaves the dictionary out, with one warning', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-agent-'));
+    try {
+      const keyFile = path.join(dir, 'el.key');
+      const secretFile = path.join(dir, 'talk-llm.secret');
+      fs.writeFileSync(keyFile, `${KEY}\n`, { mode: 0o600 });
+      const api = fakeApi({ clientEvents: ['client_tool_call'] });
+      const lines = [];
+      const out = await main(['--key-file', keyFile, '--llm-secret-file', secretFile, '--no-pronunciation-dictionary'], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
+      assert.equal(out.pronunciationId, null);
+      assert.ok(!api.steps().some((step) => step.includes('pronunciation-dictionaries')));
+      assert.deepEqual(lines.filter((l) => l.startsWith('Warning:')), ['Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark in the prompt and greeting alone.']);
+      const dry = [];
+      await main(['--dry-run', '--no-pronunciation-dictionary'], { fetchImpl: async () => { throw new Error('sent'); }, log: (l) => dry.push(l) });
+      assert.doesNotMatch(dry[0], /pronunciation-dictionaries|pronunciation_dictionary_locators/);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('--dry-run sends nothing; a real run needs a key file', async () => {

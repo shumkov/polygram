@@ -9,7 +9,7 @@
  *   polygram-talk-agent --key-file <path> --llm-secret-file <path> [--agent-id <id>]
  *        [--tool-id <name>=<id> ...] [--config voice-call/agent.json]
  *        [--tool <tool.json> ...] [--pronunciation voice-call/pronunciation.json]
- *        [--dry-run]
+ *        [--no-pronunciation-dictionary] [--dry-run]
  *
  * --tool replaces the default tool list; --tool-id names a known tool's id
  * (a bare id means ask_agent).
@@ -34,7 +34,10 @@
  *      tts.pronunciation_dictionary_locators names it at that version. The
  *      rules are alias rules: they change the text before the voice reads
  *      it, so they work with every TTS model (phoneme rules in Russian need
- *      a v4 model and are skipped by the others);
+ *      a v4 model and are skipped by the others). The dictionary is
+ *      optional: a key without the pronunciation dictionary permission
+ *      (HTTP 401 or 403 there) or --no-pronunciation-dictionary skips it
+ *      with one warning, and everything else is applied and read back;
  *   2. each tool is updated in place (PATCH /v1/convai/tools/<id>) when it
  *      is known (--tool-id, or the agent's own tool of that name), else
  *      created (POST /v1/convai/tools);
@@ -339,7 +342,20 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   // value every call is refused, and a failed tool update must not extend
   // that.
   const secret = customLlm ? await applyLlmSecret(request, llmSecret) : null;
-  const dictionary = rules ? await applyPronunciation(request, rules) : null;
+  const warnings = [];
+  let dictionary = null;
+  if (rules) {
+    try {
+      dictionary = await applyPronunciation(request, rules);
+    } catch (err) {
+      // The dictionary is a second line for the name's stress (the prompt
+      // and greeting carry the mark too): a key without its permission must
+      // not hold back the rest of the agent.
+      if (err?.status !== 401 && err?.status !== 403) throw err;
+      warnings.push(`pronunciation dictionary skipped: ElevenLabs answered HTTP ${err.status} (the key lacks the pronunciation dictionary permission).`
+        + ' The voice reads Ivan\'s name from the stress mark in the prompt and greeting alone; give the key that permission and run again.');
+    }
+  }
 
   const known = { ...(agentId ? await findAgentTools(request, agentId) : {}), ...toolIds };
   const ids = {};
@@ -376,7 +392,6 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   }
 
   let stored = await request('GET', agentPath(agent));
-  const warnings = [];
   const events = stored?.conversation_config?.conversation?.client_events;
   if (Array.isArray(events)) {
     if (!events.includes('client_tool_call')) {
@@ -452,7 +467,7 @@ function parseArgs(argv) {
   const root = path.join(__dirname, '..', 'voice-call');
   const args = {
     config: path.join(root, 'agent.json'), tools: [], pronunciation: path.join(root, 'pronunciation.json'),
-    agentId: null, toolIds: {}, keyFile: null, llmSecretFile: null, dryRun: false,
+    agentId: null, toolIds: {}, keyFile: null, llmSecretFile: null, noDictionary: false, dryRun: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -468,6 +483,7 @@ function parseArgs(argv) {
     } else if (a === '--config') args.config = argv[++i];
     else if (a === '--tool') args.tools.push(argv[++i]);
     else if (a === '--pronunciation') args.pronunciation = argv[++i];
+    else if (a === '--no-pronunciation-dictionary') args.noDictionary = true;
     else throw new Error(`Unknown argument: ${a}`);
   }
   if (args.tools.length === 0) args.tools = TOOL_FILES.map((f) => path.join(root, f));
@@ -478,8 +494,8 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
   const args = parseArgs(argv);
   const config = JSON.parse(fs.readFileSync(args.config, 'utf8'));
   const tools = args.tools.map((file) => JSON.parse(fs.readFileSync(file, 'utf8')));
-  const pronunciation = JSON.parse(fs.readFileSync(args.pronunciation, 'utf8'));
-  checkRules(pronunciation);
+  const pronunciation = args.noDictionary ? null : JSON.parse(fs.readFileSync(args.pronunciation, 'utf8'));
+  if (pronunciation) checkRules(pronunciation);
   if (args.dryRun) {
     const steps = tools.map((tool) => {
       const { name } = tool.tool_config;
@@ -495,17 +511,22 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
       ? `PATCH ${API}/v1/convai/secrets/<id of ${LLM_SECRET_NAME}>, or POST ${API}/v1/convai/secrets if it does not exist (value from --llm-secret-file, not shown)\n`
       : '';
     if (secretStep) body.conversation_config.agent.prompt.custom_llm.api_key = { secret_id: `<${LLM_SECRET_NAME} secret id>` };
-    const dictionaryStep = `POST ${API}/v1/pronunciation-dictionaries/<id of ${PRONUNCIATION_NAME}>/set-rules, or POST ${API}/v1/pronunciation-dictionaries/add-from-rules if it does not exist\n${JSON.stringify(pronunciation, null, 2)}\n`;
-    body.conversation_config.tts = {
-      ...body.conversation_config.tts,
-      pronunciation_dictionary_locators: [{ pronunciation_dictionary_id: `<${PRONUNCIATION_NAME} id>`, version_id: '<its new version id>' }],
-    };
+    const dictionaryStep = pronunciation
+      ? `POST ${API}/v1/pronunciation-dictionaries/<id of ${PRONUNCIATION_NAME}>/set-rules, or POST ${API}/v1/pronunciation-dictionaries/add-from-rules if it does not exist\n${JSON.stringify(pronunciation, null, 2)}\n`
+      : '';
+    if (pronunciation) {
+      body.conversation_config.tts = {
+        ...body.conversation_config.tts,
+        pronunciation_dictionary_locators: [{ pronunciation_dictionary_id: `<${PRONUNCIATION_NAME} id>`, version_id: '<its new version id>' }],
+      };
+    }
     log(`Dry run, nothing sent.\n${steps.join('\n')}\n${secretStep}${dictionaryStep}${agentStep}\n${JSON.stringify(body, null, 2)}`);
     return null;
   }
   if (!args.keyFile) throw new Error('--key-file is required (an ElevenLabs key with ElevenAgents write)');
   const llmSecret = customLlmOf(config) ? readOrCreateLlmSecret(args.llmSecretFile) : null;
   const request = createClient({ apiKey: readKey(args.keyFile), fetchImpl, hidden: [llmSecret] });
+  if (!pronunciation) log('Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark in the prompt and greeting alone.');
   const result = await applyAgent({ config, tools, agentId: args.agentId, toolIds: args.toolIds, llmSecret, pronunciation, request });
   const attached = Object.entries(result.toolIds).map(([name, id]) => `${name} ${id}`).join(', ');
   log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with tools ${attached}`
