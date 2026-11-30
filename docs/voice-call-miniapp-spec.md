@@ -454,10 +454,14 @@ identity to the system prompt, so the talker prompt states who it is.
    ещё работаю над этим." / "Still working on it." (the language of the
    caller's last words) and marks the task. A
    request that ends on the result of a `skip_turn`, or on an `ask_agent`
-   hand-over the page accepted ("Task accepted…") when the talker said its
-   preamble with it, gets an empty answer: one preamble, not two. The model
-   still answers when nothing was said with the call, when the hand-over
-   failed (the caller must hear it), when the caller spoke since, and after
+   hand-over the talker said its preamble for since the caller last spoke
+   (with the call or, as ElevenLabs records it, in a message of its own),
+   gets an empty answer: one preamble, not two. The tool message need not be
+   the page's answer (`expects_response: false`: ElevenLabs does not wait
+   for it), so only one of the page's refusals ("The task could not be
+   handed over…" and the like) or `is_error` counts against it. The model
+   still answers when nothing was said for the call, when the hand-over was
+   refused (the caller must hear it), when the caller spoke since, and after
    `show_emotion` alone (an interjection is followed by its substance).
 4. Rewrite (a whitelist; everything else ElevenLabs sent is dropped):
    - `model` = `POLYGRAM_TALK_LLM_MODEL` (default `claude-haiku-5-5`),

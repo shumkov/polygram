@@ -608,6 +608,38 @@ describe('custom LLM: silence is answered without the model', () => {
     }
   });
 
+  test('after a hand-over the talker spoke for, the next turn is silent whatever shape ElevenLabs gives it', async (t) => {
+    // Ivan's call on 0.62.1: after "Сейчас посмотрю, что горит." and the
+    // ask_agent call, ElevenLabs asked again (messages=8) and the model said
+    // "Жду ответа…". The preamble may be its own message before the call,
+    // and with expects_response false the tool message need not be the
+    // page's answer.
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Жду ответа, секунду.' }), 'data: [DONE]\n\n']));
+    const h = await harness(t, { proxy });
+    const call = (id) => ({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'ask_agent', arguments: '{"task":"What is on fire"}' } }] });
+    const shapes = [
+      // the preamble as its own message, then the call, then ElevenLabs' own tool message;
+      [...asked('Давай. Давай.'), { role: 'assistant', content: 'Сейчас посмотрю, что горит.' }, call('a1'), { role: 'tool', tool_call_id: 'a1', content: 'Tool call sent to the client.' }],
+      // the preamble with the call, any tool message that is not a refusal.
+      [...asked('Давай.'), { ...call('a2'), content: 'Сейчас посмотрю.' }, { role: 'tool', tool_call_id: 'a2', content: '' }],
+    ];
+    for (const messages of shapes) {
+      const events = eventsOf(await (await h.llm(h.request(messages, { tools: [ASK_AGENT, SKIP_TURN] }))).text());
+      assert.ok(!events.some((e) => e.choices[0].delta.content || e.choices[0].delta.tool_calls), JSON.stringify(messages.at(-1)));
+    }
+    assert.equal(proxy.seen.length, 0);
+    // Every refusal the page's ask_agent can answer still reaches the model:
+    // the caller must hear that the task did not go.
+    const page = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
+    const askAgent = page.slice(page.indexOf('async function askAgent'), page.indexOf('function schedulePoll'));
+    const refusals = [...askAgent.matchAll(/return '([^']+)'/g)].map((m) => m[1]).filter((text) => text !== ACCEPTED);
+    assert.equal(refusals.length, 4, refusals.join(' | '));
+    for (const [i, refusal] of refusals.entries()) {
+      await (await h.llm(h.request([...asked('Давай.'), { role: 'assistant', content: 'Сейчас посмотрю.' }, call('r'), { role: 'tool', tool_call_id: 'r', content: refusal }], { tools: [ASK_AGENT, SKIP_TURN] }))).text();
+      assert.equal(proxy.seen.length, i + 1, refusal);
+    }
+  });
+
   test('silence plumbing never reaches the model or the transcript, and does not switch the language', async (t) => {
     const proxy = await fakeProxy(t, (req, res) => res.writeHead(500).end());
     const h = await harness(t, { proxy });
