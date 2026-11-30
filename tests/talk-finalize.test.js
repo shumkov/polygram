@@ -34,6 +34,11 @@ test('drain waits for a hand-over that is between retries, and gives up at its b
   assert.ok(Date.now() - t0 < 1_000, 'the budget bounds the wait');
 });
 
+test('a hand-over the page could not make shows in the transcript', () => {
+  const text = renderTranscript({ callerName: 'Ivan', turns: [{ kind: 'task', text: 'Count orders' }, { kind: 'refused' }] });
+  assert.equal(text, 'Shumabit → agent: Count orders\n(the task could not be handed over)');
+});
+
 test('a transcript longer than the daemon accepts keeps its newest whole lines', () => {
   const turns = Array.from({ length: 3000 }, (_, i) => ({ kind: 'caller', text: `${'x'.repeat(100)} ${i}` }));
   const text = renderTranscript({ callerName: 'I'.repeat(64), turns, lastReply: [{ kind: 'talker', text: 'the last word' }] });

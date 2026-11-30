@@ -33,6 +33,10 @@
   // How long the stage waits for the persona manifest before showing the orb.
   const PERSONA_WAIT_MS = 2000;
   const MIC_NEEDED = 'Microphone access is needed. Allow it for Telegram and try again.';
+  const TASK_REFUSED = 'The task could not be handed over. Ask again, or type it in the chat.';
+  // On Desktop a hidden call goes on, but not for good: a window forgotten
+  // behind others must not hold the call and the microphone for the hour.
+  const HIDDEN_END_MS = 5 * 60_000;
 
   // ── Telegram Mini App bridge ─────────────────────────────────────────
   // The few web events this page needs (core.telegram.org/api/web-events),
@@ -93,7 +97,7 @@
   const s = {
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
-    pending: new Map(), ready: [], pollTimer: null, pingTimer: null,
+    pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
     // What the talker last showed with show_emotion, when it last spoke, and
     // when the user's latest turn started (it ends the previous emotion).
     emotion: null, emotionAt: 0, lastSpeakingAt: 0, userTurnAt: 0,
@@ -116,7 +120,7 @@
     el.orbButton.disabled = live || s.phase === 'connecting';
     const tasks = [...s.pending.values()];
     el.task.hidden = tasks.length === 0;
-    if (tasks.length === 1) el.taskText.textContent = tasks[0].task;
+    if (tasks.length === 1) el.taskText.textContent = tasks[0].label;
     else if (tasks.length > 1) el.taskText.textContent = `${tasks.length} tasks running`;
     showFace(Date.now());
   }
@@ -233,11 +237,17 @@
     try {
       const { taskId } = await api('api/task', { callId: s.callId, task });
       if (s.attempt !== attempt) return 'The call has ended.';
-      s.pending.set(taskId, { taskId, task });
+      notice('');
+      s.pending.set(taskId, { taskId, task, label: L.taskLabel(params) });
       render();
       schedulePoll();
       return 'Task accepted; its result will come later in this call.';
     } catch (e) {
+      if (s.attempt !== attempt) return 'The call has ended.';
+      // ask_agent does not wait for this answer, so the talker learns of the
+      // refusal from a marker at the next pause, like a result.
+      notice(TASK_REFUSED);
+      s.ready.push({ refused: L.refusalReason(e) });
       return 'The task could not be handed over right now.';
     }
   }
@@ -276,7 +286,7 @@
     })) return;
     const item = s.ready.shift();
     try {
-      s.conversation.sendUserMessage(L.resultMarker(item.taskId));
+      s.conversation.sendUserMessage(item.refused ? L.refusalMarker(item.refused) : L.resultMarker(item.taskId));
       s.thinkingSince = now;
       // The result starts a new reply, like a user turn.
       s.userTurnAt = now;
@@ -348,7 +358,7 @@
       return;
     }
     if (!mine()) {
-      api('api/call/end', { callId: started.callId }, { keepalive: true }).catch(() => {});
+      api('api/call/end', { callId: started.callId, trigger: 'superseded' }, { keepalive: true }).catch(() => {});
       return;
     }
     s.callId = started.callId;
@@ -363,15 +373,15 @@
       if (!mine()) return;
       // A refusal on the automatic start waits for the tap; a refusal after
       // the tap, and any other failure, ends the attempt with the reason.
-      if (!L.isPermissionError(e)) finish('Could not start the voice session. Try again.');
-      else if (auto) finish('', 'idle');
-      else finish(MIC_NEEDED);
+      if (!L.isPermissionError(e)) finish('Could not start the voice session. Try again.', undefined, 'start-failed');
+      else if (auto) finish('', 'idle', 'mic-blocked');
+      else finish(MIC_NEEDED, undefined, 'mic-denied');
       return;
     }
     if (!mine()) { stopStream(mic); return; }
     if (auto && !(await audioCanStart())) {
       stopStream(mic);
-      if (mine()) finish('', 'idle');
+      if (mine()) finish('', 'idle', 'audio-blocked');
       return;
     }
     if (!mine()) { stopStream(mic); return; }
@@ -385,12 +395,12 @@
         api('api/call/ping', { callId: s.callId }).catch((e) => {
           // The talk service no longer has the call (it restarted, or ended
           // the call): every further turn would go unanswered.
-          if (mine() && e && e.status === 404) finish('The call has ended.');
+          if (mine() && e && e.status === 404) finish('The call has ended.', undefined, 'gone');
         });
       }, PING_MS);
       render();
       // The user left while the session was connecting.
-      if (document.visibilityState === 'hidden') endCall();
+      if (document.visibilityState === 'hidden') leftApp('hidden');
     };
     let conversation;
     try {
@@ -404,7 +414,7 @@
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
         clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
         onConnect: goLive,
-        onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : ''); },
+        onDisconnect: (details) => { if (mine()) finish(details && details.reason === 'error' ? 'The connection was lost.' : '', undefined, 'disconnected'); },
         onError: (message) => { if (mine() && s.phase !== 'live') notice(String(message || 'Voice connection failed.')); },
         onModeChange: ({ mode }) => {
           if (!mine()) return;
@@ -427,7 +437,7 @@
       if (!mine()) return;
       // The microphone was already granted above, so this is the session
       // failing, whatever its message says.
-      finish('Could not start the voice session. Try again.');
+      finish('Could not start the voice session. Try again.', undefined, 'start-failed');
       return;
     }
     stopStream(mic);
@@ -437,8 +447,9 @@
   }
 
   // Ends the call. 'idle' instead of 'ended' is the automatic start
-  // standing down: the orb offers the start again.
-  function finish(message, phase) {
+  // standing down: the orb offers the start again. `trigger` says what ended
+  // it, for the talk service's log.
+  function finish(message, phase, trigger) {
     s.attempt += 1;
     const callId = s.callId;
     const conversation = s.conversation;
@@ -446,6 +457,7 @@
     s.callId = null;
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
+    if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
     s.pending.clear();
     s.ready = [];
     s.thinkingSince = null;
@@ -455,25 +467,39 @@
     s.phase = phase || 'ended';
     tg.confirmClose(false);
     if (conversation) conversation.endSession().catch(() => {});
-    if (callId) api('api/call/end', { callId }, { keepalive: true }).catch(() => {});
+    if (callId) api('api/call/end', { callId, trigger: trigger || 'page' }, { keepalive: true }).catch(() => {});
     notice(message || '');
     render();
   }
 
-  function endCall() {
-    if (s.phase === 'live' || s.phase === 'connecting') finish('');
+  function endCall(trigger) {
+    if (s.phase === 'live' || s.phase === 'connecting') finish('', undefined, trigger);
   }
 
-  // iOS cuts the microphone in the background: leaving the app ends a live
-  // call. While connecting, the microphone prompt may hide the page, so a
-  // hidden page is checked once the session is up instead (goLive).
-  const leftApp = () => { if (s.phase === 'live') endCall(); };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp(); });
-  window.addEventListener('pagehide', endCall);
-  tg.onEvent((type, data) => { if (type === 'visibility_changed' && data && data.is_visible === false) leftApp(); });
+  // A phone takes the microphone from an app in the background: leaving
+  // Telegram there ends a live call. On Desktop the Mini App is a panel
+  // whose focus and visibility change while the microphone keeps working,
+  // so only End, a closing WebView, or HIDDEN_END_MS hidden ends it
+  // (L.endsWhenHidden). While connecting, the microphone prompt may hide
+  // the page, so a hidden page is checked once the session is up instead
+  // (goLive).
+  const leftApp = (trigger) => {
+    if (s.phase !== 'live') return;
+    if (L.endsWhenHidden(launch.platform)) { endCall(trigger); return; }
+    if (!s.hiddenTimer) s.hiddenTimer = setTimeout(() => { s.hiddenTimer = null; endCall('hidden-timeout'); }, HIDDEN_END_MS);
+  };
+  const cameBack = () => { if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; } };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); else cameBack(); });
+  window.addEventListener('pagehide', () => endCall('pagehide'));
+  // Telegram's "deactivated" (the Mini App minimized inside Telegram) is
+  // not leaving: the app stays in the foreground with its microphone.
+  tg.onEvent((type, data) => {
+    if (type !== 'visibility_changed' || !data) return;
+    if (data.is_visible === false) leftApp('hidden'); else if (data.is_visible === true) cameBack();
+  });
 
   el.orbButton.addEventListener('click', () => startCall());
-  el.end.addEventListener('click', endCall);
+  el.end.addEventListener('click', () => endCall('end-button'));
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;
@@ -584,8 +610,8 @@
   }
 
   // ── Persona stage ─────────────────────────────────────────────────────
-  // The portrait sits in its portal inside a neon ring (blue → violet →
-  // red). The user's voice sends blue ripples out of the ring; the agent's
+  // The sticker stands in front of its portal, a dark disc inside a neon
+  // ring (blue → violet → red). The user's voice sends blue ripples out of the ring; the agent's
   // voice warms the glow and makes the portrait breathe; an open task runs
   // an arc round the ring. Geometry: L.PERSONA.
   const RIPPLE_EVERY_MS = 140;
@@ -632,6 +658,15 @@
     g.fillStyle = glow;
     g.beginPath();
     g.arc(c, c, glowR, 0, Math.PI * 2);
+    g.fill();
+
+    // The portal: a dark disc inside the ring, behind the sticker.
+    const inside = g.createRadialGradient(c, c - P.RING * 0.3, 0, c, c, P.RING);
+    inside.addColorStop(0, '#2a2a3d');
+    inside.addColorStop(0.7, '#111118');
+    g.fillStyle = inside;
+    g.beginPath();
+    g.arc(c, c, P.RING, 0, Math.PI * 2);
     g.fill();
 
     const ring = g.createLinearGradient(c - P.RING, c - P.RING, c + P.RING, c + P.RING);

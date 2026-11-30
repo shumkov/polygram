@@ -10,9 +10,10 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  // The user message the page sends when a task result is ready. The talker
-  // is prompted that this is not Ivan speaking; it is never shown.
-  const MARKER = /⟦result:[^⟧]*⟧/g;
+  // The user messages the page sends when a task result is ready or a task
+  // could not be handed over. The talk service turns each into a note for
+  // the talker; they are never shown.
+  const MARKER = /⟦(?:result|refused):[^⟧]*⟧/g;
   const QUIET_MS = 600;
   const THINKING_TIMEOUT_MS = 4000;
   const SPEECH_LEVEL = 0.06;
@@ -30,7 +31,20 @@
     if (initData) {
       try { startToken = new URLSearchParams(initData).get('start_param') || ''; } catch (e) { startToken = ''; }
     }
-    return { initData, startToken };
+    return { initData, startToken, platform: (hashParams.get('tgWebAppPlatform') || '').toLowerCase() };
+  }
+
+  /**
+   * Whether leaving Telegram (the page hidden, Telegram's visibility_changed)
+   * ends the call on this platform. On a phone the system
+   * takes the microphone from an app in the background, so the call is
+   * over. On Desktop and the web clients the Mini App is a panel whose
+   * focus and visibility change with screenshots and window switches while
+   * the microphone keeps working: there only End or a closing WebView ends
+   * it. An unknown platform counts as Desktop.
+   */
+  function endsWhenHidden(platform) {
+    return platform === 'ios' || platform === 'android' || platform === 'android_x';
   }
 
   /** Caption text without result markers; '' when nothing is left to show. */
@@ -38,8 +52,31 @@
     return String(text || '').replace(MARKER, '').replace(/\s+/g, ' ').trim();
   }
 
+  // The task chip's text: the talker's label for the task (ask_agent's
+  // `label`), never the task itself, which is written for the agent and may
+  // open with who asked and when.
+  const MAX_LABEL_CHARS = 40;
+  function taskLabel(params) {
+    const label = params && typeof params.label === 'string' ? params.label.replace(/\s+/g, ' ').trim() : '';
+    if (!label) return 'Working on it';
+    return label.length > MAX_LABEL_CHARS ? `${label.slice(0, MAX_LABEL_CHARS).trimEnd()}…` : label;
+  }
+
   function resultMarker(taskId) {
     return `⟦result:${taskId}⟧`;
+  }
+
+  /** Why the talk service refused a task (api/task's error), as the marker names it. */
+  function refusalReason(err) {
+    const status = err && err.status;
+    if (status === 429) return 'too-many-tasks';
+    if (status === 400) return 'too-long';
+    if (status === 404) return 'call-ended';
+    return 'unavailable';
+  }
+
+  function refusalMarker(reason) {
+    return `⟦refused:${reason}⟧`;
   }
 
   /**
@@ -139,12 +176,13 @@
   }
 
   // Persona stage geometry in pixels of its square canvas: the portal (the
-  // portrait's circle, a CSS element over the canvas) and everything drawn
-  // round it. Ripples, glow and the task arc all end inside the canvas, and
-  // the breathing portrait stays inside the ring.
+  // sticker's box, a CSS element over the canvas, half its side here) and
+  // everything drawn round it. The sticker stands in front of the ring;
+  // ripples, glow, the task arc and the breathing sticker all end inside
+  // the canvas.
   const PERSONA = {
     SIZE: 720,
-    PORTAL: 220,
+    PORTAL: 288,
     RING: 240,
     RING_WIDTH_MAX: 16,
     RIPPLE_END: 352,
@@ -191,7 +229,7 @@
   }
 
   return {
-    parseLaunch, captionText, resultMarker, canDeliver, isSpeech,
+    parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaGlowRadius, rippleAlpha, PERSONA, EMOTIONS, FACES, EMOTION_HOLD_MS,
     QUIET_MS, THINKING_TIMEOUT_MS,

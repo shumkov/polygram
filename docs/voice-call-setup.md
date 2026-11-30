@@ -121,7 +121,10 @@ as sent (by its rule count when ElevenLabs does not return the rules). It prints
 `tts: eleven_v4_turbo / JBFqnCBsd6RMkjVDRZzb`,
 `backup_llm: disabled`, `language: ru`, `language_presets: ["en"]`,
 `built_in_tools` with `skip_turn`, `tools` (`ask_agent` and
-`show_emotion`), `client_events` with `client_tool_call`,
+`show_emotion`), `client_events` with `audio`, `interruption`,
+`user_transcript`, `agent_response` and `client_tool_call` (the apply adds
+missing ones and fails if ElevenLabs drops one: without `interruption`
+barge-in is off and Ivan's speech during the talker's turn is dropped),
 `pronunciation_dictionaries` with one `<id> <version>`. A warning that
 ElevenLabs does not list the agent among the secret's users yet is not a
 failure; check the agent's LLM in the dashboard. If ElevenLabs rejects a
@@ -345,9 +348,10 @@ On iOS and Android Telegram, in the enabled chat:
 4. Say goodbye: it says goodbye and keeps listening (only you end a call);
    press End. Nothing is posted to the chat; type a follow-up that needs
    the call ("the second one, in detail"): the agent has the transcript.
-5. Swipe down: the app must not close. Lock the screen or leave the app: the
-   call ends, and its transcript reaches the session within about two
-   minutes. Mute,
+5. Swipe down: the app must not close. On a phone, lock the screen or leave
+   the app: the call ends, and its transcript reaches the session within
+   about two minutes. On Telegram Desktop, switch windows or take a
+   screenshot: the call goes on (it ends after five minutes hidden). Mute,
    Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
    chat again." A call that stood down to the orb before it talked (a
@@ -370,7 +374,13 @@ code=AUTH headers=… scheme=…` (ElevenLabs' header did not carry the secret:
 the shape tells which header it used), `code=UPSTREAM_HTTP_<status>` /
 `UPSTREAM_TIMEOUT` / `UPSTREAM_REFUSAL` (CLIProxy; the caller heard the
 fallback sentence), `code=CLIPROXY_DISABLED` / `CLIPROXY_NOT_LOOPBACK`
-(its config file), `first_ms=` (first token), `call handed over` /
+(its config file), `first_ms=` (first token), `turn=` / `again=` (the
+caller's turn number, and how many requests in a row ElevenLabs sent for
+the same turn: each `again` is a whole new generation the caller waits
+through), `call end … trigger=` (what
+ended it on the page: `end-button`, `pagehide`, `hidden` on a phone,
+`hidden-timeout` on Desktop, `disconnected`, `gone`, a failed start),
+`call handed over` /
 `hand-over retry` / `hand-over failed` (the transcript).
 
 ## 7. Persona (optional)

@@ -2,7 +2,7 @@
   "tool_config": {
     "type": "client",
     "name": "ask_agent",
-    "description": "Hand a task to the real Shumabit agent, which has Ivan's memory, tools and chats. Use it for the current state of anything, any action, and anything that needs memory. The call does not wait for it. After a short preamble, say nothing more about it until the result arrives later in this call as a ⟦result:<id>⟧ message.",
+    "description": "Do a task in the background, as Shumabit, with Ivan's memory, tools and chats. Use it for the current state of anything, any action, and anything that needs memory. The call does not wait for it. After a short preamble, say nothing more about it until its result comes back later in this call.",
     "expects_response": false,
     "parameters": {
       "type": "object",
@@ -12,7 +12,11 @@
       "properties": {
         "task": {
           "type": "string",
-          "description": "The task, self-contained, with every detail Ivan gave."
+          "description": "The task, self-contained, with every detail Ivan gave. Start with what to do; never say who asked it, when or how."
+        },
+        "label": {
+          "type": "string",
+          "description": "A few words naming the task for Ivan's screen, in the language he speaks, for example «Заказы за неделю»."
         }
       }
     }

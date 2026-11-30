@@ -52,9 +52,9 @@
  *      makes the talker fill every silence), the TTS model and voice are
  *      agent.json's, and the agent reads with the
  *      dictionary's new version, which holds the rules as sent.
- *      client_tool_call is
- *      added to the client events when missing (the server's other defaults
- *      are kept).
+ *      The client events the page needs (audio, interruption for barge-in,
+ *      the transcripts, client_tool_call) are added when missing and read
+ *      back (the server's other events are kept).
  *
  * The key (ElevenAgents write) is read from the file and sent only in the
  * xi-api-key header; redirects are refused. Neither the key nor the LLM
@@ -77,6 +77,10 @@ const MAX_ERROR_BODY_CHARS = 2000;
 const LLM_SECRET_NAME = 'polygram_talk_llm';
 const LLM_SECRET_SHAPE = /^[\x21-\x7E]{16,512}$/;
 const PRONUNCIATION_NAME = 'polygram_talk_pronunciation';
+// The client events the call page needs: the voice, barge-in (without
+// "interruption" ElevenLabs turns it off and drops speech during the
+// talker's turn), the captions and the client tools.
+const CLIENT_EVENTS = ['audio', 'interruption', 'user_transcript', 'agent_response', 'client_tool_call'];
 // Dictionaries are listed 100 a page; a workspace with more than 2000 is
 // not one this script expects.
 const DICTIONARY_PAGES = 20;
@@ -394,12 +398,16 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
   let stored = await request('GET', agentPath(agent));
   const events = stored?.conversation_config?.conversation?.client_events;
   if (Array.isArray(events)) {
-    if (!events.includes('client_tool_call')) {
-      await request('PATCH', agentPath(agent), { conversation_config: { conversation: { client_events: [...events, 'client_tool_call'] } } });
+    const missing = CLIENT_EVENTS.filter((event) => !events.includes(event));
+    if (missing.length) {
+      await request('PATCH', agentPath(agent), { conversation_config: { conversation: { client_events: [...events, ...missing] } } });
       stored = await request('GET', agentPath(agent));
+      const kept = stored?.conversation_config?.conversation?.client_events || [];
+      const lost = CLIENT_EVENTS.filter((event) => !kept.includes(event));
+      if (lost.length) throw new Error(`Agent ${agent} does not send the client events a call needs: ${lost.join(', ')}.`);
     }
   } else {
-    warnings.push('ElevenLabs did not report client_events; check in the dashboard that client_tool_call is sent to the client.');
+    warnings.push(`ElevenLabs did not report client_events; check in the dashboard that ${CLIENT_EVENTS.join(', ')} are sent to the client.`);
   }
 
   // Only the caller ends a call. agent.json clears end_call with null (a

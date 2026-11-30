@@ -87,7 +87,7 @@ function permissionError() {
  * service answers (null: 404, no persona), held until releasePersona() when
  * `personaHeld`; `taskState` what task status says.
  */
-function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
+function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessionError = null, persona = null, personaHeld = false, taskState = 'pending', taskAnswer = null, start = { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Test chat' } } } = {}) {
   const elements = new Map(IDS.map((id) => [id, new FakeElement(id)]));
   for (const id of ['portal', 'avatar']) elements.get(id).hidden = true;
   elements.get('name').textContent = 'Shumabit';
@@ -102,6 +102,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
   const personaAnswered = personaHeld ? new Promise((resolve) => { releasePersona = resolve; }) : Promise.resolve();
   const micCalls = [];
   const sessions = [];
+  const userMessages = [];
   const stoppedTracks = [];
   const audioContexts = [];
   const intervals = [];
@@ -116,7 +117,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     const body = JSON.parse(init.body);
     requests.push({ url, body });
     const res = url === 'api/call/start' ? start
-      : url === 'api/task' ? { status: 200, body: { taskId: `t${requests.length}` } }
+      : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
         : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.' } }
           : { status: 200, body: { ended: true } };
     return { ok: res.status < 400, status: res.status, json: async () => res.body };
@@ -156,7 +157,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
           getOutputVolume: () => levels.output,
           setMicMuted() {},
           sendContextualUpdate() {},
-          sendUserMessage() {},
+          sendUserMessage(text) { userMessages.push(text); },
         };
         options.onConnect?.({ conversationId: 'c' });
         return conversation;
@@ -164,12 +165,14 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     },
   };
 
+  const docListeners = {};
+  const winListeners = {};
   const document = {
     visibilityState: 'visible',
     baseURI: 'https://chat.example/talk/',
     getElementById: (id) => elements.get(id) || null,
     createElement: (tag) => new FakeElement(tag),
-    addEventListener() {},
+    addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
   };
 
   const sandbox = {
@@ -186,7 +189,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     // task poll, the stage's loading fallback) wait for runTimers().
     setTimeout: (fn, ms) => {
       if (ms <= 500) { setImmediate(fn); return 0; }
-      const timer = { fn };
+      const timer = { fn, ms };
       timers.push(timer);
       return timer;
     },
@@ -196,7 +199,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
     AudioContext: FakeAudioContext,
     ElevenLabsClient,
-    addEventListener() {},
+    addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
   };
   sandbox.window = sandbox;
   sandbox.self = sandbox;
@@ -207,7 +210,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
   return {
     el: (id) => elements.get(id),
-    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals,
+    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages,
     paths: () => requests.map((r) => r.url),
     // The image shown in the portal (the one with the "on" class).
     face: () => {
@@ -215,6 +218,13 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       return on.length === 1 ? on[0].src : on.map((img) => img.src);
     },
     runTimers: () => { for (const timer of timers.splice(0)) timer.fn?.(); },
+    // The page going to the background, the WebView closing, a Telegram event.
+    hide: () => { document.visibilityState = 'hidden'; for (const fn of docListeners.visibilitychange || []) fn({}); },
+    show: () => { document.visibilityState = 'visible'; for (const fn of docListeners.visibilitychange || []) fn({}); },
+    timerDelays: () => timers.filter((timer) => timer.fn).map((timer) => timer.ms),
+    pagehide: () => { for (const fn of winListeners.pagehide || []) fn({}); },
+    telegram: (type, data) => sandbox.Telegram.WebView.receiveEvent(type, data),
+    ends: () => requests.filter((r) => r.url === 'api/call/end').map((r) => r.body),
     releasePersona: () => releasePersona(),
     // Runs animation frames 16 ms apart.
     runFrames: (n) => { for (let i = 0; i < n; i += 1) { clock += 16; for (const fn of frames.splice(0)) fn(clock); } },
@@ -256,7 +266,7 @@ describe('voice call page: automatic start', () => {
     assert.equal(page.el('notice').hidden, true, 'a WebView that wants a tap is not reported as an error');
     // The call the talk service opened for the automatic start is closed.
     assert.deepEqual(page.paths(), ['api/call/start', 'api/call/end']);
-    assert.deepEqual(page.requests[1].body, { callId: 'call-1' });
+    assert.deepEqual(page.requests[1].body, { callId: 'call-1', trigger: 'mic-blocked' });
     await settle();
     assert.equal(page.micCalls.length, 1, 'nothing retries by itself');
 
@@ -321,6 +331,126 @@ describe('voice call page: automatic start', () => {
   });
 });
 
+describe('voice call page: a task that could not be handed over', () => {
+  // PR #179 review: ask_agent does not wait for the page, so ElevenLabs puts
+  // its own placeholder in the history, the talk service answers the next
+  // turn with silence, and a refused hand-over was never said. The page
+  // shows it and, at the next pause, tells the talker with a marker.
+  test('a refused task is shown and told to the talker, by reason', async () => {
+    for (const [answer, reason] of [
+      [{ status: 429, body: { error: 'too-many-tasks' } }, 'too-many-tasks'],
+      [{ status: 400, body: { error: 'bad-request' } }, 'too-long'],
+      [{ status: 404, body: { error: 'unknown-call' } }, 'call-ended'],
+      [{ status: 503, body: { error: 'daemon-unavailable' } }, 'unavailable'],
+    ]) {
+      const page = openPage({ taskAnswer: answer });
+      await settle();
+      assert.equal(await page.sessions[0].clientTools.ask_agent({ task: 'orders', label: 'Заказы' }), 'The task could not be handed over right now.');
+      assert.equal(page.el('notice').textContent, 'The task could not be handed over. Ask again, or type it in the chat.');
+      assert.equal(page.el('task').hidden, true);
+      page.runFrames(1);
+      assert.deepEqual(page.userMessages, [`⟦refused:${reason}⟧`], reason);
+    }
+  });
+
+  test('the next task handed over clears the notice', async () => {
+    const answer = { status: 503, body: { error: 'daemon-unavailable' } };
+    const page = openPage({ taskAnswer: answer });
+    await settle();
+    await page.sessions[0].clientTools.ask_agent({ task: 'orders' });
+    assert.equal(page.el('notice').hidden, false);
+    Object.assign(answer, { status: 200, body: { taskId: 't9' } });
+    await page.sessions[0].clientTools.ask_agent({ task: 'orders' });
+    assert.equal(page.el('notice').hidden, true);
+  });
+});
+
+describe('voice call page: what ends a call', () => {
+  // Ivan's call on 0.62.1 from Telegram Desktop on macOS: the page ended the
+  // call at 51 s with no End press. The Mini App is a panel there; focus and
+  // visibility change with screenshots and window switches while the
+  // microphone keeps working.
+  const opened = (platform) => openPage({ hash: `${TELEGRAM_HASH}&tgWebAppPlatform=${platform}` });
+
+  test('on Desktop, hiding or leaving the window does not end the call; End does, and says so', async () => {
+    for (const platform of ['macos', 'tdesktop', 'weba', 'unknownclient']) {
+      const page = opened(platform);
+      await settle();
+      page.hide();
+      page.telegram('visibility_changed', { is_visible: false });
+      page.telegram('deactivated', {});
+      await settle();
+      assert.deepEqual(page.ends(), [], platform);
+      assert.equal(page.el('state').textContent, 'Listening', platform);
+      page.el('end').click();
+      await settle();
+      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'end-button' }], platform);
+    }
+  });
+
+  test('on Desktop a call hidden for five minutes ends; one shown again in time goes on', async () => {
+    // PR #179 review: a forgotten Desktop window must not keep a call (and
+    // the microphone) open for the full hour.
+    const page = opened('macos');
+    await settle();
+    page.hide();
+    assert.ok(page.timerDelays().includes(5 * 60_000));
+    page.runTimers();
+    await settle();
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'hidden-timeout' }]);
+    for (const [hide, show] of [
+      [(p) => p.hide(), (p) => p.show()],
+      [(p) => p.telegram('visibility_changed', { is_visible: false }), (p) => p.telegram('visibility_changed', { is_visible: true })],
+    ]) {
+      const back = opened('macos');
+      await settle();
+      hide(back);
+      show(back);
+      back.runTimers();
+      await settle();
+      assert.deepEqual(back.ends(), []);
+      assert.equal(back.el('state').textContent, 'Listening');
+    }
+  });
+
+  test('a closing WebView ends the call everywhere', async () => {
+    const page = opened('macos');
+    await settle();
+    page.pagehide();
+    await settle();
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'pagehide' }]);
+  });
+
+  test('on a phone, leaving Telegram ends the call: the microphone goes with it', async () => {
+    for (const [platform, leave, trigger] of [
+      ['ios', (p) => p.hide(), 'hidden'],
+      ['android', (p) => p.telegram('visibility_changed', { is_visible: false }), 'hidden'],
+    ]) {
+      const page = opened(platform);
+      await settle();
+      leave(page);
+      await settle();
+      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger }], platform);
+    }
+    // A Mini App minimized inside Telegram (deactivated) keeps the app in
+    // the foreground and the microphone: the call goes on.
+    const minimized = opened('ios');
+    await settle();
+    minimized.telegram('deactivated', {});
+    await settle();
+    assert.deepEqual(minimized.ends(), []);
+  });
+
+  test('a lost session or a call the service dropped ends with its reason', async () => {
+    const page = opened('macos');
+    await settle();
+    page.sessions[0].onDisconnect({ reason: 'error' });
+    await settle();
+    assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'disconnected' }]);
+    assert.equal(page.el('notice').textContent, 'The connection was lost.');
+  });
+});
+
 describe('voice call page: persona', () => {
   const urls = PERSONA.images;
 
@@ -340,6 +470,24 @@ describe('voice call page: persona', () => {
     // In the call, the default face is happy.
     assert.equal(page.el('state').textContent, 'Listening');
     assert.equal(page.face(), urls.happy);
+  });
+
+  test('the task chip shows the talker\'s short label, never the task text', async () => {
+    const page = openPage();
+    await settle();
+    const { clientTools } = page.sessions[0];
+    const framed = 'Ivan asked by voice call (Mon 30 Nov 2026, 14:59): check what is on fire in the shop today';
+    await clientTools.ask_agent({ task: framed, label: '  Что горит ' });
+    assert.equal(page.el('taskText').textContent, 'Что горит');
+    assert.equal(page.requests.find((r) => r.url === 'api/task').body.task, framed, 'the task itself goes to the service whole');
+    const other = openPage();
+    await settle();
+    await other.sessions[0].clientTools.ask_agent({ task: framed });
+    assert.equal(other.el('taskText').textContent, 'Working on it');
+    const long = openPage();
+    await settle();
+    await long.sessions[0].clientTools.ask_agent({ task: 'x', label: 'Посчитать все неоплаченные заказы за прошлую неделю' });
+    assert.equal(long.el('taskText').textContent, 'Посчитать все неоплаченные заказы за про…');
   });
 
   test('an open task shows the working face until its result is in', async () => {

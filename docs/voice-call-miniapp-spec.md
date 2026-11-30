@@ -46,8 +46,14 @@ Voice-note replies (0.58.0) were tried and rejected by Ivan as inconvenient
 - After the call the agent session has the transcript, so Ivan can continue
   in text. Nothing is posted to the chat at the end: a long call's transcript
   is too long to read there.
-- The page disables Telegram's swipe-to-close and keeps the screen awake;
-  leaving the app ends the call (iOS cuts the mic in the background).
+- The page disables Telegram's swipe-to-close and keeps the screen awake.
+  On a phone (`tgWebAppPlatform` ios/android) leaving Telegram ends the
+  call (the system cuts the mic in the background). On Desktop and the web
+  clients the Mini App is a panel whose focus and visibility change with
+  screenshots and window switches while the mic keeps working, so only End,
+  a closing WebView (`pagehide`) or five minutes hidden (a window forgotten
+  behind others) ends it (Ivan's call on 0.62.1 from Telegram Desktop on
+  macOS ended at 51 s without End).
 
 ## Architecture
 
@@ -213,7 +219,10 @@ result capture, transcript delivery
 - Orb from `getInputVolume()` / `getOutputVolume()`.
 - Polls task status every 2 s; when a result is done, the agent is listening and
   the user has been quiet ~600 ms, sends `sendUserMessage("⟦result:<taskId>⟧")`;
-  captions hide markers.
+  captions hide markers. A task the talk service refused (`api/task` 429,
+  400, 404 or unreachable) shows a notice and, at the next pause, sends
+  `⟦refused:<too-many-tasks|too-long|call-ended|unavailable>⟧`: ask_agent
+  does not wait for the page, so the talker hears of it no other way.
 - End button, `visibilitychange` → end the session and POST end. The talker
   never ends a call (Ivan, 2026-11-29: only he does).
 
@@ -271,12 +280,17 @@ mockup, 2026-11-29). The assets belong to the bot, not to polygram.
   its centred 96 px square (shown at 32 CSS px), alpha kept (area averaging over premultiplied alpha), written as
   PNG by a small built-in codec (no native image library on the VPS), then
   checked with the service's own validator.
-- **Screen.** The character sits in a round portal inside a neon ring
-  (blue → violet → red). The user's voice (`getInputVolume`) sends blue
+- **Screen.** The sticker stands whole and centred in front of a dark
+  portal disc inside a neon ring (blue → violet → red), scaled to fit a box
+  wider than the ring (no circular crop: Ivan's screenshots on 0.62.1 showed
+  it off centre). The user's voice (`getInputVolume`) sends blue
   ripples out of the ring; the agent's voice (`getOutputVolume`) gives the
   ring a warm orange-red glow and the portrait a slight breathing scale.
   While a task is open the face is `working`, an arc runs round the ring and
-  the task chip shows. Otherwise the face is what the talker showed with
+  the task chip shows ask_agent's short `label` (at most 40 characters, or
+  "Working on it"; never the task text). Header, stage, status line, task
+  chip, captions and buttons are one column, each in its own row: the
+  captions take the room left above the buttons. Otherwise the face is what the talker showed with
   `show_emotion` in its current reply (it ends with the user's next turn or
   a delivered task result, at the latest 4 s after the agent last spoke),
   else `happy` in a call and `neutral` outside one. Faces cross-fade. The
@@ -418,6 +432,16 @@ identity to the system prompt, so the talker prompt states who it is.
   silence itself (talk service, step 3a), and the prompt says one preamble,
   then quiet, and that `...` is silence. A skip_turn after a turn timeout
   starts the skip-turn wait (ElevenLabs changelog).
+- Turn latency (Ivan's call on 0.62.1: 9 s from "Давай" to the answer).
+  The talk log showed four requests for that one turn (messages=5), each
+  starting 0.6–0.9 s after the previous one's first token, with first
+  tokens at 0.8–1.4 s; no quiet answer was involved. ElevenLabs asked for
+  the same turn again three times (barge-in on the talker's own voice from
+  Desktop speakers, or the turn model on changing transcripts: the log
+  cannot tell). agent.json pins `turn_eagerness: "normal"` (read back, so a
+  "patient" agent is caught) and `speculative_turn: false` (it would add
+  requests to that churn against the 30-a-minute cap); the log now marks a
+  repeated turn with `again=`.
 
 ### Identifiers
 
@@ -454,10 +478,14 @@ identity to the system prompt, so the talker prompt states who it is.
    ещё работаю над этим." / "Still working on it." (the language of the
    caller's last words) and marks the task. A
    request that ends on the result of a `skip_turn`, or on an `ask_agent`
-   hand-over the page accepted ("Task accepted…") when the talker said its
-   preamble with it, gets an empty answer: one preamble, not two. The model
-   still answers when nothing was said with the call, when the hand-over
-   failed (the caller must hear it), when the caller spoke since, and after
+   hand-over the talker said its preamble for since the caller last spoke
+   (with the call or, as ElevenLabs records it, in a message of its own),
+   gets an empty answer: one preamble, not two. The tool message need not be
+   the page's answer (`expects_response: false`: ElevenLabs does not wait
+   for it), so only one of the page's refusals ("The task could not be
+   handed over…" and the like) or `is_error` counts against it. The model
+   still answers when nothing was said for the call, when the hand-over was
+   refused (the caller must hear it), when the caller spoke since, and after
    `show_emotion` alone (an interjection is followed by its substance).
 4. Rewrite (a whitelist; everything else ElevenLabs sent is dropped):
    - `model` = `POLYGRAM_TALK_LLM_MODEL` (default `claude-haiku-5-5`),
@@ -476,8 +504,11 @@ identity to the system prompt, so the talker prompt states who it is.
      user-role note "[Note from the call system, not Ivan speaking; never
      read it aloud] …" with that task's state and result from the service's
      own task record (task and result text treated the same way).
-     Markers stay in ElevenLabs' history, so every later request gets the
-     same notes. A marker inside other text is cut out;
+     A `⟦refused:<reason>⟧` marker becomes a note that the task just handed
+     over did not go through (a known reason in words, nothing quoted), to
+     be said in one sentence. Markers stay in ElevenLabs' history, so every
+     later request gets the same notes. A marker inside other text is cut
+     out;
    - a conversation that ends on the assistant without a tool call gets a
      closing user note (Claude refuses a prefill); this shape is logged.
 5. Forward to CLIProxy `<origin of base_url>/v1/chat/completions` with the
@@ -487,7 +518,13 @@ identity to the system prompt, so the talker prompt states who it is.
    not plain-http loopback, or a malformed file → fallback, nothing sent).
    Redirects refused; upstream error bodies are never read into logs.
 6. Stream: relayed event by event, each event unchanged, held only until
-   the first event carrying `content` or a non-empty `tool_calls`. Only whole
+   the first event carrying `content` or a non-empty `tool_calls`. The one
+   change: anything in ⟦ ⟧ the model writes is cut out of its text, across
+   chunks (a lone bracket too; one still open at the end goes with its tail,
+   and the finishing chunk carries what was held, so nothing follows the
+   finish), so an internal marker is never spoken (Ivan's
+   call on 0.62.1: the talker said "⟦result:pending⟧", copying the form the
+   `ask_agent` description showed; no model-visible text shows it now). Only whole
    events are written, so a cut stream can still be closed cleanly. An upstream
    error, a refusal (`finish_reason: "content_filter"` or a `refusal` delta),
    a broken stream or 6 s without that first event → the spoken fallback
@@ -522,7 +559,9 @@ tools it forwards in case the agent still carries it.
 
 **Heartbeat and the end of a call.** While live the page posts
 `/api/call/ping` every 30 s. A call ends on the page's `/api/call/end` (the
-End button, leaving the app), two minutes without any request for that
+End button, a closing WebView, leaving the app on a phone, a lost session;
+the page sends its `trigger` and the talk log shows it as `trigger=`),
+two minutes without any request for that
 call, 60 minutes, the per-call cap (after 10 s, so the sentence saying so is
 spoken), a newer call of the same caller (`call_validate` returns the call
 keys it ended), the registry's eviction, or service stop (open

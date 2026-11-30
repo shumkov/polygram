@@ -87,7 +87,14 @@ describe('voice-call/agent.json', () => {
     // asking the LLM for a turn; a soft timeout would add a filler of its
     // own while the LLM is slow. A skip_turn wait of -1 keeps the agent
     // silent until the caller speaks.
-    assert.deepEqual(cc.turn, { turn_timeout: 30, silence_end_call_timeout: -1, soft_timeout_config: { timeout_seconds: -1 } });
+    assert.deepEqual(cc.turn, {
+      turn_timeout: 30, silence_end_call_timeout: -1, soft_timeout_config: { timeout_seconds: -1 },
+      // Ivan's call on 0.62.1 took 9 s to answer. Pinned, so the apply's
+      // read-back catches a "patient" agent from the dashboard; speculative
+      // turns stay off: ElevenLabs already asks up to four times per turn,
+      // and the talk service allows 30 requests a minute per call.
+      turn_eagerness: 'normal', speculative_turn: false,
+    });
     assert.deepEqual(cc.agent.prompt.built_in_tools.skip_turn.params, { system_tool_type: 'skip_turn', wait_timeout_secs: -1 });
   });
 
@@ -100,7 +107,7 @@ describe('voice-call/agent.json', () => {
     // The tool description is read by the model too: "keep talking" asked
     // it to fill the wait.
     assert.doesNotMatch(tool.tool_config.description, /keep talking/);
-    assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until the result arrives/);
+    assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until its result comes back/);
   });
 
   test('Ivan\'s name is stressed on its second syllable: the greeting and the prompt write Ива́н, and the voice reads every case form so', () => {
@@ -111,6 +118,28 @@ describe('voice-call/agent.json', () => {
     assert.ok(cc.agent.prompt.prompt.includes(`In Russian, write Ivan's name with its stress mark: Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
     const forms = ['Иван', 'Ивана', 'Ивану', 'Иваном', 'Иване'];
     assert.deepEqual(pronunciation, { rules: forms.map((form) => ({ string_to_replace: form, type: 'alias', alias: `Ива${STRESS}${form.slice(3)}` })) });
+  });
+
+  test('the talker never speaks of an agent: the work in the background is its own', () => {
+    // Ivan, 2026-11-30: the talker said "Жду ответа от агента". To Ivan the
+    // voice is Shumabit, and so is the work it hands over.
+    const { resultNote } = require('../lib/talk/llm-shim');
+    const notes = ['done', 'failed', 'lost', 'pending'].map((state) => resultNote('t1', { task: 'orders', state, result: state === 'done' ? '12' : null }, 'Ivan'));
+    notes.push(resultNote('t1', { task: 'orders', state: 'done', result: '' }, 'Ivan'));
+    const visible = [cc.agent.prompt.prompt, tool.tool_config.description, emotionTool.tool_config.description, ...notes].join('\n')
+      .replace(/ask_agent/g, '').replace('Never mention an agent, a tool', 'Never mention a tool');
+    assert.doesNotMatch(visible, /\bagents?\b/i);
+    assert.match(cc.agent.prompt.prompt, /Never mention an agent, a tool, a system, notes or markers to Ivan: the background work is yours\./);
+    assert.match(cc.agent.prompt.prompt, /never say you are waiting for anyone/);
+  });
+
+  test('no internal marker is model-visible: the talker cannot learn to say one', () => {
+    // Ivan, 2026-11-30: the talker said "⟦result:pending⟧" aloud, copying the
+    // marker form the ask_agent description taught it. The page's result
+    // marker is replaced by a note before the model sees it; nothing the
+    // model reads shows the form.
+    const visible = JSON.stringify([cc.agent.prompt.prompt, cc.agent.first_message, cc.language_presets, tool, emotionTool]);
+    assert.doesNotMatch(visible, /⟦|⟧|result:</);
   });
 
   test('Russian primary, English as a preset with its own greeting, switched by language_detection', () => {
@@ -140,6 +169,12 @@ describe('voice-call/agent.json', () => {
     assert.equal(cfg.expects_response, false);
     assert.deepEqual(cfg.parameters.required, ['task']);
     assert.equal(cfg.parameters.properties.task.type, 'string');
+    // Ivan's screenshots on 0.62.1: the task chip showed "Ivan asked by
+    // voice call (Mon 30 Nov 202…". The screen gets a short label of its
+    // own, and the task starts with what to do.
+    assert.equal(cfg.parameters.properties.label.type, 'string');
+    assert.match(cfg.parameters.properties.label.description, /A few words naming the task for Ivan's screen/);
+    assert.match(cfg.parameters.properties.task.description, /Start with what to do; never say who asked it, when or how\./);
   });
 
   test('show_emotion is a client tool that does not wait, with one emotion out of four', () => {
@@ -387,7 +422,7 @@ describe('talk-agent-apply', () => {
 
   test('updating an agent updates its own tools in place and adds a missing one', async () => {
     const api = fakeApi({
-      agents: { agent_existing00001: { agent_id: 'agent_existing00001', conversation_config: { agent: { prompt: { tool_ids: ['tool_other00001', 'tool_mine000001'] } }, conversation: { client_events: ['client_tool_call'] } } } },
+      agents: { agent_existing00001: { agent_id: 'agent_existing00001', conversation_config: { agent: { prompt: { tool_ids: ['tool_other00001', 'tool_mine000001'] } }, conversation: { client_events: [...DEFAULT_EVENTS, 'client_tool_call'] } } } },
       tools: { tool_other00001: { id: 'tool_other00001', tool_config: { type: 'client', name: 'something_else' } }, tool_mine000001: { id: 'tool_mine000001', tool_config: { type: 'client', name: 'ask_agent', expects_response: true } } },
     });
     const out = await run(api, { agentId: 'agent_existing00001' });
@@ -476,6 +511,20 @@ describe('talk-agent-apply', () => {
       return keeps.fetchImpl(url, init);
     };
     await assert.rejects(applyAgent({ config: agent, tools, llmSecret: LLM_SECRET, agentId: live, request: createClient({ apiKey: KEY, fetchImpl }) }), /kept the end_call tool on agent agent_2501m8j0xgpbfnybz201zy9f9kys: only the caller ends a call/);
+  });
+
+  test('the agent sends the page every event a call needs: barge-in (interruption) above all', async () => {
+    // Ivan, 2026-11-30: "it did not hear me while it was speaking". Without
+    // "interruption" in the agent's client events ElevenLabs turns barge-in
+    // off, and speech during the talker's turn is dropped.
+    const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
+    const api = fakeApi({ agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['audio', 'agent_response', 'client_tool_call'] } } } } });
+    await run(api, { agentId: live });
+    const events = api.agents.get(live).conversation_config.conversation.client_events;
+    for (const event of ['audio', 'interruption', 'user_transcript', 'agent_response', 'client_tool_call']) assert.ok(events.includes(event), event);
+    // ElevenLabs keeping barge-in off fails the run.
+    const deaf = fakeApi({ alterStored: (a) => { a.conversation_config.conversation.client_events = a.conversation_config.conversation.client_events.filter((e) => e !== 'interruption'); } });
+    await assert.rejects(run(deaf), /Agent agent_new0000000001 does not send the client events a call needs: interruption/);
   });
 
   test('an agent stored with another TTS model or voice fails the apply', async () => {

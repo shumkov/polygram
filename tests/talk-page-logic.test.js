@@ -20,15 +20,21 @@ describe('Mini App launch parameters', () => {
     const out = L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppVersion=8.0&tgWebAppPlatform=ios`);
     assert.equal(out.initData, initData);
     assert.equal(out.startToken, 'TOKEN_A');
+    assert.equal(out.platform, 'ios');
+  });
+
+  test('only a phone ends the call when Telegram goes to the background', () => {
+    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.endsWhenHidden(platform), true, platform);
+    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', '']) assert.equal(L.endsWhenHidden(platform), false, platform);
   });
 
   test('without start_param in initData there is no token: the daemon would refuse the call', () => {
     const initData = 'user=%7B%22id%22%3A42%7D&auth_date=1&hash=ab';
-    assert.deepEqual(L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}`), { initData, startToken: '' });
+    assert.deepEqual(L.parseLaunch(`#tgWebAppData=${encodeURIComponent(initData)}`), { initData, startToken: '', platform: '' });
   });
 
   test('outside Telegram there is no initData', () => {
-    assert.deepEqual(L.parseLaunch(''), { initData: '', startToken: '' });
+    assert.deepEqual(L.parseLaunch(''), { initData: '', startToken: '', platform: '' });
   });
 });
 
@@ -193,7 +199,7 @@ describe('persona', () => {
     ]) assert.equal(L.validPersona(bad), false, JSON.stringify(bad));
   });
 
-  test('ripples, glow, ring and task arc end inside the canvas; the breathing portrait stays inside the ring', () => {
+  test('ripples, glow, ring and task arc end inside the canvas; the breathing sticker too', () => {
     const P = L.PERSONA;
     const edge = P.SIZE / 2;
     for (let warm = 0; warm <= 1; warm += 0.05) assert.ok(L.personaGlowRadius(warm) <= edge - 2, String(warm));
@@ -201,7 +207,34 @@ describe('persona', () => {
     assert.equal(L.rippleAlpha(P.RIPPLE_END), 0, 'a ripple has faded out when it is removed');
     assert.ok(L.rippleAlpha(P.RING) > 0.5);
     assert.ok(P.ARC + P.ARC_WIDTH / 2 < edge);
-    assert.ok(P.PORTAL * (1 + P.BREATH) < P.RING - P.RING_WIDTH_MAX / 2);
+    assert.ok(P.PORTAL * (1 + P.BREATH) < edge);
+  });
+
+  test('the sticker is shown whole, centred over the ring, not cropped to a circle', () => {
+    // Ivan's screenshots on 0.62.1: the sticker sat off centre in a round
+    // crop. A sticker has its own white outline: it stands in front of the
+    // ring, scaled to fit its box, which is wider than the ring.
+    assert.ok(L.PERSONA.PORTAL > L.PERSONA.RING);
+    const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
+    const portal = /\n\.portal \{([^}]*)\}/.exec(css)[1];
+    assert.doesNotMatch(portal, /border-radius|overflow: hidden|background/);
+    const img = /\n\.portal img \{([^}]*)\}/.exec(css)[1];
+    assert.match(img, /object-fit: contain/);
+    assert.match(img, /width: 100%/);
+    assert.match(img, /height: 100%/);
+  });
+
+  test('the status line, the task chip and the captions each have their own row above the buttons', () => {
+    // Ivan's screenshots on 0.62.1 (Telegram Desktop): the status line ran
+    // over the captions and the task chip over the last caption. The
+    // captions were pinned to the bottom over whatever the stage left.
+    const css = fs.readFileSync(path.join(WEB, 'style.css'), 'utf8');
+    const rule = (selector) => new RegExp(`(^|\\n)${selector.replace('.', '\\.')} \\{([^}]*)\\}`).exec(css)[2];
+    for (const selector of ['.caps', '.bar', '.state', '.task']) assert.doesNotMatch(rule(selector), /position: absolute/, selector);
+    assert.match(rule('.call'), /flex-direction: column/);
+    assert.match(rule('.caps'), /flex: 1 1 auto/, 'the captions take the room left between the chip and the buttons');
+    assert.match(rule('.caps'), /min-height: 0/);
+    assert.match(rule('.caps'), /justify-content: flex-end/, 'the newest caption sits right above the buttons');
   });
 
   test('the portal in the CSS sits where the canvas geometry expects it', () => {
@@ -256,7 +289,7 @@ describe('page files', () => {
     const finish = app.slice(app.indexOf('function finish('), app.indexOf('function endCall('));
     assert.match(finish, /s\.attempt \+= 1;/);
     assert.match(app, /const attempt = \+\+s\.attempt;/);
-    assert.match(app, /if \(!mine\(\)\) \{\n\s+api\('api\/call\/end', \{ callId: started\.callId \}/);
+    assert.match(app, /if \(!mine\(\)\) \{\n\s+api\('api\/call\/end', \{ callId: started\.callId, trigger: 'superseded' \}/);
     assert.match(app, /if \(!mine\(\)\) \{ conversation\.endSession\(\)/);
     const poll = app.slice(app.indexOf('async function poll('), app.indexOf('function deliverReadyResult('));
     assert.match(poll, /if \(s\.attempt !== attempt\) return;/);
@@ -272,7 +305,7 @@ describe('page files', () => {
   test('a heartbeat the talk service answers 404 ends the call on the page', () => {
     // After a talk-service restart or its own end of the call, every further
     // turn would go unanswered while the page still looked live.
-    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\('The call has ended\.'\)/);
+    assert.match(app, /api\('api\/call\/ping', \{ callId: s\.callId \}\)\.catch\(\(e\) => \{[\s\S]*?e\.status === 404\) finish\('The call has ended\.', undefined, 'gone'\)/);
     assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);
     assert.match(app, /connectionType: 'webrtc'/);
   });
