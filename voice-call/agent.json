@@ -65,7 +65,9 @@
       "silence_end_call_timeout": -1,
       "soft_timeout_config": {
         "timeout_seconds": -1
-      }
+      },
+      "turn_eagerness": "normal",
+      "speculative_turn": false
     }
   },
   "platform_settings": {

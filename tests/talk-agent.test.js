@@ -87,7 +87,14 @@ describe('voice-call/agent.json', () => {
     // asking the LLM for a turn; a soft timeout would add a filler of its
     // own while the LLM is slow. A skip_turn wait of -1 keeps the agent
     // silent until the caller speaks.
-    assert.deepEqual(cc.turn, { turn_timeout: 30, silence_end_call_timeout: -1, soft_timeout_config: { timeout_seconds: -1 } });
+    assert.deepEqual(cc.turn, {
+      turn_timeout: 30, silence_end_call_timeout: -1, soft_timeout_config: { timeout_seconds: -1 },
+      // Ivan's call on 0.62.1 took 9 s to answer. Pinned, so the apply's
+      // read-back catches a "patient" agent from the dashboard; speculative
+      // turns stay off: ElevenLabs already asks up to four times per turn,
+      // and the talk service allows 30 requests a minute per call.
+      turn_eagerness: 'normal', speculative_turn: false,
+    });
     assert.deepEqual(cc.agent.prompt.built_in_tools.skip_turn.params, { system_tool_type: 'skip_turn', wait_timeout_secs: -1 });
   });
 

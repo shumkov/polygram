@@ -423,6 +423,16 @@ identity to the system prompt, so the talker prompt states who it is.
   silence itself (talk service, step 3a), and the prompt says one preamble,
   then quiet, and that `...` is silence. A skip_turn after a turn timeout
   starts the skip-turn wait (ElevenLabs changelog).
+- Turn latency (Ivan's call on 0.62.1: 9 s from "Давай" to the answer).
+  The talk log showed four requests for that one turn (messages=5), each
+  starting 0.6–0.9 s after the previous one's first token, with first
+  tokens at 0.8–1.4 s; no quiet answer was involved. ElevenLabs asked for
+  the same turn again three times (barge-in on the talker's own voice from
+  Desktop speakers, or the turn model on changing transcripts: the log
+  cannot tell). agent.json pins `turn_eagerness: "normal"` (read back, so a
+  "patient" agent is caught) and `speculative_turn: false` (it would add
+  requests to that churn against the 30-a-minute cap); the log now marks a
+  repeated turn with `again=`.
 
 ### Identifiers
 

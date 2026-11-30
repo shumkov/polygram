@@ -374,7 +374,10 @@ code=AUTH headers=… scheme=…` (ElevenLabs' header did not carry the secret:
 the shape tells which header it used), `code=UPSTREAM_HTTP_<status>` /
 `UPSTREAM_TIMEOUT` / `UPSTREAM_REFUSAL` (CLIProxy; the caller heard the
 fallback sentence), `code=CLIPROXY_DISABLED` / `CLIPROXY_NOT_LOOPBACK`
-(its config file), `first_ms=` (first token), `call end … trigger=` (what
+(its config file), `first_ms=` (first token), `turn=` / `again=` (the
+caller's turn number, and how many requests in a row ElevenLabs sent for
+the same turn: each `again` is a whole new generation the caller waits
+through), `call end … trigger=` (what
 ended it on the page: `end-button`, `pagehide`, `hidden` or `deactivated`
 on a phone, `disconnected`, `gone`, a failed start), `call handed over` /
 `hand-over retry` / `hand-over failed` (the transcript).

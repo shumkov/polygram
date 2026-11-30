@@ -284,7 +284,24 @@ describe('custom LLM: the stream back', () => {
     assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
     assert.equal(res.headers.get('x-accel-buffering'), 'no');
     assert.equal(await res.text(), parts.join(''));
-    assert.ok(h.logs.some((l) => /llm ref=AbCdEf messages=3 tools=1 first_ms=\d+ ms=\d+$/.test(l)));
+    assert.ok(h.logs.some((l) => /llm ref=AbCdEf messages=3 tools=1 turn=1 first_ms=\d+ ms=\d+$/.test(l)));
+  });
+
+  test('the log tells a regenerated turn from a new one', async (t) => {
+    // Ivan's call on 0.62.1: 9 s from "Давай" to the answer, while the log
+    // showed four back-to-back requests with messages=5 and no way to tell
+    // that ElevenLabs was asking for the same turn again.
+    const proxy = await fakeProxy(t, (req, res) => streamOk(res, [chunk({ content: 'Ок.' }), 'data: [DONE]\n\n']));
+    const h = await harness(t, { proxy });
+    for (let i = 0; i < 3; i += 1) await (await h.llm(h.request(asked('Давай.')))).text();
+    await (await h.llm(h.request([...asked('Давай.'), { role: 'assistant', content: 'Ок.' }, { role: 'user', content: 'Ещё.' }]))).text();
+    const lines = h.logs.filter((l) => /\[talk\] llm ref=/.test(l)).map((l) => l.replace(/ first_ms=.*/, ''));
+    assert.deepEqual(lines, [
+      '[talk] llm ref=AbCdEf messages=3 tools=1 turn=1',
+      '[talk] llm ref=AbCdEf messages=3 tools=1 turn=1 again=1',
+      '[talk] llm ref=AbCdEf messages=3 tools=1 turn=1 again=2',
+      '[talk] llm ref=AbCdEf messages=5 tools=1 turn=2',
+    ]);
   });
 
   test('a marker the model writes never reaches the voice or the transcript, however it is chunked', async (t) => {
