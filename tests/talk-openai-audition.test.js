@@ -68,29 +68,49 @@ const everythingWritten = () => {
 };
 
 // GPT-Live behaves like a person on the line: it hears the prompt, waits for
-// the silence after it, then speaks; it never says when it is done.
-function liveServer({ answer = pcm(0.5), error = null } = {}) {
+// the silence after it, then speaks; it never says when it is done. Like
+// the real service, it streams output audio continuously in real time from
+// the moment the session starts, silence included (seen on the VPS: one
+// 100 ms delta every 100 ms before anything was said).
+const FRAME_MS = 20;
+const FRAME_BYTES = (RATE * FRAME_MS / 1000) * 2;
+const frames = (buf) => { const out = []; for (let o = 0; o < buf.length; o += FRAME_BYTES) out.push(buf.subarray(o, o + FRAME_BYTES)); return out; };
+
+function liveServer({ answer = pcm(0.5), greeting = null, error = null } = {}) {
   return (conn) => {
     let heardSpeech = false;
     let answered = false;
+    let timer = null;
+    const queue = [];
+    const stream = () => {
+      if (greeting) {
+        queue.push(...frames(greeting));
+        conn.send({ type: 'session.output_transcript.delta', delta: 'Привет, Иван!' });
+      }
+      timer = setInterval(() => {
+        conn.send({ type: 'session.output_audio.delta', delta: b64(queue.shift() || Buffer.alloc(FRAME_BYTES)) });
+      }, FRAME_MS);
+    };
     conn.onMessage((msg) => {
       if (msg.type === 'session.start') {
         if (error) { conn.send({ type: 'error', error: { type: 'invalid_request_error', code: error, message: 'nope' } }); return; }
         conn.send({ type: 'session.started', session: { id: 'live_sess_1', status: 'active' } });
+        stream();
       } else if (msg.type === 'session.input_audio.append') {
         const loud = Buffer.from(msg.audio, 'base64').some((b) => b !== 0);
         if (loud) heardSpeech = true;
         else if (heardSpeech && !answered) {
           answered = true;
           conn.send({ type: 'session.input_transcript.delta', delta: 'Привет! Какие у меня задачи?', start_ms: 0, end_ms: 900 });
-          const half = answer.length / 2;
-          conn.send({ type: 'session.output_audio.delta', delta: b64(answer.subarray(0, half)) });
-          conn.send({ type: 'session.output_transcript.delta', delta: 'В 11 звонок ' });
-          conn.send({ type: 'session.output_audio.delta', delta: b64(answer.subarray(half)) });
-          conn.send({ type: 'session.output_transcript.delta', delta: 'с поставщиком льна.' });
+          queue.push(...frames(answer));
+          if (answer.length) {
+            conn.send({ type: 'session.output_transcript.delta', delta: 'В 11 звонок ' });
+            conn.send({ type: 'session.output_transcript.delta', delta: 'с поставщиком льна.' });
+          }
         }
       } else if (msg.type === 'session.close') {
-        conn.send({ type: 'session.closed', usage: { active_seconds: 2.1 } });
+        clearInterval(timer);
+        conn.send({ type: 'session.closed', usage: { seconds: 2 } });
         conn.close();
       }
     });
@@ -127,7 +147,8 @@ describe('GPT-Live sample', () => {
     assert.equal(start.type, 'session.start');
     assert.equal(start.session.model, 'gpt-live-1.1');
     assert.deepEqual(start.session.audio, { format: { type: 'audio/pcm', rate: 24000 }, output: { voice: 'marin' } });
-    assert.equal(start.session.instructions, INSTRUCTIONS);
+    assert.ok(start.session.instructions.startsWith(INSTRUCTIONS));
+    assert.match(start.session.instructions, /stay silent until Ivan speaks/i, 'a full-duplex model is asked not to talk first');
     assert.ok(!('delegation' in start.session), 'no delegation: the audition hears the voice model alone');
 
     // The whole prompt went out, then silence, then a close.
@@ -139,7 +160,7 @@ describe('GPT-Live sample', () => {
 
     const file = path.join(out, 'gpt-live-1.1-marin-ru-tasks.ogg');
     assert.deepEqual(codec.calls.encode, [file]);
-    assert.deepEqual(fs.readFileSync(file), pcm(0.5), 'both output deltas are kept, in order');
+    assert.deepEqual(fs.readFileSync(file), pcm(0.5), 'the spoken answer, without the silence the stream carries around it');
     const summary = readSummary();
     assert.equal(summary.aborted, null);
     const [s] = summary.samples;
@@ -147,16 +168,19 @@ describe('GPT-Live sample', () => {
     assert.equal(s.durationS, 0.5);
     assert.equal(s.transcript, 'В 11 звонок с поставщиком льна.');
     assert.equal(s.inputTranscript, 'Привет! Какие у меня задачи?');
-    assert.deepEqual(s.usage, { active_seconds: 2.1 });
+    assert.deepEqual(s.usage, { seconds: 2 });
+    assert.equal(s.greetingS, 0);
+    assert.equal(s.greetingFile, null);
     assert.equal(s.sessionId, 'live_sess_1');
-    assert.ok(Number.isInteger(s.firstAudioMs) && s.firstAudioMs >= 0 && s.firstAudioMs < 500, `latency ${s.firstAudioMs}`);
+    assert.ok(Number.isInteger(s.firstAudioMs) && s.firstAudioMs >= 0 && s.firstAudioMs < 300, `latency ${s.firstAudioMs}`);
     assert.equal(summary.totalAnswerS, 0.5);
 
     // The event log keeps the transcript timing fields for the engine design
     // but not the audio, and nothing anywhere holds the key.
     const events = fs.readFileSync(path.join(out, 'events', 'gpt-live-1.1-marin-ru-tasks.jsonl'), 'utf8');
     assert.match(events, /"end_ms":900/);
-    assert.match(events, /"delta":"<12000 bytes>"/);
+    assert.match(events, /"delta":"<960 bytes, rms 1000>"/);
+    assert.match(events, /"delta":"<960 bytes, rms 0>"/);
     assert.ok(!everythingWritten().includes(KEY));
   });
 
@@ -170,6 +194,28 @@ describe('GPT-Live sample', () => {
     assert.equal(s.error, 'no spoken answer');
     assert.equal(s.file, null);
     assert.equal(codec.calls.encode.length, 0);
+  });
+
+  test('a greeting before the prompt is let finish, saved on its own and kept out of the answer and the budget', async () => {
+    const srv = await startFakeWsServer(liveServer({ greeting: pcm(0.6, 2000), answer: pcm(0.3) }));
+    const codec = fakeCodec();
+    try {
+      await runAudition(baseArgs(['--engine', 'live', '--live-voices', 'cedar', '--max-audio-s', '0.5']), { urls: { live: srv.url('/') }, codec, timing: TIMING, print: (l) => printed.push(l) });
+    } finally { await srv.close(); }
+    const conn = srv.connections[0];
+    const appends = conn.messages.filter((m) => m.type === 'session.input_audio.append');
+    const firstLoud = appends.findIndex((m) => Buffer.from(m.audio, 'base64').some((b) => b !== 0));
+    assert.ok(firstLoud * TIMING.chunkMs >= 600, `the prompt waited for the greeting to end (started after ${firstLoud * TIMING.chunkMs} ms)`);
+    const summary = readSummary();
+    assert.equal(summary.aborted, null, 'the 0.6 s greeting does not count against the 0.5 s budget');
+    const [s] = summary.samples;
+    assert.equal(s.greetingS, 0.6);
+    assert.equal(s.greetingTranscript, 'Привет, Иван!');
+    assert.equal(s.greetingFile, 'gpt-live-1.1-cedar-ru-tasks-greeting.ogg');
+    assert.deepEqual(fs.readFileSync(path.join(out, s.greetingFile)), pcm(0.6, 2000));
+    assert.deepEqual(fs.readFileSync(path.join(out, s.file)), pcm(0.3));
+    assert.equal(s.transcript, 'В 11 звонок с поставщиком льна.');
+    assert.equal(summary.totalAnswerS, 0.3);
   });
 });
 
@@ -263,6 +309,12 @@ describe('arguments', () => {
     assert.equal(HARD_MAX_AUDIO_S, 180);
     assert.throws(() => baseArgs(['--max-audio-s', '181']), /at most 180/);
     assert.throws(() => baseArgs(['--max-audio-s', '0']), /above 0/);
+  });
+
+  test('--engine runs one engine only', () => {
+    assert.deepEqual(baseArgs(['--engine', 'live']).engines, ['live']);
+    assert.deepEqual(baseArgs(['--engine', 'realtime']).engines, ['realtime']);
+    assert.throws(() => baseArgs(['--engine', 'live,realtime']), /one engine/);
   });
 
   test('defaults cover both engines, three voices each, three prompts', () => {

@@ -11,6 +11,7 @@
  *
  * Options:
  *   --engines live,realtime          which engines to audition (default both)
+ *   --engine live                    one engine only
  *   --live-voices marin,cedar,juni   GPT-Live-1.1 voices
  *   --realtime-voices marin,cedar,ash  gpt-realtime-2.1 voices
  *   --prompts ru-tasks,ru-orders,en-plate  which prompts to send
@@ -24,9 +25,12 @@
  *
  * GPT-Live-1.1 (wss://api.openai.com/v1/live/sessions): session.start, then
  * the prompt streamed at real-time pace like a microphone, followed by
- * silence until the model has answered. The model decides itself when the
- * user has finished; there is no "answer done" event, so the answer ends after
- * a few seconds without output audio.
+ * silence until the model has answered. GPT-Live is full duplex and streams
+ * output audio continuously, silence included, so speech is detected by
+ * level. It is asked not to talk first; if it greets anyway, the greeting is
+ * let finish before the prompt and saved as <name>-greeting.ogg, outside the
+ * budget. The model decides itself when the user has finished; there is no
+ * "answer done" event, so the answer ends after a few seconds without speech.
  *
  * gpt-realtime-2.1 (wss://api.openai.com/v1/realtime): turn detection off,
  * the prompt appended and committed, then response.create; the answer ends at
@@ -39,8 +43,9 @@
  * events with audio payloads replaced by their size). <out>/summary.json
  * holds first-audio latency, duration, the transcripts and usage.
  *
- * Cost guard: the run aborts as soon as the spoken answers together exceed
- * --max-audio-s (hard ceiling 180 s), and each answer is cut at 30 s.
+ * Cost guard: the run aborts as soon as the spoken answers to the prompts
+ * together exceed --max-audio-s (hard ceiling 180 s), and each answer is cut
+ * at 30 s. A GPT-Live greeting is not counted but is cut at 15 s.
  *
  * The API keys are read from files and sent only in request headers (the
  * WebSocket Authorization header, the ElevenLabs xi-api-key header); they are
@@ -99,6 +104,22 @@ const INSTRUCTIONS = [
   '  and one return request for a dress in size M.',
 ].join('\n');
 
+// GPT-Live is full duplex and may open the call itself; the audition wants
+// its answer to the prompt, so it is asked to wait.
+const LIVE_INSTRUCTIONS = `${INSTRUCTIONS}\n\nStay silent until Ivan speaks: never talk first and never greet him before he says something.`;
+
+// A PCM16 chunk at or above this RMS (about -44 dBFS) holds speech; the
+// silence GPT-Live streams between turns is far below it.
+const SPEECH_RMS = 200;
+
+function rms(pcm) {
+  const samples = pcm.length >> 1;
+  if (!samples) return 0;
+  let sum = 0;
+  for (let i = 0; i < samples; i += 1) { const v = pcm.readInt16LE(i * 2); sum += v * v; }
+  return Math.sqrt(sum / samples);
+}
+
 const DEFAULT_TIMING = {
   // Microphone chunk length and pace (1 = real time).
   chunkMs: 40,
@@ -155,6 +176,10 @@ function parseArgs(argv) {
     else if (a === '--elevenlabs-key-file') args.elevenlabsKeyFile = next();
     else if (a === '--out') args.out = next();
     else if (a === '--engines') args.engines = listArg(next(), a);
+    else if (a === '--engine') {
+      args.engines = listArg(next(), a);
+      if (args.engines.length !== 1) fail('--engine takes one engine (live or realtime); use --engines for several');
+    }
     else if (a === '--live-voices') args.voices.live = listArg(next(), a);
     else if (a === '--realtime-voices') args.voices.realtime = listArg(next(), a);
     else if (a === '--prompts') args.prompts = listArg(next(), a);
@@ -266,11 +291,14 @@ function createBudget(maxS) {
 }
 
 // The event log keeps every field except audio payloads, which are replaced
-// by their decoded size.
+// by their decoded size and level.
 function loggable(event) {
   const copy = { ...event };
   for (const field of ['delta', 'audio']) {
-    if (typeof copy[field] === 'string' && copy[field].length > 200) copy[field] = `<${Buffer.from(copy[field], 'base64').length} bytes>`;
+    if (typeof copy[field] === 'string' && copy[field].length > 200) {
+      const audio = Buffer.from(copy[field], 'base64');
+      copy[field] = `<${audio.length} bytes, rms ${Math.round(rms(audio))}>`;
+    }
   }
   return copy;
 }
@@ -324,24 +352,55 @@ const errorText = (e) => {
 };
 
 /**
+ * Collects a continuous output stream from its first voiced chunk; `audio()`
+ * ends at the last voiced one, so the silence the stream carries before and
+ * after speech is dropped. `push` returns how many bytes the voiced span grew.
+ */
+function voiceRecorder() {
+  const chunks = [];
+  let bytes = 0;
+  let voicedEnd = 0;
+  return {
+    push(buf, voiced) {
+      if (!bytes && !voiced) return 0;
+      chunks.push(buf);
+      bytes += buf.length;
+      if (!voiced) return 0;
+      const grew = bytes - voicedEnd;
+      voicedEnd = bytes;
+      return grew;
+    },
+    voicedBytes: () => voicedEnd,
+    audio: () => Buffer.concat(chunks).subarray(0, voicedEnd),
+  };
+}
+
+/**
  * GPT-Live-1.1: stream the prompt like a microphone and collect the answer.
- * Resolves with the sample's measurements; the PCM is in `audio`.
+ *
+ * GPT-Live is full duplex: from session start it streams output audio
+ * continuously in real time, silence included, so speech is told apart by
+ * level, not by the presence of audio. A greeting before the prompt is let
+ * finish and kept separately; only the answer after the prompt counts
+ * against the budget. Resolves with the sample's measurements; the PCM is in
+ * `audio` and `greetingAudio`.
  */
 async function auditionLive({ key, url, model, voice, promptPcm, budget, timing, WebSocketImpl, log }) {
   const chunkBytes = Math.max(2, Math.round((SAMPLE_RATE * timing.chunkMs) / 1000) * 2);
   const silence = Buffer.alloc(chunkBytes);
-  const answer = [];
-  let answerBytes = 0;
-  let greetingBytes = 0;
+  const greeting = voiceRecorder();
+  const answer = voiceRecorder();
   let phase = 'greeting';
-  let lastAudioAt = 0;
-  let firstAudioAt = null;
+  let lastVoicedAt = 0;
+  let firstVoicedAt = null;
   let inputEndedAt = null;
   let budgetError = null;
   const inputTranscript = [];
+  const greetingTranscript = [];
   const outputTranscript = [];
   let usage = null;
   let serverError = null;
+  const answerFull = () => answer.voicedBytes() >= MAX_ANSWER_S * BYTES_PER_SECOND;
 
   const session = await openSession(url, key, {
     WebSocketImpl,
@@ -350,17 +409,19 @@ async function auditionLive({ key, url, model, voice, promptPcm, budget, timing,
       log(event);
       if (event.type === 'session.output_audio.delta' && typeof event.delta === 'string') {
         const bytes = Buffer.from(event.delta, 'base64');
-        try { budget.add(bytes.length); } catch (err) { budgetError = err; }
-        lastAudioAt = Date.now();
-        if (phase === 'greeting') { greetingBytes += bytes.length; return; }
-        if (firstAudioAt === null) firstAudioAt = lastAudioAt;
-        if (answerBytes < MAX_ANSWER_S * BYTES_PER_SECOND) { answer.push(bytes); answerBytes += bytes.length; }
+        const voiced = rms(bytes) >= SPEECH_RMS;
+        if (voiced) lastVoicedAt = Date.now();
+        if (phase === 'greeting') { greeting.push(bytes, voiced); return; }
+        if (voiced && firstVoicedAt === null) firstVoicedAt = lastVoicedAt;
+        if (answerFull()) return;
+        const grew = answer.push(bytes, voiced);
+        try { if (grew) budget.add(grew); } catch (err) { budgetError = budgetError || err; }
       } else if (event.type === 'session.input_transcript.delta' && typeof event.delta === 'string') {
         inputTranscript.push(event.delta);
       } else if (event.type === 'session.output_transcript.delta' && typeof event.delta === 'string') {
-        if (phase !== 'greeting') outputTranscript.push(event.delta);
-      } else if (event.type === 'session.closed') {
-        usage = event.usage ?? null;
+        (phase === 'greeting' ? greetingTranscript : outputTranscript).push(event.delta);
+      } else if ((event.type === 'session.closed' || event.type === 'session.usage.updated') && event.usage) {
+        usage = event.usage;
       } else if (isError(event) && !serverError) {
         serverError = errorText(event);
       }
@@ -372,7 +433,7 @@ async function auditionLive({ key, url, model, voice, promptPcm, budget, timing,
       type: 'session.start',
       session: {
         model,
-        instructions: INSTRUCTIONS,
+        instructions: LIVE_INSTRUCTIONS,
         audio: { format: { type: 'audio/pcm', rate: SAMPLE_RATE }, output: { voice } },
       },
     });
@@ -397,8 +458,7 @@ async function auditionLive({ key, url, model, voice, promptPcm, budget, timing,
     for (;;) {
       await sendChunk(silence);
       const now = Date.now();
-      const quietSince = lastAudioAt || greetingStart;
-      if (now - quietSince >= timing.greetingQuietMs * timing.pace) break;
+      if (now - (lastVoicedAt || greetingStart) >= timing.greetingQuietMs * timing.pace) break;
       if (now - greetingStart >= timing.greetingMaxMs * timing.pace) throw new Error('the model kept talking before the prompt');
     }
 
@@ -410,9 +470,9 @@ async function auditionLive({ key, url, model, voice, promptPcm, budget, timing,
     for (;;) {
       await sendChunk(silence);
       const now = Date.now();
-      if (firstAudioAt === null) {
+      if (firstVoicedAt === null) {
         if (now - inputEndedAt >= timing.firstAudioTimeoutMs * timing.pace) break;
-      } else if (now - lastAudioAt >= timing.quietMs * timing.pace || answerBytes >= MAX_ANSWER_S * BYTES_PER_SECOND) {
+      } else if (now - lastVoicedAt >= timing.quietMs * timing.pace || answerFull()) {
         break;
       }
     }
@@ -420,15 +480,18 @@ async function auditionLive({ key, url, model, voice, promptPcm, budget, timing,
     session.send({ type: 'session.close' });
     await session.waitFor((e) => e.type === 'session.closed', timing.closeWaitMs, 'session.closed').catch(() => {});
     if (budgetError) throw budgetError;
+    const greetingAudio = greeting.audio();
     return {
       sessionId,
-      audio: Buffer.concat(answer),
-      firstAudioMs: firstAudioAt === null ? null : firstAudioAt - inputEndedAt,
-      greetingS: greetingBytes / BYTES_PER_SECOND,
+      audio: answer.audio(),
+      greetingAudio,
+      firstAudioMs: firstVoicedAt === null ? null : firstVoicedAt - inputEndedAt,
+      greetingS: +(greetingAudio.length / BYTES_PER_SECOND).toFixed(2),
+      greetingTranscript: greetingTranscript.join('').trim(),
       inputTranscript: inputTranscript.join('').trim(),
       transcript: outputTranscript.join('').trim(),
       usage,
-      truncated: answerBytes >= MAX_ANSWER_S * BYTES_PER_SECOND,
+      truncated: answerFull(),
     };
   } catch (err) {
     // A failed sample still ends its paid session cleanly.
@@ -576,8 +639,14 @@ async function runAudition(args, deps = {}) {
           const common = { key, url: urls[engine], model: spec.model, voice, promptPcm: pcmByPrompt[prompt.id], budget, timing, WebSocketImpl, log };
           try {
             const result = engine === 'live' ? await auditionLive(common) : await auditionRealtime(common);
-            const { audio, ...rest } = result;
+            const { audio, greetingAudio, ...rest } = result;
             Object.assign(sample, rest, { durationS: +(audio.length / BYTES_PER_SECOND).toFixed(2) });
+            if (engine === 'live') sample.greetingFile = null;
+            if (greetingAudio?.length) {
+              const file = path.join(outDir, `${name}-greeting.ogg`);
+              await codec.encode(greetingAudio, file);
+              sample.greetingFile = path.basename(file);
+            }
             if (audio.length) {
               const file = path.join(outDir, `${name}.ogg`);
               await codec.encode(audio, file);
@@ -585,6 +654,7 @@ async function runAudition(args, deps = {}) {
             } else {
               sample.error = 'no spoken answer';
             }
+            if (sample.greetingFile) print(`${name}: greeted first (${sample.greetingS} s) — ${sample.greetingTranscript || '(no transcript)'}`);
             print(`${name}: first audio ${sample.firstAudioMs ?? '-'} ms, ${sample.durationS} s — ${sample.transcript || '(no transcript)'}`);
           } catch (err) {
             if (err.code === 'budget-exceeded') throw err;
@@ -612,7 +682,7 @@ async function main(argv = process.argv.slice(2)) {
     args = parseArgs(argv);
   } catch (err) {
     console.error(err.message);
-    console.error('usage: talk-openai-audition.js --openai-key-file <file> [--elevenlabs-key-file <file>] --out <dir> [--engines live,realtime] [--live-voices a,b,c] [--realtime-voices a,b,c] [--prompts ids] [--max-audio-s 180]');
+    console.error('usage: talk-openai-audition.js --openai-key-file <file> [--elevenlabs-key-file <file>] --out <dir> [--engine live | --engines live,realtime] [--live-voices a,b,c] [--realtime-voices a,b,c] [--prompts ids] [--max-audio-s 180]');
     process.exitCode = 2;
     return;
   }
@@ -633,6 +703,7 @@ module.exports = {
   ENGINES,
   PROMPTS,
   INSTRUCTIONS,
+  LIVE_INSTRUCTIONS,
   HARD_MAX_AUDIO_S,
   MAX_ANSWER_S,
 };
