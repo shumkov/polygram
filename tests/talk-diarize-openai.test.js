@@ -397,7 +397,7 @@ describe('createOpenAIDiarizer', () => {
       clock += 1000;
     }
     assert.equal(calls, 3, '3 consecutive failures enter 60 s cooldown');
-    assert.deepEqual(errs2, ['OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_BAD_RESPONSE']);
+    assert.deepEqual(errs2, ['OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_SKIPPED']);
     d2.close();
   });
 
@@ -443,5 +443,49 @@ describe('createOpenAIDiarizer', () => {
     waiters.shift()([{ speaker: 'speaker_0', text: 'Финал', start: 0, end: 0.8 }]);
     await diarizer.settle(3000);
     diarizer.close();
+  });
+
+  test('settle reports timedOut on slow requests and skipped requests (cooldown/rate cap) invoke onError', async () => {
+    let clock = 100_000;
+    const errors = [];
+    let release;
+    const diarizer = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onError: (code) => errors.push(code),
+      logger: { log() {}, error() {} },
+      fetchImpl: () => new Promise((resolve) => {
+        release = () => resolve(new Response(JSON.stringify({ segments: [{ speaker: 'A', text: 'Ок', start: 0, end: 0.8 }] }), { status: 200 }));
+      }),
+    });
+    // Idle settle returns { settled: true, timedOut: false }.
+    assert.deepEqual(await diarizer.settle(50), { settled: true, timedOut: false });
+
+    // Slow request -> settle(20) reports timedOut: true!
+    diarizer.feed(voicedPcm(800, 16000), { rate: 16000, at: clock });
+    diarizer.commit();
+    const slow = await diarizer.settle(20);
+    assert.deepEqual(slow, { settled: false, timedOut: true });
+    release();
+    assert.deepEqual(await diarizer.settle(500), { settled: true, timedOut: false });
+    diarizer.close();
+
+    // Per-minute rate cap (20/min): the 21st request is skipped and MUST fire onError('OPENAI_DIARIZE_SKIPPED').
+    const capErrors = [];
+    const d2 = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onError: (code) => capErrors.push(code),
+      logger: { log() {}, error() {} },
+      fetchImpl: async () => new Response(JSON.stringify({ segments: [{ speaker: 'A', text: 'Ок', start: 0, end: 0.8 }] }), { status: 200 }),
+    });
+    for (let i = 0; i < 21; i += 1) {
+      d2.feed(voicedPcm(800, 16000), { rate: 16000, at: clock });
+      d2.commit();
+      await d2.settle(500);
+      clock += 1000;
+    }
+    assert.deepEqual(capErrors, ['OPENAI_DIARIZE_SKIPPED']);
+    d2.close();
   });
 });

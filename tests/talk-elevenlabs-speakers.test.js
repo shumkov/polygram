@@ -223,6 +223,42 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     assert.equal(res.status, 404);
     assert.equal(h.submitted.length, 0);
   });
+
+  test('falls back to caller default (clears stale companion) when settle times out or diarizer skips due to rate cap', async (t) => {
+    let triggerUtterance = null;
+    let triggerError = null;
+    let settleResult = { settled: true, timedOut: false };
+    const h = await startServer(t, {
+      diarizerFactory: ({ onUtterance, onError }) => {
+        triggerUtterance = onUtterance;
+        triggerError = onError;
+        return {
+          feed: () => {},
+          commit: () => {},
+          settle: async () => settleResult,
+          close: () => {},
+        };
+      },
+    });
+    await h.start();
+    // Caller speaks, then companion Dina speaks (making Dina the active speaker).
+    triggerUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    triggerUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.2 }]);
+
+    // 1. Settle times out -> stale Dina MUST NOT stick; task falls back to caller (speaker omitted).
+    settleResult = { settled: false, timedOut: true };
+    const r1 = await h.post('/api/task', { callId: CALL_ID, task: 'Caller request during slow diarize' });
+    assert.equal(r1.status, 200);
+    assert.equal(h.submitted[0].speaker, undefined, 'settle timeout must fall back to caller default');
+
+    // 2. Dina speaks again, then diarizer skips due to rate cap (onError) -> falls back to caller default.
+    settleResult = { settled: true, timedOut: false };
+    triggerUtterance([{ speakerId: 'speaker_1', text: 'Ещё вопрос', durationSec: 1.2 }]);
+    triggerError('OPENAI_DIARIZE_SKIPPED');
+    const r2 = await h.post('/api/task', { callId: CALL_ID, task: 'Caller request during rate cap' });
+    assert.equal(r2.status, 200);
+    assert.equal(h.submitted[1].speaker, undefined, 'rate-cap skip must fall back to caller default');
+  });
 });
 
 describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker interception and quietTurn', () => {
