@@ -1466,7 +1466,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   // caller short-circuits.
   if (await dispatchSlashCommand({
     text, msgId: msg.message_id, sessionKey, chatId, threadIdStr, chatConfig,
-    cmdUser, cmdUserId, label, sendReply,
+    cmdUser, cmdUserId, cmdSenderChat: !!msg.sender_chat, cmdIsBot: msg.from?.is_bot === true, label, sendReply,
   })) return;
 
   // Claude-auth gate: if the native CLI login has expired, its turns wedge

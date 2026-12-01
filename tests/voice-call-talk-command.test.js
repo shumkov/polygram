@@ -32,7 +32,7 @@ function harness(t, { voiceCalls: withService = true, botOverrides = {} } = {}) 
     },
     chats: {
       [DM]: { name: 'Ivan DM', pm: 'cli', voiceCall: true },
-      [FORUM]: { name: 'Shumabit@HOME', pm: 'cli', isolateTopics: true, topics: { 24: { name: 'Music', voiceCall: true } } },
+      [FORUM]: { name: 'Shumabit@HOME', pm: 'cli', isolateTopics: true, topics: { 24: { name: 'Music', voiceCall: true }, 25: 'Off' } },
       '77': { name: 'SDK chat', voiceCall: true },
       '88': { name: 'Plain chat', pm: 'cli' },
     },
@@ -47,9 +47,9 @@ function harness(t, { voiceCalls: withService = true, botOverrides = {} } = {}) 
     logEvent: () => {}, logger: { log: () => {}, error: () => {} }, voiceCalls,
   });
   const replies = [];
-  const run = (text, { chatId = DM, threadIdStr = null, userId = OPERATOR } = {}) => dispatch({
+  const run = (text, { chatId = DM, threadIdStr = null, userId = OPERATOR, user = 'Ivan', senderChat = false, isBot = false } = {}) => dispatch({
     text, msgId: 1, sessionKey: chatId, chatId, threadIdStr, chatConfig: config.chats[chatId] || {},
-    cmdUser: 'Ivan', cmdUserId: userId, label: 'L',
+    cmdUser: user, cmdUserId: userId, cmdSenderChat: senderChat, cmdIsBot: isBot, label: 'L',
     sendReply: (replyText, meta) => { replies.push({ text: replyText, meta }); },
   });
   return { run, replies, keyFile };
@@ -77,6 +77,39 @@ describe('/talk', () => {
     assert.deepEqual([target.chatId, target.threadId, target.userId], [FORUM, '24', '43']);
   });
 
+  test('in a group the link message says whom it is for and where answers go', async (t) => {
+    const h = harness(t);
+    await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 43, user: 'Dina' });
+    assert.equal(h.replies[0].text, 'Voice call with Shumabit@HOME · Music for Dina. The link works for 10 minutes, only for Dina.'
+      + ' Answers to what you ask are posted here, and the agent here keeps the call\'s transcript.');
+  });
+
+  // Telegram groups reach the bot as "/talk@<bot>" when the command menu or
+  // requireMention adds the suffix.
+  test('/talk@<this bot> is /talk; a suffix naming another bot is not', async (t) => {
+    const h = harness(t);
+    assert.equal(await h.run('/talk@shumobot', { chatId: FORUM, threadIdStr: '24', userId: 43 }), true);
+    assert.ok(buttonUrl(h.replies[0]));
+    assert.equal(await h.run('/talk@otherbot', { chatId: FORUM, threadIdStr: '24', userId: 43 }), false);
+  });
+
+  test('an anonymous admin or a channel posting in the group is told to use their own account; a bot gets nothing', async (t) => {
+    const h = harness(t);
+    assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 1087968824, senderChat: true, isBot: true }), true);
+    assert.deepEqual(h.replies.map((r) => [r.text, r.meta]), [['Calls need your own account: send /talk without staying anonymous.', undefined]]);
+    assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 5, isBot: true }), true);
+    assert.equal(h.replies.length, 1);
+  });
+
+  // The command menu is per chat: members see /talk in every topic of a
+  // forum where some topic takes calls, so a topic without them says so
+  // instead of handing the role a bare /talk.
+  test('in a forum with calls in some topics, /talk in another topic says calls are not on there', async (t) => {
+    const h = harness(t);
+    assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '25', userId: 43 }), true);
+    assert.deepEqual(h.replies.map((r) => [r.text, r.meta]), [['Voice calls are not enabled in this topic.', undefined]]);
+  });
+
   test('a voiceCall chat that cannot take calls says why', async (t) => {
     const h = harness(t);
     assert.equal(await h.run('/talk', { chatId: '77' }), true);
@@ -87,7 +120,6 @@ describe('/talk', () => {
   test('where voiceCall is off, /talk is not a command: the agent gets the text', async (t) => {
     const h = harness(t);
     assert.equal(await h.run('/talk', { chatId: '88' }), false);
-    assert.equal(await h.run('/talk', { chatId: FORUM }), false);
     assert.deepEqual(h.replies, []);
   });
 
