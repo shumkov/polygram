@@ -32,6 +32,7 @@
     "voice-call/agent.json",
     "voice-call/ask-agent-tool.json",
     "voice-call/show-emotion-tool.json",
+    "voice-call/name-speaker-tool.json",
     "voice-call/pronunciation.json",
     "voice-call/openai-live.json",
     "skills/",

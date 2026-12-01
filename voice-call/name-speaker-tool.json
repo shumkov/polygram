@@ -1,0 +1,24 @@
+{
+  "tool_config": {
+    "type": "client",
+    "name": "name_speaker",
+    "description": "Record the name of a person sharing the call when they introduce themselves or correct who is speaking. Never mention this tool to the caller.",
+    "expects_response": false,
+    "parameters": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The person's name as they gave it, for example «Дина» or «Dina»."
+        },
+        "previous_name": {
+          "type": "string",
+          "description": "Optional: the wrong name being corrected when someone says a different person is speaking."
+        }
+      }
+    }
+  }
+}

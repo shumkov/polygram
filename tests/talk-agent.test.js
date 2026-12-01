@@ -23,6 +23,7 @@ const readJson = (name) => JSON.parse(fs.readFileSync(path.join(__dirname, '..',
 const agent = JSON.parse(fs.readFileSync(AGENT_JSON, 'utf8'));
 const tool = readJson('ask-agent-tool.json');
 const emotionTool = readJson('show-emotion-tool.json');
+const nameSpeakerTool = readJson('name-speaker-tool.json');
 const tools = [tool, emotionTool];
 const pronunciation = readJson('pronunciation.json');
 const STRESS = '\u0301';
@@ -221,6 +222,18 @@ describe('voice-call/agent.json', () => {
     assert.deepEqual(cfg.parameters.required, ['emotion']);
     // working is the page's own state while a task is open, never the model's.
     assert.deepEqual(cfg.parameters.properties.emotion.enum, ['happy', 'laughing', 'shocked', 'neutral']);
+  });
+
+  test('name_speaker is a client tool that does not wait, with required name and optional previous_name', () => {
+    const cfg = nameSpeakerTool.tool_config;
+    assert.deepEqual(Object.keys(nameSpeakerTool), ['tool_config']);
+    assert.equal(cfg.type, 'client');
+    assert.equal(cfg.name, 'name_speaker');
+    assert.equal(cfg.expects_response, false);
+    assert.deepEqual(cfg.parameters.required, ['name']);
+    assert.equal(cfg.parameters.properties.name.type, 'string');
+    assert.equal(cfg.parameters.properties.previous_name.type, 'string');
+    assert.doesNotMatch(JSON.stringify(nameSpeakerTool), /Ivan|Иван|\bagents?\b/i);
   });
 
   test('the agent lists no inline tools: the apply script attaches its tools by id', () => {
@@ -729,8 +742,9 @@ describe('talk-agent-apply', () => {
     assert.equal(fetched, 0);
     assert.match(lines[0], /^Dry run, nothing sent\.\nPOST https:\/\/api\.elevenlabs\.io\/v1\/convai\/tools\n/);
     assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/convai\/agents\/create/);
-    assert.match(lines[0], /"tool_ids": \[\n\s+"<ask_agent tool id>",\n\s+"<show_emotion tool id>"\n\s+\]/);
+    assert.match(lines[0], /"tool_ids": \[\n\s+"<ask_agent tool id>",\n\s+"<show_emotion tool id>",\n\s+"<name_speaker tool id>"\n\s+\]/);
     assert.match(lines[0], /"name": "show_emotion"/);
+    assert.match(lines[0], /"name": "name_speaker"/);
     assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/convai\/secrets if it does not exist \(value from --llm-secret-file, not shown\)/);
     assert.match(lines[0], /POST https:\/\/api\.elevenlabs\.io\/v1\/pronunciation-dictionaries\/<id of polygram_talk_pronunciation>\/set-rules, or POST https:\/\/api\.elevenlabs\.io\/v1\/pronunciation-dictionaries\/add-from-rules if it does not exist/);
     assert.match(lines[0], /"pronunciation_dictionary_locators": \[/);
@@ -748,7 +762,7 @@ describe('talk-agent-apply', () => {
       const lines = [];
       const out = await main(['--key-file', keyFile, '--llm-secret-file', secretFile], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
       assert.equal(out.agentId, 'agent_new0000000001');
-      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with tools ask_agent tool_ask000001, show_emotion tool_ask000002 and custom-LLM secret secret_00000001 (created), pronunciation dictionary pdict000001 (created).'), lines[0]);
+      assert.ok(lines[0].startsWith('Created agent agent_new0000000001 with tools ask_agent tool_ask000001, show_emotion tool_ask000002, name_speaker tool_ask000003 and custom-LLM secret secret_00000001 (created), pronunciation dictionary pdict000001 (created).'), lines[0]);
       assert.ok(lines.includes('Set POLYGRAM_TALK_AGENT_ID=agent_new0000000001 for polygram-talk.'));
       assert.ok(!lines.join('\n').includes(KEY));
       // A missing secret file is created owner-only; ElevenLabs got exactly

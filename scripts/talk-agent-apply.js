@@ -2,8 +2,9 @@
 /**
  * polygram-talk-agent — create or update the ElevenLabs agent behind the live
  * voice call from voice-call/agent.json, its client tools ask_agent
- * (voice-call/ask-agent-tool.json) and show_emotion
- * (voice-call/show-emotion-tool.json), and its pronunciation dictionary
+ * (voice-call/ask-agent-tool.json), show_emotion
+ * (voice-call/show-emotion-tool.json), and name_speaker
+ * (voice-call/name-speaker-tool.json), and its pronunciation dictionary
  * (voice-call/pronunciation.json).
  *
  *   polygram-talk-agent --key-file <path> --llm-secret-file <path> [--agent-id <id>]
@@ -69,7 +70,7 @@ const path = require('path');
 
 const API = 'https://api.elevenlabs.io';
 // The client tools the page handles, attached to the agent in this order.
-const TOOL_FILES = ['ask-agent-tool.json', 'show-emotion-tool.json'];
+const TOOL_FILES = ['ask-agent-tool.json', 'show-emotion-tool.json', 'name-speaker-tool.json'];
 const RESOURCE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const KEY_SHAPE = /^[\x21-\x7E]{8,512}$/;
 const TIMEOUT_MS = 30_000;
