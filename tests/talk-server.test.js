@@ -32,7 +32,7 @@ function staticDir(t) {
   return dir;
 }
 
-async function harness(t, { validateCall, mint, stub = true, now, daemon = {} } = {}) {
+async function harness(t, { validateCall, mint, stub = true, now, daemon = {}, maxCalls } = {}) {
   const calls = { validate: [], mint: 0, submit: [], status: [], end: [] };
   const timers = [];
   const setTimer = (fn, ms) => { const timer = { fn, ms, cleared: false, unref() {} }; timers.push(timer); return timer; };
@@ -66,6 +66,7 @@ async function harness(t, { validateCall, mint, stub = true, now, daemon = {} } 
     logger,
     setTimer,
     ...(now ? { now } : {}),
+    ...(maxCalls ? { maxCalls } : {}),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -376,6 +377,21 @@ describe('real tasks through the daemon', () => {
       assert.deepEqual(gone.body, { error: 'ended', reason: 'silence', minutes: 10 });
       assert.ok(gone.minute <= 11, `refuse=${refuse}: ended at minute ${gone.minute}`);
     }
+  });
+
+  // With calls open to every member of a group, a full service must not
+  // drop someone else's live call for a new one: the new one is refused,
+  // before the daemon sees its link, so the link still works later.
+  test('a call beyond the service\'s capacity is refused before the daemon; no live call is dropped', async (t) => {
+    let n = 0;
+    const ids = ['AbCdEfGhIjKlMnOpQrStUv', 'BbCdEfGhIjKlMnOpQrStUv', 'CbCdEfGhIjKlMnOpQrStUv'];
+    const h = await harness(t, { maxCalls: 2, validateCall: () => ({ callId: ids[n++], chatLabel: 'x', callerName: 'x', context: '', superseded: [] }) });
+    assert.equal((await h.start()).status, 200);
+    assert.equal((await h.start()).status, 200);
+    const third = await h.start();
+    assert.deepEqual([third.status, third.body], [503, { error: 'full' }]);
+    assert.equal(h.calls.validate.length, 2, 'the daemon never saw the third link');
+    assert.equal(h.calls.end.length, 0, 'no live call was ended for it');
   });
 
   test('a task the caller confirmed after a read-back reaches the daemon marked so; nothing else is', async (t) => {

@@ -320,6 +320,7 @@
     'daemon-unavailable': 'Shumabit is restarting. Try again in a moment.',
     busy: 'Too many attempts. Wait a minute and try again.',
     limit: 'The call time here is used up for now. Send /talk later to see how much is left.',
+    full: 'Too many calls are going on right now. Try again in a few minutes.',
   };
 
   /**
