@@ -619,7 +619,7 @@ async function spawnCodex(runtime, db, config, {
   const resolved = resolveProviderSessionForSpawn(db, sessionKey, {
     runtime: 'codex',
     backend: 'codex',
-    agent: null,
+    agent: config.chats[chatId].agent ?? null,
     cwd: config.chats[chatId].cwd,
     model: prepared.runtimeConfig.model,
     effort: prepared.runtimeConfig.effort,
@@ -681,6 +681,7 @@ async function spawnStrictResumedCodex(t) {
     provider: 'codex',
     provider_session_id: 'codex-thread-1',
     app_server_session_id: 'diagnostic-only',
+    agent: config.chats['1'].agent ?? null,
     cwd: fixture.workspace,
     model: 'gpt-5.6-sol',
     effort: 'medium',
@@ -1111,6 +1112,7 @@ test('warm Claude source resolves the dormant Codex thread for a runtime switch'
     namespace: 'codex:app-server',
     provider: 'codex',
     provider_session_id: 'dormant-codex-thread',
+    agent: 'claude-agent',
     cwd: fixture.workspace,
     model: 'gpt-5.6-sol',
     effort: 'medium',
@@ -2695,7 +2697,7 @@ test(`stale Codex resume and explicit new ${cleanupFails ? 'retain ownership on 
     db.raw.close();
   });
   db.upsertProviderSession({ session_key: '1', namespace: 'codex:app-server',
-    provider: 'codex', provider_session_id: 'codex-thread-1', cwd: fixture.workspace,
+    provider: 'codex', provider_session_id: 'codex-thread-1', agent: 'claude-agent', cwd: fixture.workspace,
     model: 'old-model', effort: 'high', pm_backend: 'codex', spawn_profile_id: 'old-profile' });
   db.upsertProviderSession({ session_key: '1', namespace: 'claude:channels',
     provider: 'claude', provider_session_id: 'unrelated-claude-history' });

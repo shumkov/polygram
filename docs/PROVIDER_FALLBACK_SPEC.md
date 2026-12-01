@@ -242,7 +242,7 @@ Verified directly against pinned `codex-cli 0.167.2` JSON schema: both `ThreadSt
 {
   "fallback": {
     "enabled": true,
-    "direction": "claude-to-codex",
+    "direction": "both",
     "claudeProxyConfigFile": "/etc/polygram/shumabit-claude-proxy.json",
     "claudeProbeModel": "claude-haiku-4-5",
     "codexProbeModel": "gpt-5.6-luna",
@@ -255,7 +255,7 @@ Verified directly against pinned `codex-cli 0.167.2` JSON schema: both `ThreadSt
     "fallbackOnAuthDisabled": true,
     "claudeToCodexModelMap": {
       "opus": { "model": "gpt-5.6-sol", "effort": "high" },
-      "sonnet": { "model": "gpt-5.6-sol", "effort": "medium" },
+      "sonnet": { "model": "gpt-5.6-luna", "effort": "medium" },
       "haiku": { "model": "gpt-5.6-luna", "effort": "low" }
     }
   }
@@ -263,7 +263,7 @@ Verified directly against pinned `codex-cli 0.167.2` JSON schema: both `ThreadSt
 ```
 
 - `enabled`: defaults to `true` when `config.codex` is configured on the bot (`fallback.enabled: false` disables globally; per-chat/topic `fallbackEnabled: false` disables for a specific scope via `resolveBoolOverride(config, 'fallbackEnabled', chatId, threadId, true)`).
-- `direction`: `'claude-to-codex'` (v1 default — keeps v1 focused and avoids unexercised Codex→Claude probe complexity), `'codex-to-claude'`, or `'both'` (the state machine and `provider_health` table are provider-keyed so `'both'` works cleanly whenever opted in).
+- `direction`: `'both'` (default — bidirectional Claude ↔ Codex fallback), `'claude-to-codex'`, or `'codex-to-claude'`.
 - `claudeProxyConfigFile`: optional absolute path to the existing CLIProxy client config (`{ enabled, base_url, client_key }`). If omitted, recovery uses single-flight half-open probing.
 
 #### 3.2 State Machine (`lib/ops/provider-fallback.js`)

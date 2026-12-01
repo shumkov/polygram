@@ -40,6 +40,21 @@ describe('Phase 2: universal Codex enablement & mapped defaults', () => {
     assert.equal(resolveCodexEnabled(config, '-1004292131077', '142'), true);
     assert.equal(resolveCodexEnabled(config, '-1004292131077', '999'), false);
     assert.equal(resolveCodexEnabled({ chats: config.chats }, '-1004292131077', '142'), false);
+    // Default-on Codex stays disabled on approval-gated chats unless explicitly opted in
+    assert.equal(resolveCodexEnabled({
+      codex: config.codex,
+      bot: { approvals: { gatedTools: ['Bash(rm *)'] } },
+      chats: { '10': { cwd: '/work' }, '11': { cwd: '/work', codexEnabled: true } },
+    }, '10'), false);
+    assert.equal(resolveCodexEnabled({
+      codex: config.codex,
+      bot: { approvals: { gatedTools: ['Bash(rm *)'] } },
+      chats: { '10': { cwd: '/work' }, '11': { cwd: '/work', codexEnabled: true } },
+    }, '11'), true);
+    assert.equal(resolveCodexEnabled({
+      codex: config.codex,
+      chats: { '12': { cwd: '/work', permissionMode: 'default' } },
+    }, '12'), false);
   });
 
   test('prices-style chat with no codexModel/codexEffort resolves mapped defaults and renders Codex button', () => {
@@ -62,6 +77,16 @@ describe('Phase 2: universal Codex enablement & mapped defaults', () => {
     assert.equal(candidate.model, 'gpt-5.6-sol');
     assert.equal(candidate.effort, 'xhigh');
     assert.equal(candidate.cwd, '/home/shumabit/shumabit-claude');
+
+    const sonnetCandidate = resolveCodexRuntimeCandidate({
+      config: {
+        codex: config.codex,
+        chats: { '200': { model: 'sonnet', effort: 'medium', cwd: '/home/shumabit/shumabit-claude' } },
+      },
+      chatId: '200',
+    });
+    assert.equal(sonnetCandidate.model, 'gpt-5.6-luna');
+    assert.equal(sonnetCandidate.effort, 'medium');
 
     const desc = resolveRuntimeDescriptor({ config, chatId: '-1004292131077', threadId: '142', defaultPm: 'cli' });
     assert.equal(desc.codexEnabled, true);
@@ -131,9 +156,33 @@ describe('Phase 2: group-admin / operator auth on cfg:runtime:*', () => {
     await makeHandler(async () => ({ status: 'administrator' }))(botCtx);
     assert.equal(prepareCalls, 0);
 
+    const privateBotCtx = makeGroupCallback({ id: 777, is_bot: true, first_name: 'FakeBot' }, 'private');
+    await makeHandler(async () => ({ status: 'administrator' }))(privateBotCtx);
+    assert.equal(prepareCalls, 0);
+
+    const switchedCalls = [];
+    const handlerWithSwitchHook = createHandleConfigCallback({
+      config,
+      db: { logConfigChange: () => {} },
+      dbWrite: (fn) => fn(),
+      pm: { get: () => null, replaceRuntime: async () => {} },
+      getSessionKey: (cid) => cid,
+      formatConfigInfoText: async () => 'info',
+      buildConfigKeyboard: () => ({ inline_keyboard: [] }),
+      prepareRuntimeSelection: async () => { prepareCalls += 1; return { runtime: 'codex', backend: 'codex', models: [], efforts: [] }; },
+      discardRuntimeSelection: () => {},
+      buildSpawnContext: async () => ({ runtime: 'codex' }),
+      getChatMember: async () => ({ status: 'administrator' }),
+      onManualRuntimeSwitch: (sessionKey, target) => switchedCalls.push({ sessionKey, target }),
+      intentLock: { acquire: async () => () => {} },
+      saveConfig: async () => {},
+      botName: 'testbot',
+      logger: { error: () => {}, warn: () => {}, log: () => {} },
+    });
     const adminCtx = makeGroupCallback({ id: 555, first_name: 'Admin' });
-    await makeHandler(async () => ({ status: 'administrator' }))(adminCtx);
+    await handlerWithSwitchHook(adminCtx);
     assert.equal(prepareCalls, 1);
+    assert.deepEqual(switchedCalls, [{ sessionKey: '-100123', target: 'codex' }]);
 
     config.chats['-100123'].pm = 'cli';
     const opCtx = makeGroupCallback({ id: 777, first_name: 'Operator' });
@@ -182,6 +231,19 @@ describe('Phase 2: hardened agent loader & Codex developerInstructions', () => {
     fs.writeFileSync(path.join(cwd, '.claude', 'agents', 'good.md'), '---\nname: good\n---\n@_base.md\nExtra rules.');
     const ok = loadAgent('good', { homeDir, cwd, strict: true, forbiddenRoots: [secrets] });
     assert.match(ok.systemPrompt, /Base role rules\.\nExtra rules\./);
+
+    // Home-level ~/.claude/agents loads even when ~/.claude is in forbiddenRoots,
+    // while @../.credentials.json inside ~/.claude is still blocked.
+    fs.writeFileSync(path.join(homeDir, '.claude', '.credentials.json'), '{"secret":"no"}');
+    fs.writeFileSync(path.join(homeDir, '.claude', 'agents', 'home-good.md'), 'Home agent prompt.');
+    fs.writeFileSync(path.join(homeDir, '.claude', 'agents', 'home-leak.md'), '@../.credentials.json\n');
+    const claudeRoot = path.join(homeDir, '.claude');
+    const homeOk = loadAgent('home-good', { homeDir, cwd, strict: true, forbiddenRoots: [claudeRoot] });
+    assert.match(homeOk.systemPrompt, /Home agent prompt\./);
+    assert.throws(
+      () => loadAgent('home-leak', { homeDir, cwd, strict: true, forbiddenRoots: [claudeRoot] }),
+      (err) => err.code === 'AGENT_IMPORT_FORBIDDEN',
+    );
   });
 
   test('buildCodexSpawnContext passes developerInstructions on normal spawn & strictResume, fails closed on missing agent, and drifts on agent change/removal', async (t) => {
@@ -279,6 +341,30 @@ describe('Phase 2: hardened agent loader & Codex developerInstructions', () => {
     });
     assert.equal(ctxAfterRemoval.existingSessionId, null);
     assert.ok(driftEvents.some((e) => e.kind === 'session-config-drift' && e.detail.fields.includes('agent')));
+
+    // Fallback to Codex blocks when agent frontmatter requires a stricter permissionMode
+    fs.writeFileSync(
+      path.join(cwd, '.claude', 'agents', 'strict-role.md'),
+      '---\nname: strict-role\npermissionMode: default\n---\nStrict approval role.',
+    );
+    await assert.rejects(
+      () => buildCodexSpawnContext({
+        sessionKey: 'chat-3',
+        chatId: 'chat-3',
+        threadId: null,
+        chatConfig: { agent: 'strict-role', cwd },
+        db,
+        pm: { get: () => null },
+        runtimeController,
+        getSessionLabel: () => 'chat-3',
+        logEvent: () => {},
+        isFallback: true,
+        allowApprovalBypassOnFallback: false,
+        childHome: homeDir,
+        logger: { error: () => {}, warn: () => {}, log: () => {} },
+      }),
+      (err) => err.code === 'CODEX_APPROVAL_POSTURE_INCOMPATIBLE',
+    );
   });
 });
 
