@@ -1,0 +1,166 @@
+'use strict';
+
+// Talk-service speaker state machine: caller binding, single-caller demotion
+// invariant, persistence rule, ask-once guarantee, explicit and fallback
+// naming, mixed-utterance attribution tie-breaking, and diarizer error reset.
+
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { createSpeakerTracker, extractIntroducedName } = require('../lib/talk/speakers');
+
+describe('extractIntroducedName', () => {
+  test('extracts explicit RU and EN standalone self-introductions', () => {
+    assert.equal(extractIntroducedName('Привет, это Дина'), 'Дина');
+    assert.equal(extractIntroducedName('Меня зовут Саша.'), 'Саша');
+    assert.equal(extractIntroducedName('Я Настя'), 'Настя');
+    assert.equal(extractIntroducedName("Hi, I'm Dina"), 'Dina');
+    assert.equal(extractIntroducedName('My name is Alex Petrov.'), 'Alex Petrov');
+    assert.equal(extractIntroducedName('This is Ivan'), 'Ivan');
+  });
+
+  test('rejects normal sentences, negated names, and takes last positive intro', () => {
+    assert.equal(extractIntroducedName('Я готов проверить заказы'), null);
+    assert.equal(extractIntroducedName('Это срочно нужно сделать'), null);
+    assert.equal(extractIntroducedName('Это Дина просила проверить отчёт'), null);
+    assert.equal(extractIntroducedName("This is Ivan's order"), null);
+    assert.equal(extractIntroducedName("I'm checking the numbers"), null);
+    assert.equal(extractIntroducedName('Нет, я не Дина, я Саша'), 'Саша');
+    assert.equal(extractIntroducedName('No, not Dina, I am Sasha'), 'Sasha');
+  });
+
+  test('accepts bare 1–2 word name reply only when awaitingName is true', () => {
+    assert.equal(extractIntroducedName('Дина', { awaitingName: false }), null);
+    assert.equal(extractIntroducedName('Дина', { awaitingName: true }), 'Дина');
+    assert.equal(extractIntroducedName('Да', { awaitingName: true }), null);
+    assert.equal(extractIntroducedName('Привет', { awaitingName: true }), null);
+    assert.equal(extractIntroducedName('Yes', { awaitingName: true }), null);
+    assert.equal(extractIntroducedName('Ок', { awaitingName: true }), null);
+  });
+});
+
+describe('createSpeakerTracker', () => {
+  test('first speaker defaults to caller; single-speaker call never prompts ask-who', () => {
+    let clock = 1000;
+    const asked = [];
+    const switched = [];
+    const tracker = createSpeakerTracker({
+      callerName: 'Ivan',
+      now: () => clock,
+      onNewSpeaker: (e) => asked.push(e),
+      onSpeakerSwitch: (e) => switched.push(e),
+    });
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Проверь заказы на сегодня пожалуйста', durationSec: 2.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    assert.equal(tracker.hasMultipleSpeakers(), false);
+    assert.deepEqual(asked, []);
+    assert.deepEqual(switched, []);
+  });
+
+  test('new unknown voice triggers ask-who once on persistence, and taskSpeaker is unknown immediately', () => {
+    let clock = 1000;
+    const asked = [];
+    const tracker = createSpeakerTracker({
+      callerName: 'Ivan',
+      now: () => clock,
+      onNewSpeaker: (e) => asked.push(e),
+    });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    // Short 2-word unknown blip: NOT persistent yet, so no ask-who, but
+    // taskSpeaker() is immediately unknown so they cannot confirm actions.
+    clock = 3000;
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Отправь прайс', durationSec: 1.1 }]);
+    assert.deepEqual(asked, []);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'unknown' });
+    // Second segment within 20 s crosses persistence -> ask-who fires ONCE.
+    clock = 6000;
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Да отправляй', durationSec: 1.0 }]);
+    assert.deepEqual(asked, [{ speakerId: 'speaker_1' }]);
+    // Third segment does NOT fire ask-who a second time.
+    clock = 9000;
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'А ещё проверь остатки на складе', durationSec: 2.0 }]);
+    assert.equal(asked.length, 1);
+  });
+
+  test('self-introduction in first utterance names unknown speaker automatically without ask-who', () => {
+    let clock = 1000;
+    const asked = [];
+    const named = [];
+    const tracker = createSpeakerTracker({
+      callerName: 'Ivan',
+      now: () => clock,
+      onNewSpeaker: (e) => asked.push(e),
+      onSpeakerNamed: (e) => named.push(e),
+    });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    clock = 3000;
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Привет, это Дина, проверь заказы за сегодня пожалуйста', durationSec: 3.0 }]);
+    assert.deepEqual(asked, []);
+    assert.equal(named.length, 1);
+    assert.equal(named[0].name, 'Дина');
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Дина' });
+  });
+
+  test('fallback intro never rebinds an already-bound caller on everyday speech', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Это Дина просила узнать, а вообще я Саша', durationSec: 2.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+  });
+
+  test('single-caller invariant: companion speaks first, then caller identifies themselves -> demotes companion', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
+    // Companion speaks first without introducing themselves -> defaults to speaker_0 (caller).
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Сколько заказов сегодня?', durationSec: 2.0 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    // Real caller Ivan speaks second as speaker_1 and introduces himself.
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Иван', durationSec: 1.2 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    // When speaker_0 speaks again, speaker_0 was demoted to unknown (NOT caller!).
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Ага, проверь ещё', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'unknown' });
+  });
+
+  test('previousName rebinds the named companion instead of active caller', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Привет, это Саша', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Саша' });
+    // Ivan speaks and corrects the companion's name.
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Нет, это не Саша, это Дина', durationSec: 2.0 }]);
+    const res = tracker.nameSpeaker('Дина', { previousName: 'Саша' });
+    assert.equal(res.named, true);
+    // Ivan is still caller; speaker_1 is now Дина.
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    assert.equal(tracker.labelFor('speaker_1'), 'Дина');
+  });
+
+  test('pendingFirstSpeakerName applies when nameSpeaker runs before first segment arrives', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
+    const res = tracker.nameSpeaker('Дина');
+    assert.equal(res.named, true);
+    assert.equal(res.pending, true);
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Проверь заказы', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Дина' });
+  });
+
+  test('mixed utterance picks dominant speaker by duration; noteDiarizerError reverts to caller', () => {
+    const switches = [];
+    const tracker = createSpeakerTracker({ callerName: 'Ivan', onSpeakerSwitch: (e) => switches.push(e) });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.5 }]);
+    // Dina asks a 3 s question, Ivan interjects a 0.3 s "ага" -> Dina stays active.
+    tracker.observeUtterance([
+      { speakerId: 'speaker_1', text: 'Проверь продажи за вчера по всем позициям', durationSec: 3.0 },
+      { speakerId: 'speaker_0', text: 'Ага', durationSec: 0.3 },
+    ]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Дина' });
+    // Diarizer error resets active speaker to caller so tasks don't stay stuck on Dina.
+    tracker.noteDiarizerError();
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    // Next clean segment switches back cleanly.
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Спасибо', durationSec: 1.0 }]);
+    assert.equal(switches.at(-1).name, 'Дина');
+  });
+});
