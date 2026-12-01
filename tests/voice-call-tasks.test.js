@@ -31,6 +31,8 @@ const OPERATOR = 42;
 const DM = '42';
 const FORUM = '-1003369922517';
 const PRIVATE_CLI = '4242';
+// Topics isolated, none listed in the config (like Shumabit@UMI).
+const BARE_FORUM = '-1003369922599';
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
 
 function baseConfig(keyFile) {
@@ -39,6 +41,7 @@ function baseConfig(keyFile) {
     chats: {
       [DM]: { name: 'Ivan DM', pm: 'codex', codexEnabled: true, voiceCall: true },
       [FORUM]: { name: 'Shumabit@HOME', pm: 'cli', isolateTopics: true, topics: { 24: { name: 'Music', voiceCall: true } } },
+      [BARE_FORUM]: { name: 'Shumabit@UMI', pm: 'cli', isolateTopics: true, voiceCall: true },
       [PRIVATE_CLI]: { name: 'Second DM', pm: 'cli', voiceCall: true },
     },
   };
@@ -240,6 +243,31 @@ describe('the caller in the task', () => {
     await observed({ ...bare, requestId: `voice-call:${callKeyOf(callId)}:9` });
     assert.deepEqual(seen.map((j) => j.inputBlock), [undefined, undefined, undefined]);
     assert.deepEqual(seen.map((j) => j.voiceCallCaller), [undefined, undefined, undefined]);
+  });
+});
+
+// A call in a topic the config does not list (in a chat that isolates
+// topics) hands its tasks to that topic's own session, like a typed message
+// there. Only a voice call's jobs get that: any other job on an implicit
+// route still needs a listed topic.
+describe('a topic the config does not list', () => {
+  test('a call\'s task and its end reach that topic\'s own session', async (t) => {
+    const jobs = [];
+    const f = fixture(t, { start: true, dispatch: async (job) => { jobs.push(job); return { outcome: 'succeeded', backend: 'cli', text: '' }; } });
+    const callId = f.open(BARE_FORUM, '77');
+    assert.equal(f.service.submit({ callId, taskId: 't1', task: 'orders' }).taskId, 't1');
+    await f.tick();
+    assert.equal(jobs.length, 1);
+    assert.deepEqual([jobs[0].routeId, jobs[0].target.sessionKey, jobs[0].target.threadId], [`session:${BARE_FORUM}:77`, `${BARE_FORUM}:77`, '77']);
+    assert.match(jobs[0].inputBlock, /thread_id="77" topic="77"/);
+    const end = await f.service.end({ callId, transcript: 'Caller: hi', reason: 'page-end' });
+    assert.equal(end.jobSubmitted, true);
+  });
+
+  test('a job that is not a voice call\'s still needs a listed topic', (t) => {
+    const f = fixture(t);
+    assert.throws(() => f.jobs.submit({ routeId: `session:${BARE_FORUM}:77`, requestId: 'mailbox:m_0000000000000001', task: 't', payload: {} }),
+      (err) => err.code === 'EXTERNAL_JOB_ROUTE_UNAVAILABLE');
   });
 });
 
