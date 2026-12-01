@@ -1318,7 +1318,7 @@ async function exerciseCleanRetirementDeliveryRace(t, {
     },
   );
   assert.equal(db.getCodexAttempt(result.attemptId).recovery_state, 'cancelled');
-  assert.equal(db.getCodexLease().status, 'clear');
+  assert.equal(db.getCodexLease('1').status, 'clear');
   assert.equal(
     db.listCodexAttemptCheckpoints(result.attemptId)
       .filter((row) => row.kind === 'telegram-delivery-failed').length,
@@ -2294,7 +2294,7 @@ test('fake app-server stop orders exact terminal, clean, fresh-empty and cancels
     'cancelled',
     'an exact stopped turn is disposed without claiming Telegram delivery',
   );
-  assert.equal(db.getCodexLease().status, 'clear');
+  assert.equal(db.getCodexLease('1').status, 'clear');
   assert.deepEqual(
     await runtime.controller.settleTelegramDelivery(
       '1',
@@ -2355,7 +2355,7 @@ test('natural completion during stop holds retirement until exact Telegram settl
   assert.equal(result.error, null);
   await waitFor(() => proc.closed, 'the closed natural-race transport');
   assert.equal(stopResolved, false);
-  assert.equal(db.getCodexLease().status, 'active');
+  assert.equal(db.getCodexLease('1').status, 'active');
 
   assert.deepEqual(
     await runtime.controller.settleTelegramDelivery('1', result),
@@ -2367,7 +2367,7 @@ test('natural completion during stop holds retirement until exact Telegram settl
     },
   );
   assert.equal(await stop, true);
-  assert.equal(db.getCodexLease().status, 'clear');
+  assert.equal(db.getCodexLease('1').status, 'clear');
   assert.equal(runtime.manager.has('1'), false);
 
   const replacement = await spawnCodex(runtime, db, harness.config);
@@ -2429,7 +2429,7 @@ test('failed Telegram delivery releases a naturally completed stop race', {
   );
   assert.equal(await stop, true);
   assert.equal(db.getCodexAttempt(result.attemptId).recovery_state, 'settled');
-  assert.equal(db.getCodexLease().status, 'clear');
+  assert.equal(db.getCodexLease('1').status, 'clear');
 });
 
 test('fake app-server serializes two rapid steers in Telegram order', {
@@ -2700,7 +2700,7 @@ test(`stale Codex resume and explicit new ${cleanupFails ? 'retain ownership on 
   await assert.rejects(spawnCodex(runtime, db, config), { code: 'CODEX_CONTAINMENT_FAILED' });
   assert.equal(readRequests(fixture).some(({ method }) => method === 'turn/start' || method === 'turn/steer'), false);
   const attemptsBefore = db.raw.prepare('SELECT attempt_id FROM codex_turn_attempts ORDER BY attempt_id').all();
-  assert.equal(db.getCodexLease().status, 'quarantined');
+  assert.equal(db.getCodexLease('1').status, 'quarantined');
   const replies = [];
   const clearProviderSession = db.clearProviderSession.bind(db);
   db.clearProviderSession = (sessionKey, namespace) => {
@@ -2724,7 +2724,7 @@ test(`stale Codex resume and explicit new ${cleanupFails ? 'retain ownership on 
   if (cleanupFails) {
     await assert.rejects(failed.containmentClosePromise);
     assert.match(replies[0], /cleanup was not proven/);
-    assert.equal(db.getCodexLease().status, 'quarantined');
+    assert.equal(db.getCodexLease('1').status, 'quarantined');
     assert.equal(runtime.manager.get('1'), failed);
     assert.equal(db.getProviderSession('1', 'codex:app-server').provider_session_id, 'codex-thread-1');
     assert.deepEqual(db.getProviderSession('1', 'claude:channels'), unrelated);
@@ -2734,7 +2734,7 @@ test(`stale Codex resume and explicit new ${cleanupFails ? 'retain ownership on 
   await assert.doesNotReject(failed.containmentClosePromise);
   assert.ok(failed.containmentCleanupCommitted);
   assert.match(replies[0], /Started a fresh Codex thread/);
-  assert.equal(db.getCodexLease().status, 'clear');
+  assert.equal(db.getCodexLease('1').status, 'clear');
   assert.equal(db.getProviderSession('1', 'codex:app-server'), undefined);
   assert.deepEqual(db.getProviderSession('1', 'claude:channels'), unrelated);
   assert.deepEqual(db.raw.prepare('SELECT attempt_id FROM codex_turn_attempts ORDER BY attempt_id').all(), attemptsBefore);

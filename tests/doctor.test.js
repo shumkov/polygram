@@ -66,8 +66,8 @@ function createDeployment(t, lease = null) {
 
   const db = {
     prepare(sql) {
-      assert.match(sql, /codex_daemon_lease/);
-      return { get: () => lease };
+      assert.match(sql, /codex_session_leases/);
+      return { all: () => (lease ? [lease] : []) };
     },
   };
   const config = {
@@ -486,6 +486,7 @@ test('unverified cleanup is explicit, content-free, and reboot-independent', asy
     scope: 'daemon',
     status: 'quarantined',
     ownerPresent: true,
+    quarantinedCount: 1,
     rebootRequired: false,
     serviceRestartRequired: true,
     reasonCode: null,
@@ -515,6 +516,7 @@ test('an active lease reports one daemon-scoped owner without disclosing its ide
     scope: 'daemon',
     status: 'active',
     ownerPresent: true,
+    activeCount: 1,
     rebootRequired: false,
   });
   assert.doesNotMatch(JSON.stringify(lease), /generation-private/);

@@ -3885,10 +3885,11 @@ async function main() {
     db = dbClient.open(DB_PATH);
     console.log(`[db] opened ${DB_PATH}`);
     try {
+      const activeCodexLeases = db.listCodexLeases({ activeOnly: true });
       const startupRecovery = await resolveCodexStartupRecovery(pidClaim, {
         claimThrowsOnSurvivingPredecessor:
           processGuard.CLAIM_PID_FILE_THROWS_ON_SURVIVING_PREDECESSOR === true,
-        persistedLeaseStatus: db.getCodexLease()?.status ?? null,
+        hasPersistedOwnership: activeCodexLeases.length > 0,
         supervisorGraceMs: processGuard.CODEX_SUPERVISOR_GRACE_MS,
       });
       codexRuntimeController = createCodexRuntimeController({

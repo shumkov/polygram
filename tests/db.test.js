@@ -41,7 +41,7 @@ describe('schema + migrations', () => {
 
     const migrated = open(legacyPath);
     try {
-      assert.equal(migrated.raw.pragma('user_version', { simple: true }), 34);
+      assert.equal(migrated.raw.pragma('user_version', { simple: true }), 35);
       const columns = migrated.raw.prepare('PRAGMA table_info(secret_redactions)')
         .all().map((c) => c.name);
       assert.ok(!columns.includes('sha256'), columns.join(','));
@@ -61,7 +61,7 @@ describe('schema + migrations', () => {
 
   test('user_version is at current schema after migration', () => {
     const v = db.raw.pragma('user_version', { simple: true });
-    assert.equal(v, 34);
+    assert.equal(v, 35);
   });
 
   test('WAL mode is enabled', () => {
@@ -77,7 +77,7 @@ describe('schema + migrations', () => {
       'codex_runtime_identity',
       'codex_reboot_releases',
       'codex_generations',
-      'codex_daemon_lease',
+      'codex_session_leases',
       'codex_turn_attempts',
       'codex_attempt_checkpoints',
       'inbound_runtime_selections',
@@ -830,7 +830,7 @@ describe('Codex synchronous durability ledger', () => {
     }
 
     db.raw.prepare(`
-      UPDATE codex_daemon_lease SET status = 'quarantined'
+      UPDATE codex_session_leases SET status = 'quarantined'
     `).run();
     assert.throws(
       () => db.recordCodexTurnStartPrepared({
@@ -851,7 +851,7 @@ describe('Codex synchronous durability ledger', () => {
       ts: 1200,
     }));
     db.raw.prepare(`
-      UPDATE codex_daemon_lease
+      UPDATE codex_session_leases
          SET generation_id = 'generation-other', status = 'active'
     `).run();
     assert.throws(
@@ -1191,7 +1191,7 @@ describe('Codex synchronous durability ledger', () => {
       `).get().state,
       'retired',
     );
-    assert.equal(db.getCodexLease().status, 'clear');
+    assert.equal(db.getCodexLease('chat:topic').status, 'clear');
   });
 
   test('stopped generation disposal rolls back when lease retirement fails', () => {
@@ -1200,7 +1200,7 @@ describe('Codex synchronous durability ledger', () => {
     seedStoppedTurn();
     db.raw.exec(`
       CREATE TRIGGER reject_codex_lease_release
-      BEFORE UPDATE OF status ON codex_daemon_lease
+      BEFORE UPDATE OF status ON codex_session_leases
       WHEN NEW.status = 'clear'
       BEGIN
         SELECT RAISE(ABORT, 'injected lease release failure');
@@ -1225,7 +1225,7 @@ describe('Codex synchronous durability ledger', () => {
       `).get().state,
       'active',
     );
-    assert.equal(db.getCodexLease().status, 'active');
+    assert.equal(db.getCodexLease('chat:topic').status, 'active');
   });
 
   test('final stopped delivery rolls back when atomic lease retirement fails', () => {
@@ -1239,7 +1239,7 @@ describe('Codex synchronous durability ledger', () => {
     };
     db.raw.exec(`
       CREATE TRIGGER reject_final_delivery_lease_release
-      BEFORE UPDATE OF status ON codex_daemon_lease
+      BEFORE UPDATE OF status ON codex_session_leases
       WHEN NEW.status = 'clear'
       BEGIN
         SELECT RAISE(ABORT, 'injected final delivery retirement failure');
@@ -1269,7 +1269,7 @@ describe('Codex synchronous durability ledger', () => {
       `).get().state,
       'active',
     );
-    assert.equal(db.getCodexLease().status, 'active');
+    assert.equal(db.getCodexLease('chat:topic').status, 'active');
     assert.equal(
       db.raw.prepare(`
         SELECT COUNT(*) AS count
@@ -1306,7 +1306,7 @@ describe('Codex synchronous durability ledger', () => {
       `).get().state,
       'healthy-stopped',
     );
-    assert.equal(db.getCodexLease().status, 'active');
+    assert.equal(db.getCodexLease('chat:topic').status, 'active');
   });
 
   test('prepared-only is replayable while write-attempted reconstructs quarantine', () => {
@@ -1804,7 +1804,7 @@ describe('Codex synchronous durability ledger', () => {
     );
   });
 
-  test('only one Codex generation can own the daemon lease', () => {
+  test('distinct sessions can own concurrent Codex leases while a single session stays exclusive', () => {
     db.createCodexGeneration(generation());
     db.createCodexGeneration(generation({
       generation_id: 'generation-b',
@@ -1812,15 +1812,29 @@ describe('Codex synchronous durability ledger', () => {
       thread_id: 'thread-b',
       ts: 1100,
     }));
+    db.createCodexGeneration(generation({
+      generation_id: 'generation-a2',
+      session_key: 'chat:topic',
+      thread_id: 'thread-a2',
+      ts: 1150,
+    }));
     db.acquireCodexLease({
       generation_id: 'generation-a',
       ...identity,
       ts: 1200,
     });
+    db.acquireCodexLease({
+      generation_id: 'generation-b',
+      ...identity,
+      ts: 1250,
+    });
+    assert.equal(db.listCodexLeases({ activeOnly: true }).length, 2);
+    assert.equal(db.getCodexLease('chat:topic').generation_id, 'generation-a');
+    assert.equal(db.getCodexLease('chat:other').generation_id, 'generation-b');
 
     assert.throws(
       () => db.acquireCodexLease({
-        generation_id: 'generation-b',
+        generation_id: 'generation-a2',
         ...identity,
         ts: 1300,
       }),

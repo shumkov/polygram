@@ -1564,7 +1564,7 @@ test('real SQLite delivery settlement is idempotent through the controller', asy
 
   assert.equal(db.getCodexAttempt(owner.attemptId).recovery_state, 'settled');
   assert.equal(
-    db.getCodexLease().status,
+    db.getCodexLease(proc.sessionKey).status,
     'active',
     'delivery cannot retire a generation before transport closure and verification',
   );
@@ -3211,7 +3211,7 @@ test('real SQLite keeps the lease after an aborted verifier and late delivery', 
     providerTurnId: 'turn-aborted-real',
   });
   assert.equal(db.getCodexAttempt(owner.attemptId).recovery_state, 'settled');
-  assert.equal(db.getCodexLease().status, 'active');
+  assert.equal(db.getCodexLease(proc.sessionKey).status, 'active');
   assert.equal(
     db.raw.prepare(`
       SELECT state FROM codex_generations WHERE generation_id = ?
@@ -3285,8 +3285,8 @@ test('real SQLite transaction commits generation, prepared attempt, and lease to
   assert.equal(db.getCodexAttempt('attempt-real').delivery_state, 'prepared');
   assert.deepEqual(
     {
-      generation_id: db.getCodexLease().generation_id,
-      status: db.getCodexLease().status,
+      generation_id: db.getCodexLease(proc.sessionKey).generation_id,
+      status: db.getCodexLease(proc.sessionKey).status,
     },
     {
       generation_id: 'generation-real',
