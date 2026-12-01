@@ -27,7 +27,17 @@ const rejectsWith = (fn, code) => assert.throws(fn, (err) => err.code === code);
 describe('voice call initData check', () => {
   test('valid initData from the operator returns the signed user id, first name and start_param', () => {
     const out = verify(signInitData(fields({ start_param: 'tok' }), BOT_TOKEN));
-    assert.deepEqual(out, { userId: '42', firstName: 'Ivan', authDate: Number(authDate(60_000)) * 1000, startParam: 'tok' });
+    assert.deepEqual(out, { userId: '42', firstName: 'Ivan', name: 'Ivan', authDate: Number(authDate(60_000)) * 1000, startParam: 'tok' });
+  });
+
+  // A call task names its caller the way a typed message names its sender
+  // (lib/prompt.js): first_name as Telegram sent it, else the username.
+  test('the sender name is the raw first name, else the username, else null', () => {
+    const named = (u) => verify(signInitData(fields({ user: JSON.stringify(u) }), BOT_TOKEN)).name;
+    assert.equal(named({ id: 42, first_name: ' Ivan  S ' }), ' Ivan  S ');
+    assert.equal(named({ id: 42, username: 'shumkov' }), 'shumkov');
+    assert.equal(named({ id: 42, first_name: '', username: 'shumkov' }), 'shumkov');
+    assert.equal(named({ id: 42 }), null);
   });
 
   test('the first name names the caller in the transcript: trimmed, one line, at most 64 characters, else null', () => {

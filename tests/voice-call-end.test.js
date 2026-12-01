@@ -111,6 +111,8 @@ describe('call_end', () => {
     assert.match(job.task, /^\[Voice call ended\] A live voice call in this chat has ended \(Voice call · 12 min · 1 task\)\./);
     assert.match(job.task, /It was not posted in the chat/);
     assert.equal(JSON.parse(job.payload).voiceCall.transcript, long);
+    // A shared topic can hold several people's calls: the job says whose.
+    assert.deepEqual(JSON.parse(job.payload).voiceCall.caller, { user: 'Ivan', userId: PRIVATE_CLI });
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
   });
 

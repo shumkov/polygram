@@ -41,7 +41,7 @@ describe('schema + migrations', () => {
 
     const migrated = open(legacyPath);
     try {
-      assert.equal(migrated.raw.pragma('user_version', { simple: true }), 34);
+      assert.equal(migrated.raw.pragma('user_version', { simple: true }), 35);
       const columns = migrated.raw.prepare('PRAGMA table_info(secret_redactions)')
         .all().map((c) => c.name);
       assert.ok(!columns.includes('sha256'), columns.join(','));
@@ -61,7 +61,7 @@ describe('schema + migrations', () => {
 
   test('user_version is at current schema after migration', () => {
     const v = db.raw.pragma('user_version', { simple: true });
-    assert.equal(v, 34);
+    assert.equal(v, 35);
   });
 
   test('WAL mode is enabled', () => {
