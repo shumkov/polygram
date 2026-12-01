@@ -195,9 +195,12 @@ destructive request the talker reads it back and waits for a clear yes; the
 task then carries `confirmed_by_voice="true"`. Design:
 `docs/voice-call-roles-spec.md`.
 
-The chat must run on the Claude CLI or Codex backend, and a topic must be
-configured under `topics` in a chat with `isolateTopics` (an unlisted topic
-takes no calls). Restart the daemon to pick up the config. Migration 035
+The chat must run on the Claude CLI or Codex backend. A topic takes calls
+only in a chat with `isolateTopics` (each topic its own session); there any
+topic does, listed under `topics` or not, since the call comes from a
+`/talk` sent in it (an unlisted topic's label is its thread id). In a forum
+without `isolateTopics` the topics share one session, so `/talk` in a topic
+is refused and says so. Restart the daemon to pick up the config. Migration 035
 (`voice_calls.caller_name`) runs on that start.
 
 `/talk` answers with a "📞 Start call" button valid 10 minutes, and says how
@@ -641,9 +644,9 @@ Mini App is already registered. After the release with group calls:
 
    - UMI Group (`-1002400136088`), UMI markebot (`-1004462674958`, cmo in
      its General and its role topics) and Shumabit@UMI (`-1003369922517`)
-     at chat level: their configured topics inherit it. Shumabit@UMI lists
-     no topics, so only its General takes calls there until topics are
-     added under `topics`.
+     at chat level: every topic of theirs inherits it, listed or not (all
+     three isolate topics; Shumabit@UMI lists none, and each of its topics
+     still gets its own session).
    - The people's DMs (sasha, nastya, dina, linh, mai): the caller is the
      DM's own person, and a call task is their own turn (it may ask a role
      they reach, as their typed message may).

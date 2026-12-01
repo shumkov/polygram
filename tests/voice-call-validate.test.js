@@ -27,6 +27,8 @@ const DM = '42';
 const FORUM = '-1003369922517';
 const OPEN_FORUM = '-1009';
 const TEAM_FORUM = '-1010';
+// Like Shumabit@UMI: topics isolated, none listed in the config.
+const BARE_FORUM = '-1011';
 const SDK_CHAT = '77';
 const OFF_CHAT = '88';
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
@@ -48,6 +50,7 @@ function baseConfig(keyFile, overrides = {}) {
       },
       [OPEN_FORUM]: { name: 'Shared forum', pm: 'cli', voiceCall: true, topics: { 7: 'Planning' } },
       [TEAM_FORUM]: { name: 'Team', pm: 'cli', isolateTopics: true, voiceCall: true, topics: { 3: 'Visual', 5: { name: 'Quiet', voiceCall: false } } },
+      [BARE_FORUM]: { name: 'Shumabit@UMI', pm: 'cli', isolateTopics: true, voiceCall: true },
       [SDK_CHAT]: { name: 'SDK chat', voiceCall: true },
       [OFF_CHAT]: { name: 'Plain chat', pm: 'cli' },
     },
@@ -217,12 +220,28 @@ describe('call_validate', () => {
       const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
       assert.equal(f.row(out.callId).thread_id, threadId);
     }
-    // A topic that turns it off takes none; nor does a topic that is not
-    // configured, or one in a forum that does not isolate topics (its
-    // session is the whole forum's).
+    // A topic that turns it off takes none; nor does a topic in a forum that
+    // does not isolate topics (its topics share the forum's one session),
+    // and the refusal says so.
     refusedWith(() => f.service.createStartLink({ chatId: TEAM_FORUM, threadId: '5', userId: 43 }), 'VOICE_CALL_NOT_ENABLED');
-    refusedWith(() => f.service.createStartLink({ chatId: TEAM_FORUM, threadId: '8', userId: 43 }), 'VOICE_CALL_UNAVAILABLE');
-    refusedWith(() => f.service.createStartLink({ chatId: OPEN_FORUM, threadId: '7', userId: 43 }), 'VOICE_CALL_UNAVAILABLE');
+    assert.throws(() => f.service.createStartLink({ chatId: OPEN_FORUM, threadId: '7', userId: 43 }),
+      (err) => err.code === 'VOICE_CALL_UNAVAILABLE' && /topics share one session/.test(err.message));
+  });
+
+  // Ivan, 2026-12-01: chat-level voiceCall covers every topic of a chat that
+  // isolates topics, listed in its config or not, as typed messages there get
+  // a session per topic. The thread id comes from a real /talk in the topic.
+  test('a topic not listed in the config of a chat that isolates topics takes calls, in its own session', (t) => {
+    const f = fixture(t);
+    for (const [chatId, threadId, label] of [[BARE_FORUM, '77', 'Shumabit@UMI · 77'], [TEAM_FORUM, '8', 'Team · 8']]) {
+      const link = f.service.createStartLink({ chatId, threadId, userId: 43 });
+      assert.equal(link.label, label);
+      const startToken = new URL(link.url).searchParams.get('startapp');
+      const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
+      assert.equal(f.row(out.callId).thread_id, threadId);
+      assert.deepEqual([out.place.kind, out.place.label], ['topic', label]);
+      f.setNow(f.now() + 1000);
+    }
   });
 
   test('a private chat takes calls only from its own person', (t) => {
