@@ -2,7 +2,40 @@
 
 Status: reviewed 2026-11-30 by three independent passes (security and
 parity, feasibility against the code, simplicity); their must-fixes are
-folded in. Issue #173, milestone 0.63.0 ("roles"). Builds on the live call
+folded in. Ivan decided the open points on 2026-12-01 ("Decisions" below;
+they win over any text further down that says otherwise). Issue #173,
+milestone 0.63.0 ("roles").
+
+## Decisions (Ivan, 2026-12-01)
+
+1. **Full parity, with a spoken read-back.** What a caller may do by typing,
+   they may do by voice. Before the talker hands over a request that is
+   outward-facing (a message to a customer or partner, publishing), paid or
+   destructive, it repeats the request back in one short sentence and asks
+   to confirm ("Отправляю Насте: … — верно?"). Only after a clear yes does it
+   call `ask_agent`, with `confirmed_by_voice: true`; the task's header then
+   carries `confirmed_by_voice="true"`, and the agent treats it like the same
+   request typed by the caller. An unclear answer or none: ask again or drop
+   it, never act on a guess. Both engines. This replaces the reviewed
+   draft's "a yes said in a call is never a confirmation" and its typed
+   confirmation for big steps.
+2. **OpenAI is fine.** The topic's last 30 messages and the call audio may
+   go to OpenAI (GPT-Live).
+3. **Caps:** `voiceCallDailyMinutes` 120 per place (topic or chat),
+   `voiceCallApp.monthlyMinutes` 1600 per bot.
+4. **Everywhere on shumabit** (rollout by Ivan after merge): UMI Group
+   `-1002400136088` (all its topics), UMI markebot `-1004462674958` (its
+   topics), Shumabit@UMI `-1003369922517`, and the people's DMs (45270985,
+   438846100, 451328391, 8616081456, 8744283195; Ivan's 68861949 is on).
+   Chat-level `voiceCall: true` (topics inherit) and `voiceCallEngine:
+   "openai"` at bot level; the exact config is in
+   `docs/voice-call-setup.md`. In a person's DM the caller is that person,
+   and a call task is their own turn (section 3). Note: the management
+   roles (ops, production, costs, prices, catalog, finance, accountant)
+   live in UMI production planning `-1004292131077`, which the list does
+   not name; UMI Group's topics are team topics, not roles. Shumabit@UMI
+   has no configured topics, so only its General takes calls until topics
+   are added to its config. Builds on the live call
 (`docs/voice-call-miniapp-spec.md`, phase 1) and the GPT-Live engine
 (`docs/voice-call-openai-engine-spec.md`). Speaker separation has its own
 spec (`docs/voice-call-speakers-spec.md`, branch `talk`) and is a later
@@ -26,7 +59,7 @@ research 97, ads 406, instagram 1306, photoroom 576. Agent
 `bypassPermissions`. A role knows itself from `mailbox.roles.<name>.about`
 and its role skill.
 
-## Decision: the rights of a typed message; a call cannot confirm
+## Decision: the rights of a typed message
 
 Ivan, 2026-11-30: a call is the same session as the topic it is started
 from, so its tasks have the tools and rights of a typed message from the same
@@ -51,11 +84,9 @@ type, and costs a tap per step.
 What a call changes is how a request reaches the agent: relayed speech, not
 typed text. That is handled by naming the caller exactly as a typed message
 names its sender (the per-user rules then apply unchanged), marking the
-request `via="voice-call"`, and one fixed rule: **a yes said in a call is
-never a confirmation**; a step that needs one is confirmed by a typed message
-in the chat. Whether outward-facing, paid or destructive steps asked for in a
-call always wait for that typed confirmation, even where the same typed
-request would not, is open decision 1 (default: yes, as today).
+request `via="voice-call"`, and the spoken read-back of decision 1 for
+outward-facing, paid or destructive requests, so the caller hears exactly
+what will be done before it is handed over.
 
 ## Scope
 
@@ -69,9 +100,9 @@ request would not, is open decision 1 (default: yes, as today).
 - Daily minute caps per place and a monthly total per bot.
 - GPT-Live with standby (60 s, default since 0.63.2) for role calls.
 - Private chats: dropping the operator check lets anyone call in their own
-  private chat where `voiceCall` resolves true. On shumabit it is set only on
-  Ivan's DM (not at bot or `defaults` level, checked 2026-11-30); a call task
-  in a person's DM keeps today's handling (see section 3).
+  private chat where `voiceCall` resolves true (decision 4 turns it on in
+  the people's DMs; keep it off at bot and `defaults` level, or every
+  private chat of the bot gets calls).
 - Out of scope: a tool gate, merged calls, speaker separation (one rule
   below), the items under "Later".
 
@@ -156,12 +187,15 @@ its prompt carries the caller in the same header:
 [Voice call task 2] …trusted daemon text, naming no one…
 <channel source="telegram" chat_id="…" user="Dina" user_id="451328391"
          ts="<task time>" thread_id="1306" topic="instagram"
-         via="voice-call" call_task="2">
+         via="voice-call" call_task="2" confirmed_by_voice="true">
 <untrusted-input>…the talker's words for the task…</untrusted-input>
 </channel>
 …the job's tool blocks (notifications, mailbox, history), as today…
 …the voice-call paragraph, last…
 ```
+
+`confirmed_by_voice="true"` is present only when the talker read the request
+back and the caller said yes (decision 1).
 
 - **One builder.** `buildChannelAttrs` takes an optional `msgId` and the two
   call attributes; the call task's block replaces the escaped payload JSON
@@ -184,20 +218,32 @@ its prompt carries the caller in the same header:
   max depth (reply-only). The call task keeps the job's mechanics (the grant
   prepared with its prompt, so a deferred job rebuilding its prompt demotes
   nothing) and differs at the send point only: a `noteCallSend` in the
-  mailbox activates the prepared grant at depth 0 instead of max depth. A
-  call never clears taint.
-- **As today:** a call task in a person's assistant DM (Ivan's DM is one) is
-  handled as a job there (it taints the DM, reply-only grant), since a call
-  clearing that taint would launder the mirrored cards the talker read. The
-  history scope is unchanged (a role session reads its own topic either
-  way). `/automation pause` holds call tasks like any job; a typed message
-  still gets through.
+  mailbox activates the prepared grant at depth 0 instead of max depth. In a
+  role or group session a call never clears taint.
+- **A person's DM** (their assistant; Ivan's DM is one). The caller is the
+  DM's user (`call_validate` checks it), so a call task is the person's own
+  turn, as their typed message is: it is not tainted by being a job, its
+  grant is depth 0, and it clears the DM's taint under the rule a typed
+  message follows (`noteHumanDispatch`: the person's own new turn on an idle
+  session with no other turn open; a job is only dispatched idle). The turn
+  is keyed by the job (`jobTurn`), so its grants end with it. Membership
+  rules for reaching roles are checked at send, as always.
+- **History.** A call task's history command is a human prompt's: the
+  operator's DM reads every chat, as his typed message does; the job's
+  `noteJobSend` narrowing is skipped for call tasks. A role session reads its
+  own topic either way.
+- **As today:** `/automation pause` holds call tasks like any job (a typed
+  message still gets through); see "Later".
 - **Answer shape** (the voice-call paragraph, trusted text that names no
   one): open with one to three plain sentences, which are read aloud; no
   checklist; on the Claude CLI answer with the reply tool. In a group or
   topic, address the caller (the `user` in the header above) by name at the
-  start, since there is no message to reply to. `CALL_GO` loses "this chat
-  belongs to".
+  start, since there is no message to reply to. The old "typed go only"
+  rule becomes: `confirmed_by_voice="true"` means the caller confirmed this
+  very request after hearing it read back, so it counts as the same request
+  typed by them; without it, an outward-facing, paid or destructive step is
+  described and the caller asked to confirm (the talker reads it back in the
+  call, or they type it in the chat).
 - **The end job** (the transcript, silent) carries the caller's `user` and
   `user_id` in its payload, so a shared session knows whose call it was. It
   keeps a job's grant: it acts on nothing.
@@ -232,7 +278,13 @@ The fixed texts stop naming Ivan: `voice-call/agent.json` (prompt, the
 Russian and English greetings), `voice-call/openai-live.json`
 (instructions, backend instructions, `ask_agent`),
 `voice-call/ask-agent-tool.json`, `voice-call/show-emotion-tool.json`. They
-say "the caller" and "the background work"; the stress rule for Ива́н stays,
+say "the caller" and "the background work", and carry the read-back rule
+(decision 1): the ElevenLabs talker prompt and GPT-Live's instructions say
+when to read a request back and wait for a clear yes; `ask_agent` gains a
+boolean `confirmed_by_voice` (true only after that yes), and GPT-Live's
+backend instructions set it only when the transcript shows the read-back and
+the yes. The page (ElevenLabs) and the sideband (GPT-Live) pass it to
+`/api/task` and `call_submit` as `confirmedByVoice`. The stress rule for Ива́н stays,
 worded for when the caller is Ivan; "Russian or English" becomes "the
 language the caller just spoke". The ElevenLabs greeting becomes "Привет,
 слушаю." (one agent serves every caller); GPT-Live with standby does not
@@ -255,7 +307,8 @@ enough to front it. Tasks go to the topic's own session through
 - The talker gets the topic's last 30 messages (other members' too). With
   GPT-Live, those messages and the call's audio go to OpenAI at every call
   (API data not used for training; abuse logs 30 days); with ElevenLabs, to
-  ElevenLabs and, through the Haiku talker, Anthropic. Open decision 2.
+  ElevenLabs and, through the Haiku talker, Anthropic. Ivan accepted this
+  (decision 2).
 
 ### 6. Cost caps
 
@@ -264,10 +317,10 @@ ElevenLabs is about $0.08 a minute. Two caps count call minutes (wall clock,
 either engine):
 
 - `voiceCallDailyMinutes` per place (a numeric override walk: topic, chat,
-  bot, `defaults`; proposed default 60): the place's calls over the last 24
+  bot, `defaults`; default 120): the place's calls over the last 24
   hours;
-- `voiceCallApp.monthlyMinutes` per bot (proposed default 1200, about $24–60
-  on GPT-Live): all the bot's calls in the current UTC month.
+- `voiceCallApp.monthlyMinutes` per bot (default 1600, about $32–80 on
+  GPT-Live): all the bot's calls in the current UTC month.
 
 A call counts `min(ended_at or now, started_at + 60 min) − started_at`,
 rounded up; a call that ended `not-started` counts zero; live calls count.
@@ -344,14 +397,13 @@ labelled transcript lines, `session.thinking.append` on GPT-Live) belongs to
   a sentence it read there as the caller's request, which then carries the
   caller's id, for example Ivan's admin id. The guards: the context is fenced
   as data and the caller's own lines are marked; the request is untrusted
-  text marked `via="voice-call"`; a yes said in a call is never a
-  confirmation; and, by default (decision 1), outward-facing, paid or
-  destructive steps asked in a call wait for a typed confirmation. For the
-  agent to honour that, shumabit-claude's rules learn `via="voice-call"`
-  (rollout step 2). Without decision 1's default, the remaining guard is the
-  agent's judgement, as for a typed message. Room speech (a TV, another
-  person) is the risk Ivan accepted for his calls, now each caller's for
-  their own.
+  text marked `via="voice-call"`; and an outward-facing, paid or destructive
+  request is read back to the caller, who hears exactly what will be done and
+  must say yes before it is handed over (decision 1). For the agent to read
+  the header right, shumabit-claude's rules learn `via` and
+  `confirmed_by_voice` (rollout step 2). Past that, the guard is the agent's
+  judgement, as for a typed message. Room speech (a TV, another person) is
+  the risk Ivan accepted for his calls, now each caller's for their own.
 - **Taint.** A call never clears taint. People's-assistant taint is on
   wherever `mailbox.assistants` is set (shumabit); a call task in such a DM is
   handled as a job, as today.
@@ -395,7 +447,9 @@ Unit (polygram):
 - Grant: a call task's grant is depth 0 at send; a deferred call task
   demotes no running grant; in a person's assistant DM it stays a job's;
   taint is never cleared by a call.
-- Voice paragraph and `renderTask` contain no caller name.
+- Voice paragraph and `renderTask` contain no caller name; the header has
+  `confirmed_by_voice="true"` only when the submit said so, and the voice
+  paragraph explains it.
 - Caps: minute counting (live, ended, 60-minute cap, `not-started` zero),
   rolling 24 hours per place, UTC month per bot, numeric override walk.
 
@@ -403,6 +457,9 @@ Talk service:
 
 - The call block per place kind and role; for caller Dina no "Ivan" or
   "Иван" in any system text, tool or greeting sent upstream (both engines).
+- `confirmed_by_voice` travels from `ask_agent` (page tool call on
+  ElevenLabs, backend function call on GPT-Live) to `call_submit`; absent or
+  not `true` means false. Both talker texts carry the read-back rule.
 - The ninth call refused `busy` before `call_validate`; per-call
   `maxDurationS` ends the call with `limit`, and the page ping gets the
   reason.
@@ -416,11 +473,12 @@ On the VPS: rollout steps 3 and 4.
    Ivan's DM keep working; only the wording changes there.
 2. **shumabit-claude** (separate PR): `AGENTS.md`/`PERMISSIONS.md` say a
    message whose header has `via="voice-call"` is that person's request
-   relayed from speech, and never a confirmation of a pending step.
-3. **Config (Ivan's go).** Proposed: `voiceCall: true` on the instagram topic
-   (1306) only; `voiceCallEngine: "openai"` for the bot; caps at their
-   defaults (60 a day, 1200 a month). Check that `voiceCall` is not set at
-   bot or `defaults` level. Then Ivan's own call there: the talker names the
+   relayed from speech, and `confirmed_by_voice="true"` means they confirmed
+   it after hearing it read back: the same as that request typed by them.
+3. **Config (Ivan, after merge):** the snippet in `docs/voice-call-setup.md`
+   (decision 4), caps at their defaults (120 a day, 1600 a month). Keep
+   `voiceCall` off at bot and `defaults` level. Then Ivan's own call in a
+   role topic: the talker names the
    role and Ivan; the task reaches the role session with
    `user_id="68861949"` and `via="voice-call"`; the answer in the topic
    addresses him; nothing else is posted; `voice-call-started` carries the
@@ -435,22 +493,8 @@ keys (nothing validates config keys strictly).
 
 ## Later
 
-- Rights parity in a person's assistant DM (a call task there as the
-  person's own turn: may message roles; Ivan's DM reads every chat).
 - `/automation pause` not holding call tasks.
 - Deleting the link message once the call has talked.
 - An engine per topic; a spoken "one minute left" before a cap.
 - A caller list per topic, if a topic ever has outsiders.
 - Speaker separation (`docs/voice-call-speakers-spec.md`).
-
-## Open decisions for Ivan
-
-1. **Typed confirmation for big steps.** Outward-facing, paid or destructive
-   steps asked for in a call wait for a typed confirmation in the chat, even
-   where the same typed request would not (recommended, as today: the request
-   is relayed speech, and it is the main guard against a relayed sentence
-   from the topic). Or drop it for full parity; a yes said in a call still
-   never confirms anything.
-2. **Team messages to OpenAI.** Each GPT-Live call in a role topic sends that
-   topic's last 30 messages and the call's audio to OpenAI. Acceptable for
-   team topics, or keep role calls on ElevenLabs?
