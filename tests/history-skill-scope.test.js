@@ -252,6 +252,22 @@ describe('history skill: the daemon binds every read to the calling session', ()
     assert.equal(service.query(next, { sub: 'recent', chatId: MEMBER_DM }).rows.length, 1, 'the next human prompt brings admin reach back');
   });
 
+  // A live voice call's task is the caller's request in their chat (no IPC
+  // client can submit one: it runs on the call's own implicit route), so in
+  // the admin DM it reads what the admin's typed message reads.
+  test('a call task in the admin chat keeps the admin\'s reach, and its send narrows nothing', () => {
+    const tokenOf = (block) => /"([0-9a-f-]{36})"/.exec(block)[1];
+    const human = tokenOf(service.instructions(OPERATOR_DM));
+    const job = { routeId: 'session:1001', requestId: 'voice-call:AbCdEfGhIjKlMnOpQrStUv:1', target: { sessionKey: OPERATOR_DM }, voiceCallCaller: { userId: '1001' } };
+    const block = service.instructions(OPERATOR_DM, job);
+    const callToken = tokenOf(block);
+    assert.equal(tokenOf(service.instructions(OPERATOR_DM, job)), callToken, 'a retry keeps its token');
+    assert.equal(service.query(callToken, { sub: 'recent', chatId: MEMBER_DM }).rows.length, 1);
+    service.noteCallSend(job);
+    assert.equal(service.query(human, { sub: 'recent', chatId: MEMBER_DM }).rows.length, 1);
+    assert.equal(service.query(callToken, { sub: 'recent', chatId: MEMBER_DM }).rows.length, 1);
+  });
+
   test('a group set as adminChatId grants no cross-chat read to its sessions', () => {
     const svc = createHistoryServiceFor({ ...config, bot: { adminChatId: Number(FORUM) } });
     assert.throws(() => svc.query(svc.scope(FORUM), { sub: 'recent', chatId: MEMBER_DM }), /only its own chat/);

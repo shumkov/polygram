@@ -45,8 +45,9 @@ function fixture({ submit, refresh, open = true } = {}) {
   const states = new Map();
   let n = 0;
   const tasks = {
-    submit: async (task) => {
+    submit: async (task, options = {}) => {
       calls.submit.push(task);
+      calls.options = [...(calls.options || []), options];
       if (submit) return submit(task);
       n += 1;
       states.set(`t${n}`, { state: 'pending' });
@@ -96,6 +97,14 @@ describe('tasks the model hands over', () => {
     assert.equal(cont.type, 'response.create');
     assert.ok(output.event_id && cont.event_id && output.event_id !== cont.event_id);
     assert.deepEqual(f.call.turns.map((turn) => [turn.kind, turn.text]), [['task', 'Проверь заказы за неделю']]);
+  });
+
+  test('a task the backend marks confirmed_by_voice reaches the service so; any other value does not', async () => {
+    const f = fixture();
+    await f.functionCall({ task: 'Send Nastya the price list', confirmed_by_voice: true }, { callId: 'call_1', delegationId: 'd1' });
+    await f.functionCall({ task: 'Count the orders', confirmed_by_voice: false }, { callId: 'call_2', delegationId: 'd2' });
+    await f.functionCall({ task: 'Count the returns' }, { callId: 'call_3', delegationId: 'd3' });
+    assert.deepEqual(f.calls.options, [{ confirmedByVoice: true }, {}, {}]);
   });
 
   test('the same call replayed after a re-attach runs once; a second call in one delegation reuses its task', async () => {

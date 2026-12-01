@@ -313,11 +313,14 @@
   const START_ERRORS = {
     expired: 'This link has expired. Send /talk in the chat again.',
     invalid: 'Open the call from the /talk link in Telegram.',
-    'not-allowed': 'Voice calls are only for the bot owner.',
+    'wrong-user': 'This link is for whoever sent /talk. Send /talk in the chat to get your own.',
+    'not-member': 'Could not confirm you are in this group. Send /talk there again.',
     unavailable: 'Voice calls are not available in this chat.',
     'voice-unavailable': 'The voice service is unavailable right now. Try again later.',
     'daemon-unavailable': 'Shumabit is restarting. Try again in a moment.',
     busy: 'Too many attempts. Wait a minute and try again.',
+    limit: 'The call time here is used up for now. Send /talk later to see how much is left.',
+    full: 'Too many calls are going on right now. Try again in a few minutes.',
   };
 
   /**
@@ -328,6 +331,7 @@
     if (err && err.reason === 'silence' && Number.isInteger(err.minutes) && err.minutes > 0) {
       return `Call ended: ${err.minutes} ${err.minutes === 1 ? 'minute' : 'minutes'} of silence.`;
     }
+    if (err && err.reason === 'time-limit') return 'Call ended: the call time here is used up.';
     return 'The call has ended.';
   }
 

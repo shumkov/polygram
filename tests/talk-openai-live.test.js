@@ -73,6 +73,22 @@ describe('the session configuration', () => {
     assert.equal(session.audio.output.format, undefined);
   });
 
+  test('both models carry the read-back: the voice confirms out loud, the backend marks only a confirmed task', () => {
+    const prompts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'openai-live.json'), 'utf8'));
+    assert.match(prompts.instructions, /repeat it back in one short sentence and ask whether that is right/);
+    assert.match(prompts.instructions, /Only after a clear yes delegate it/);
+    assert.match(prompts.backendInstructions, /confirmed_by_voice true only when the conversation shows the request read back to the caller and their clear yes/);
+    // gpt-6-luna runs without reasoning: it must not guess a read-back from
+    // the kind of request.
+    assert.match(prompts.backendInstructions, /Never infer it from the kind of request: if the conversation does not show the read-back sentence and the caller's yes right after it, set false\./);
+    assert.doesNotMatch(prompts.backendInstructions, /is read back before it is delegated/);
+    assert.match(prompts.instructions, /A result that asks the caller to confirm a step, followed by their clear yes, counts as the read-back/);
+    const tool = prompts.askAgentTool;
+    // A strict function lists every property as required.
+    assert.deepEqual(tool.parameters.required, ['task', 'confirmed_by_voice']);
+    assert.equal(tool.parameters.properties.confirmed_by_voice.type, 'boolean');
+  });
+
   test('tasks go through Responses delegation to gpt-6-luna, whose only tool is ask_agent, one call at a time', () => {
     const { delegation } = config();
     assert.equal(delegation.type, 'responses');
@@ -81,7 +97,7 @@ describe('the session configuration', () => {
     assert.equal(delegation.responses.parallel_tool_calls, false);
     assert.equal(delegation.responses.tool_choice, 'auto');
     assert.deepEqual(delegation.responses.tools.map((tool) => [tool.type, tool.name]), [['function', 'ask_agent']]);
-    assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task']);
+    assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task', 'confirmed_by_voice']);
     assert.ok(delegation.acknowledgement_delay_ms >= 0 && delegation.acknowledgement_delay_ms <= 800);
     assert.equal(config({ backendModel: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
   });
@@ -106,6 +122,17 @@ describe('the session configuration', () => {
     const session = config({ settings: resolved.openai });
     assert.deepEqual(session.wake_policy, { type: 'speech' });
     assert.equal(session.idle_timeout_s, 60);
+  });
+
+  test('the instructions carry the same call block: the role, the caller, Ivan\'s stress only for Ivan', () => {
+    const { buildSessionConfig } = require('../lib/talk/openai-live');
+    const prompts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'openai-live.json'), 'utf8'));
+    const session = buildSessionConfig({ prompts, now: 0, timeZone: 'UTC', settings: { voice: 'marin', idleTimeoutS: 60 },
+      call: { callerName: 'Dina', chatLabel: 'UMI markebot · Instagram', context: '', place: { kind: 'topic', label: 'x', role: { name: 'instagram', about: 'Instagram organic' } } } });
+    assert.match(session.instructions, /You speak here for the instagram role of this organization \(Instagram organic\)/);
+    assert.doesNotMatch(session.instructions, /Ivan|Иван|Ива́н/);
+    assert.doesNotMatch(session.delegation.responses.instructions, /Ivan|Иван/);
+    assert.doesNotMatch(JSON.stringify(session.delegation.responses.tools), /Ivan|Иван/);
   });
 
   test('the chat\'s messages are startup history marked as data, never part of the instructions', () => {

@@ -26,6 +26,7 @@ const OPERATOR = 42;
 const DM = '42';
 const FORUM = '-1003369922517';
 const OPEN_FORUM = '-1009';
+const TEAM_FORUM = '-1010';
 const SDK_CHAT = '77';
 const OFF_CHAT = '88';
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
@@ -46,13 +47,14 @@ function baseConfig(keyFile, overrides = {}) {
         topics: { 24: { name: 'Music', voiceCall: true }, 25: { name: 'Off' } },
       },
       [OPEN_FORUM]: { name: 'Shared forum', pm: 'cli', voiceCall: true, topics: { 7: 'Planning' } },
+      [TEAM_FORUM]: { name: 'Team', pm: 'cli', isolateTopics: true, voiceCall: true, topics: { 3: 'Visual', 5: { name: 'Quiet', voiceCall: false } } },
       [SDK_CHAT]: { name: 'SDK chat', voiceCall: true },
       [OFF_CHAT]: { name: 'Plain chat', pm: 'cli' },
     },
   };
 }
 
-function fixture(t, { configOverrides, dbPath: reuse } = {}) {
+function fixture(t, { configOverrides, dbPath: reuse, getChatMember = null, getRole = () => null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-call-validate-'));
   const keyFile = path.join(dir, 'voice-call.key');
   const config = baseConfig(keyFile, configOverrides);
@@ -63,6 +65,8 @@ function fixture(t, { configOverrides, dbPath: reuse } = {}) {
     config, db, getSessionKey,
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
     getBotUsername: () => 'shumobot',
+    getChatMember,
+    getRole,
     now: () => clock,
     logEvent: (kind, detail) => events.push({ kind, detail }),
   });
@@ -71,16 +75,17 @@ function fixture(t, { configOverrides, dbPath: reuse } = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const key = () => loadOrCreateKey(keyFile);
-  const token = (chatId, threadId = null, now = clock) => createStartToken({ key: key(), chatId, threadId, now }).token;
-  const initData = ({ userId = OPERATOR, startParam, authDate = clock - 60_000, extra = {} } = {}) => signInitData({
+  const token = (chatId, threadId = null, now = clock, userId = OPERATOR) => createStartToken({ key: key(), chatId, threadId, userId, now }).token;
+  const initData = ({ userId = OPERATOR, firstName = 'Ivan', startParam, authDate = clock - 60_000, extra = {} } = {}) => signInitData({
     auth_date: String(Math.floor(authDate / 1000)),
-    user: JSON.stringify({ id: userId, first_name: 'Ivan' }),
+    user: JSON.stringify({ id: userId, first_name: firstName }),
     ...(startParam !== undefined ? { start_param: startParam } : {}),
     ...extra,
   }, BOT_TOKEN);
   return {
     config, db, dbPath, service, events, key, token, initData,
     setNow: (ms) => { clock = ms; },
+    now: () => clock,
     rowCount: () => db.raw.prepare('SELECT COUNT(*) AS n FROM voice_calls').get().n,
     row: (callId) => db.getVoiceCall(callKeyOf(callId)),
   };
@@ -93,7 +98,8 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'silenceEndS', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'maxDurationS', 'place', 'silenceEndS', 'superseded']);
+    assert.deepEqual(out.place, { kind: 'private', label: 'Ivan DM', role: null });
     assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(out.chatLabel, 'Ivan DM');
@@ -124,11 +130,22 @@ describe('call_validate', () => {
     refusedWith(() => f.service.validate({ initData, startToken }), 'VOICE_CALL_INIT_DATA_EXPIRED');
   });
 
-  test('a valid Telegram user who is not the operator is refused', (t) => {
+  test('a valid Telegram user calling in someone else\'s private chat is refused', (t) => {
+    const f = fixture(t);
+    const startToken = f.token(DM, null, NOW, 43);
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }), 'VOICE_CALL_WRONG_USER');
+    assert.equal(f.rowCount(), 0);
+  });
+
+  // In a group anyone can tap the link /talk posted. The token names who asked
+  // for it; someone else's tap opens nothing and does not use the link up.
+  test('a link opened by someone other than the person it was made for is refused, and still works for them', (t) => {
     const f = fixture(t);
     const startToken = f.token(DM);
-    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }), 'VOICE_CALL_NOT_OPERATOR');
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }), 'VOICE_CALL_WRONG_USER');
     assert.equal(f.rowCount(), 0);
+    const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    assert.equal(f.row(out.callId).user_id, String(OPERATOR));
   });
 
   test('a start token that is not the start_param Telegram signed is refused', (t) => {
@@ -152,7 +169,7 @@ describe('call_validate', () => {
     const f = fixture(t);
     const old = f.token(DM, null, NOW - 11 * 60_000);
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: old }), startToken: old }), 'VOICE_CALL_TOKEN_EXPIRED');
-    const forged = createStartToken({ key: Buffer.alloc(32, 9), chatId: DM, now: NOW }).token;
+    const forged = createStartToken({ key: Buffer.alloc(32, 9), chatId: DM, userId: OPERATOR, now: NOW }).token;
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: forged }), startToken: forged }), 'VOICE_CALL_TOKEN_INVALID');
   });
 
@@ -168,22 +185,117 @@ describe('call_validate', () => {
     assert.equal(f.rowCount(), 0);
   });
 
-  test('only a private chat can take a call: a group, a supergroup or a topic is refused, whatever its voiceCall', (t) => {
-    // No tool-level gate covers a call's tasks yet (Claude CLI runs in
-    // bypass, Codex never asks): the framing is the only barrier, so a call
-    // must not be openable where other people talk to the agent. Lifted
-    // when the tool gate lands (#173).
+  // A call is the topic's own session: whoever may write there may call
+  // there, and the call is theirs (the link /talk gave them names them).
+  test('a member who sent /talk in a group topic gets a call there, as themself', (t) => {
     const f = fixture(t);
-    const attempt = (chatId, threadId) => {
-      const startToken = f.token(chatId, threadId);
-      return () => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    };
-    refusedWith(attempt(FORUM, '24'), 'VOICE_CALL_PRIVATE_ONLY');
-    refusedWith(attempt(OPEN_FORUM, '7'), 'VOICE_CALL_PRIVATE_ONLY');
-    refusedWith(attempt(FORUM), 'VOICE_CALL_PRIVATE_ONLY');
-    refusedWith(attempt(DM, '5'), 'VOICE_CALL_PRIVATE_ONLY');
-    refusedWith(() => f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR }), 'VOICE_CALL_PRIVATE_ONLY');
+    const { url } = f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: 43 });
+    const startToken = new URL(url).searchParams.get('startapp');
+    const out = f.service.validate({ initData: f.initData({ userId: 43, firstName: 'Dina', startParam: startToken }), startToken });
+    const row = f.row(out.callId);
+    assert.deepEqual([row.chat_id, row.thread_id, row.user_id], [FORUM, '24', '43']);
+    assert.equal(out.callerName, 'Dina');
+    assert.equal(out.chatLabel, 'Shumabit@HOME · Music');
+  });
+
+  // The talker speaks for the place: a role's topic gets the role's name and
+  // its one-line about, from the mailbox config.
+  test('a call in a role\'s topic names the role for the talker', (t) => {
+    const roles = { [`${FORUM}:24`]: { name: 'instagram', about: 'Instagram organic' } };
+    const f = fixture(t, { getRole: (sessionKey) => roles[sessionKey] ?? null });
+    const { url } = f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: 43 });
+    const startToken = new URL(url).searchParams.get('startapp');
+    const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
+    assert.deepEqual(out.place, { kind: 'topic', label: 'Shumabit@HOME · Music', role: { name: 'instagram', about: 'Instagram organic' } });
+  });
+
+  test('topics inherit voiceCall from their chat, and a forum General takes calls too', (t) => {
+    const f = fixture(t);
+    for (const threadId of ['3', null]) {
+      const { url } = f.service.createStartLink({ chatId: TEAM_FORUM, threadId, userId: 43 });
+      const startToken = new URL(url).searchParams.get('startapp');
+      const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
+      assert.equal(f.row(out.callId).thread_id, threadId);
+    }
+    // A topic that turns it off takes none; nor does a topic that is not
+    // configured, or one in a forum that does not isolate topics (its
+    // session is the whole forum's).
+    refusedWith(() => f.service.createStartLink({ chatId: TEAM_FORUM, threadId: '5', userId: 43 }), 'VOICE_CALL_NOT_ENABLED');
+    refusedWith(() => f.service.createStartLink({ chatId: TEAM_FORUM, threadId: '8', userId: 43 }), 'VOICE_CALL_UNAVAILABLE');
+    refusedWith(() => f.service.createStartLink({ chatId: OPEN_FORUM, threadId: '7', userId: 43 }), 'VOICE_CALL_UNAVAILABLE');
+  });
+
+  test('a private chat takes calls only from its own person', (t) => {
+    const f = fixture(t);
+    const startToken = f.token(DM, null, NOW, 43);
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }), 'VOICE_CALL_WRONG_USER');
     assert.equal(f.rowCount(), 0);
+  });
+
+  // A typed message stops when its sender leaves the group; so does a call.
+  test('a group call needs the caller to be a member: proof older than ten minutes, or none, refuses', (t) => {
+    const f = fixture(t);
+    const minted = f.token(FORUM, '24', NOW, 43);
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: minted }), startToken: minted }), 'VOICE_CALL_NOT_MEMBER');
+    f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: 43 });
+    f.setNow(NOW + 11 * 60_000);
+    const late = f.token(FORUM, '24', NOW + 11 * 60_000, 43);
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: late }), startToken: late }), 'VOICE_CALL_NOT_MEMBER');
+    assert.equal(f.rowCount(), 0);
+  });
+
+  test('prepare asks Telegram about the caller a start token names; one who left is refused', async (t) => {
+    const answers = [{ status: 'member' }, { status: 'left' }];
+    const lookups = [];
+    const f = fixture(t, { getChatMember: async (chatId, userId) => { lookups.push([chatId, userId]); return answers.shift(); } });
+    const startToken = f.token(FORUM, '24', NOW, 43);
+    await f.service.prepare({ startToken });
+    assert.ok(f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }).callId);
+    f.setNow(NOW + 2 * 60_000);
+    const next = f.token(FORUM, '24', NOW + 2 * 60_000, 43);
+    await f.service.prepare({ startToken: next });
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: next }), startToken: next }), 'VOICE_CALL_NOT_MEMBER');
+    assert.deepEqual(lookups, [[FORUM, 43], [FORUM, 43]]);
+    // A forged token and a private chat ask Telegram nothing.
+    await f.service.prepare({ startToken: createStartToken({ key: Buffer.alloc(32, 9), chatId: FORUM, threadId: '24', userId: 44, now: NOW }).token });
+    await f.service.prepare({ startToken: f.token(DM) });
+    await f.service.prepare({ startToken: 'garbage' });
+    assert.equal(lookups.length, 2);
+  });
+
+  // GPT-Live bills per minute and anyone in a group may call: a day's
+  // minutes per place and a month's per bot are capped.
+  test('a call gets the time left, at most an hour; less than 2 minutes left refuses /talk and the call', (t) => {
+    const f = fixture(t, { configOverrides: { voiceCallDailyMinutes: 30 } });
+    f.config.bot.voiceCallApp.monthlyMinutes = 1000;
+    const used = (minutes, chatId = DM) => {
+      const key = `used-${Math.random()}`;
+      f.db.startVoiceCall({ call_id: key, chat_id: chatId, thread_id: null, user_id: '9', started_at: f.now() - minutes * 60_000 - 1000 });
+      f.db.endVoiceCall({ call_id: key, end_reason: 'page-end', now: f.now() - 1000 });
+    };
+    used(20);
+    let startToken = f.token(DM);
+    assert.equal(f.service.createStartLink({ chatId: DM, userId: OPERATOR }).minutesLeft, 10);
+    const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    assert.equal(out.maxDurationS, 600);
+    f.db.endVoiceCall({ call_id: callKeyOf(out.callId), end_reason: 'page-end', now: f.now() + 9 * 60_000 });
+    f.setNow(f.now() + 9 * 60_000);
+    refusedWith(() => f.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_LIMIT_REACHED');
+    startToken = f.token(DM);
+    const rows = f.rowCount();
+    refusedWith(() => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }), 'VOICE_CALL_LIMIT_REACHED');
+    assert.equal(f.rowCount(), rows, 'a refused call writes no row and leaves its link usable');
+    // The monthly total counts every place of the bot.
+    f.config.bot.voiceCallApp.monthlyMinutes = 30;
+    f.config.bot.voiceCallDailyMinutes = 500;
+    refusedWith(() => f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR }), 'VOICE_CALL_LIMIT_REACHED');
+    assert.match(String((() => { try { f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR }); } catch (e) { return e.message; } })()), /month/);
+  });
+
+  test('with time to spare a call gets an hour', (t) => {
+    const f = fixture(t);
+    const startToken = f.token(DM);
+    assert.equal(f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }).maxDurationS, 3600);
   });
 
   test('external jobs off for the bot refuses every call', (t) => {
@@ -264,6 +376,23 @@ describe('call_validate', () => {
     const lines = context.split('\n');
     assert.equal(lines.length, 3);
     assert.match(lines[0], /^\[2026-11-29 11:59 UTC\] Ivan Shumkov: Play something calm$/);
+    // In a group someone else may share the caller's first name: the
+    // caller's own lines are marked by user id.
+    f.db.insertMessage({ chat_id: DM, thread_id: null, msg_id: 7, direction: 'in', ts: NOW - 30_000, user: 'Ivan Shumkov',
+      user_id: String(OPERATOR), text: 'Mine', reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null });
+    f.setNow(NOW + 1000);
+    const next = f.token(DM);
+    const marked = f.service.validate({ initData: f.initData({ startParam: next }), startToken: next }).context.split('\n');
+    assert.match(marked.at(-1), /\] Ivan Shumkov \(caller\): Mine$/);
+    assert.ok(!marked[0].includes('(caller)'), 'a line without the caller\'s user id is not theirs');
+    // Another member cannot put the mark in their own name.
+    f.db.insertMessage({ chat_id: DM, thread_id: null, msg_id: 8, direction: 'in', ts: NOW - 20_000, user: 'Ivan (Caller)',
+      user_id: '999', text: 'Not me', reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null });
+    f.setNow(NOW + 2000);
+    const again = f.token(DM);
+    const lines2 = f.service.validate({ initData: f.initData({ startParam: again }), startToken: again }).context.split('\n');
+    assert.match(lines2.find((l) => l.endsWith('Not me')), /\] Ivan: Not me$/);
+    assert.equal(lines2.filter((l) => l.includes('(caller)')).length, 1);
     assert.match(lines[1], /shumobot: Done: a calm playlist is on\.$/);
     assert.ok(!context.includes('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'), 'a secret never reaches the talker');
     assert.ok(!context.includes('Another chat'));
@@ -288,29 +417,26 @@ describe('call_validate', () => {
     const startToken = f.token(DM);
     const initData = f.initData({ userId: 43, startParam: startToken });
     assert.throws(() => f.service.validate({ initData, startToken }));
-    assert.deepEqual(f.events, [{ kind: 'voice-call-refused', detail: { error_code: 'VOICE_CALL_NOT_OPERATOR' } }]);
+    assert.deepEqual(f.events, [{ kind: 'voice-call-refused', detail: { error_code: 'VOICE_CALL_WRONG_USER' } }]);
   });
 
-  test('without an operator configured nobody can call; a group adminChatId names nobody', (t) => {
-    const f = fixture(t, { configOverrides: { operatorUserId: undefined, adminChatId: '-1001' } });
-    const startToken = f.token(DM);
-    refusedWith(() => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }), 'VOICE_CALL_NOT_OPERATOR');
-  });
-
-  test('a private adminChatId is the operator when operatorUserId is unset', (t) => {
-    const f = fixture(t, { configOverrides: { operatorUserId: undefined, adminChatId: String(OPERATOR) } });
+  test('calls do not depend on an operator being configured', (t) => {
+    const f = fixture(t, { configOverrides: { operatorUserId: undefined, adminChatId: undefined } });
     const startToken = f.token(DM);
     assert.ok(f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }).callId);
   });
 });
 
 describe('call_validate over the IPC op set', () => {
-  test('the daemon\'s op set serves call_validate and passes only initData and startToken', async () => {
+  test('the daemon\'s op set serves call_validate: membership refreshed first, then only initData and startToken', async () => {
     const seen = [];
-    const handlers = createIpcHandlers({ voiceCalls: { validate: (input) => { seen.push(input); return { callId: 'c', chatLabel: 'L' }; } } });
+    const handlers = createIpcHandlers({ voiceCalls: {
+      prepare: async (input) => { seen.push(['prepare', input]); },
+      validate: (input) => { seen.push(['validate', input]); return { callId: 'c', chatLabel: 'L' }; },
+    } });
     const out = await handlers.call_validate({ op: 'call_validate', id: 'x', secret: 's', initData: 'i', startToken: 't', callId: 'injected' });
     assert.deepEqual(out, { callId: 'c', chatLabel: 'L' });
-    assert.deepEqual(seen, [{ initData: 'i', startToken: 't' }]);
+    assert.deepEqual(seen, [['prepare', { startToken: 't' }], ['validate', { initData: 'i', startToken: 't' }]]);
   });
 
   test('without the voice call service the op refuses with a stable code', async () => {
@@ -326,7 +452,7 @@ describe('/talk start link', () => {
     const m = /^https:\/\/t\.me\/shumobot\/talk\?startapp=([A-Za-z0-9_-]+)$/.exec(url);
     assert.ok(m, url);
     assert.equal(label, 'Ivan DM');
-    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, expiresAt });
+    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, userId: String(OPERATOR), expiresAt });
     assert.equal(fs.statSync(f.config.bot.voiceCallApp.tokenKeyFile).mode & 0o777, 0o600);
   });
 
@@ -338,9 +464,10 @@ describe('/talk start link', () => {
     assert.equal(f.row(out.callId).chat_id, DM);
   });
 
-  test('non-operators, unconfigured bots and unknown usernames get no link', (t) => {
+  test('anyone gets a link for themself; unconfigured bots and unknown usernames give none', (t) => {
     const f = fixture(t);
-    refusedWith(() => f.service.createStartLink({ chatId: DM, userId: 43 }), 'VOICE_CALL_NOT_OPERATOR');
+    const { url } = f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: 43 });
+    assert.equal(verifyStartToken(new URL(url).searchParams.get('startapp'), { key: f.key(), now: NOW }).userId, '43');
     refusedWith(() => f.service.createStartLink({ chatId: SDK_CHAT, userId: OPERATOR }), 'VOICE_CALL_UNAVAILABLE');
     const g = fixture(t, { configOverrides: { voiceCallApp: { tokenKeyFile: f.config.bot.voiceCallApp.tokenKeyFile } } });
     refusedWith(() => g.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
@@ -361,9 +488,16 @@ describe('/talk start link', () => {
     const keyFile = f.config.bot.voiceCallApp.tokenKeyFile;
     const asFlagName = fixture(t, { configOverrides: { voiceCallApp: undefined, voiceCall: { appName: 'talk', tokenKeyFile: keyFile } } });
     refusedWith(() => asFlagName.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
+    // A call gets a typed message's rights from whoever may write there, so
+    // a bot-wide or default switch would open every group and DM: voiceCall
+    // is read from the topic and the chat only.
     const botWide = fixture(t, { configOverrides: { voiceCall: true } });
-    assert.equal(botWide.service.isEnabled(OFF_CHAT), true);
-    assert.match(botWide.service.createStartLink({ chatId: DM, userId: OPERATOR }).url, /^https:\/\/t\.me\/shumobot\/talk\?startapp=/);
+    assert.equal(botWide.service.isEnabled(OFF_CHAT), false);
+    refusedWith(() => botWide.service.createStartLink({ chatId: OFF_CHAT, userId: 88 }), 'VOICE_CALL_NOT_ENABLED');
+    assert.equal(botWide.service.isEnabled(DM), true, 'a chat\'s own switch still works');
+    const viaDefaults = fixture(t);
+    viaDefaults.config.defaults = { voiceCall: true };
+    assert.equal(viaDefaults.service.isEnabled(OFF_CHAT), false);
   });
 
   describe('voice engine', () => {

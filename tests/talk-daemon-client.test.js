@@ -49,10 +49,38 @@ describe('talk daemon client', () => {
     });
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
-      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600,
+      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600, maxDurationS: 3600,
+      place: { kind: 'private', label: 'Ivan DM', role: null },
       engine: 'elevenlabs',
     });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
+  });
+
+  // The talker speaks for the place; a daemon from before places sends
+  // none, and its calls were all in private chats.
+  // The daemon has recorded the call (and used its link) by the time the
+  // place arrives: an odd place only changes the talker's wording, to the
+  // more careful one, never refuses the call.
+  test('the place comes through: its kind, label and role; a malformed one falls back instead of refusing', async (t) => {
+    const options = fixture(t);
+    let answer = null;
+    await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'UMI markebot · Instagram', callerName: 'Dina', context: '', superseded: [], ...answer }));
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    answer = { place: { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic', extra: 'dropped' } } };
+    assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place,
+      { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic' } });
+    answer = {};
+    assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place, { kind: 'private', label: 'UMI markebot · Instagram', role: null });
+    answer = { place: { kind: 'topic', label: 'x', role: { name: `r${'x'.repeat(100)}`, about: 'Long' } } };
+    assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).place.role.name.length, 101, 'a mailbox role name has no length limit');
+    for (const [place, expected] of [
+      [{ kind: 'channel', label: 'x', role: null }, { kind: 'group', label: 'x', role: null }],
+      [{ kind: 'topic', label: 'x', role: { name: 'Bad Name', about: '' } }, { kind: 'topic', label: 'x', role: null }],
+      ['topic', { kind: 'group', label: 'UMI markebot · Instagram', role: null }],
+    ]) {
+      answer = { place };
+      assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place, expected, JSON.stringify(place));
+    }
   });
 
   test('the voice engine and its settings come through; a malformed engine answer is DAEMON_BAD_RESPONSE', async (t) => {
@@ -69,6 +97,18 @@ describe('talk daemon client', () => {
     for (const silenceEndS of [0, 60, 900, 3600]) {
       answer = { silenceEndS };
       assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).silenceEndS, silenceEndS);
+    }
+    // How long the call may last: the daemon's value (a minute cap can make
+    // it shorter than an hour), an hour when it sends none.
+    answer = {};
+    assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).maxDurationS, 3600);
+    for (const maxDurationS of [120, 600, 3600]) {
+      answer = { maxDurationS };
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).maxDurationS, maxDurationS);
+    }
+    for (const maxDurationS of [119, 3601, 0, '600', 1.5, null]) {
+      answer = { maxDurationS };
+      await assert.rejects(client.validateCall({ initData: 'i', startToken: 's' }), (err) => err.code === 'DAEMON_BAD_RESPONSE', String(maxDurationS));
     }
     for (const silenceEndS of [59, 3601, -1, '600', 1.5, null]) {
       answer = { silenceEndS };
@@ -99,11 +139,13 @@ describe('talk daemon client', () => {
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'done', result: 'Twelve orders.' });
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't2' }), { state: 'lost' });
     assert.deepEqual(await client.endCall({ callId, transcript: 'Ivan: hi', reason: 'page-end' }), { duplicate: false, jobSubmitted: true });
+    assert.deepEqual(await client.submitTask({ callId, taskId: 't2', task: 'Send it', confirmedByVoice: true }), { taskId: 't2' });
     assert.deepEqual(seen, [
       ['submit', { callId, taskId: 't1', task: 'orders' }],
       ['status', { callId, taskId: 't1' }],
       ['status', { callId, taskId: 't2' }],
       ['end', { callId, transcript: 'Ivan: hi', reason: 'page-end' }],
+      ['submit', { callId, taskId: 't2', task: 'Send it', confirmedByVoice: true }],
     ]);
   });
 

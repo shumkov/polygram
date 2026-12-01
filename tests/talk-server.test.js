@@ -32,7 +32,7 @@ function staticDir(t) {
   return dir;
 }
 
-async function harness(t, { validateCall, mint, stub = true, now, daemon = {} } = {}) {
+async function harness(t, { validateCall, mint, stub = true, now, daemon = {}, maxCalls } = {}) {
   const calls = { validate: [], mint: 0, submit: [], status: [], end: [] };
   const timers = [];
   const setTimer = (fn, ms) => { const timer = { fn, ms, cleared: false, unref() {} }; timers.push(timer); return timer; };
@@ -66,6 +66,7 @@ async function harness(t, { validateCall, mint, stub = true, now, daemon = {} } 
     logger,
     setTimer,
     ...(now ? { now } : {}),
+    ...(maxCalls ? { maxCalls } : {}),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -145,8 +146,10 @@ describe('POST /api/call/start', () => {
       ['VOICE_CALL_INIT_DATA_EXPIRED', 403, 'expired'],
       ['VOICE_CALL_INIT_DATA_INVALID', 403, 'invalid'],
       ['VOICE_CALL_START_PARAM_MISMATCH', 403, 'invalid'],
-      ['VOICE_CALL_NOT_OPERATOR', 403, 'not-allowed'],
+      ['VOICE_CALL_WRONG_USER', 403, 'wrong-user'],
+      ['VOICE_CALL_NOT_MEMBER', 403, 'not-member'],
       ['VOICE_CALL_NOT_ENABLED', 403, 'unavailable'],
+      ['VOICE_CALL_LIMIT_REACHED', 403, 'limit'],
       ['DAEMON_UNAVAILABLE', 503, 'daemon-unavailable'],
       ['SOMETHING_ELSE', 503, 'daemon-unavailable'],
     ];
@@ -374,6 +377,77 @@ describe('real tasks through the daemon', () => {
       assert.deepEqual(gone.body, { error: 'ended', reason: 'silence', minutes: 10 });
       assert.ok(gone.minute <= 11, `refuse=${refuse}: ended at minute ${gone.minute}`);
     }
+  });
+
+  // With calls open to every member of a group, a full service must not
+  // drop someone else's live call for a new one: the new one is refused,
+  // before the daemon sees its link, so the link still works later.
+  test('a call beyond the service\'s capacity is refused before the daemon; no live call is dropped', async (t) => {
+    let n = 0;
+    const ids = ['AbCdEfGhIjKlMnOpQrStUv', 'BbCdEfGhIjKlMnOpQrStUv', 'CbCdEfGhIjKlMnOpQrStUv'];
+    const h = await harness(t, { maxCalls: 2, validateCall: () => ({ callId: ids[n++], chatLabel: 'x', callerName: 'x', context: '', superseded: [] }) });
+    assert.equal((await h.start()).status, 200);
+    assert.equal((await h.start()).status, 200);
+    const third = await h.start();
+    assert.deepEqual([third.status, third.body], [503, { error: 'full' }]);
+    assert.equal(h.calls.validate.length, 2, 'the daemon never saw the third link');
+    assert.equal(h.calls.end.length, 0, 'no live call was ended for it');
+  });
+
+  // The talker's call block reads the call's place from the registry: a
+  // place lost on the way would make a role's topic read as a private chat.
+  test('the daemon\'s place reaches the call the talker speaks for', async (t) => {
+    const place = { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic' } };
+    const h = await harness(t, { validateCall: () => ({ callId: CALL_ID, chatLabel: place.label, callerName: 'Dina', context: '', superseded: [], place }) });
+    assert.equal((await h.start()).status, 200);
+    assert.deepEqual(h.registry.get(CALL_ID).place, place);
+    const { systemPrompt } = require('../lib/talk/llm-shim');
+    assert.match(systemPrompt({ prompt: 'P', call: h.registry.get(CALL_ID), now: 0, timeZone: 'UTC' }), /You speak here for the instagram role/);
+  });
+
+  test('two starts at once cannot both take the last place: one is refused, no live call is dropped', async (t) => {
+    let n = 0;
+    const ids = ['AbCdEfGhIjKlMnOpQrStUv', 'BbCdEfGhIjKlMnOpQrStUv', 'CbCdEfGhIjKlMnOpQrStUv'];
+    const h = await harness(t, {
+      maxCalls: 2,
+      validateCall: async () => {
+        const callId = ids[n++];
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { callId, chatLabel: 'x', callerName: 'x', context: '', superseded: [] };
+      },
+    });
+    assert.equal((await h.start('10.0.0.1')).status, 200);
+    const both = await Promise.all([h.start('10.0.0.2'), h.start('10.0.0.3')]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 503]);
+    assert.equal(h.calls.end.length, 0, 'the first call is still live');
+  });
+
+  test('a task the caller confirmed after a read-back reaches the daemon marked so; nothing else is', async (t) => {
+    const h = await harness(t, { stub: false });
+    await h.start();
+    await h.post('/api/task', { callId: CALL_ID, task: 'Send Nastya the price list', confirmedByVoice: true });
+    await h.post('/api/task', { callId: CALL_ID, task: 'Count the orders', confirmedByVoice: 'yes' });
+    assert.equal(h.calls.submit[0].confirmedByVoice, true);
+    assert.equal(h.calls.submit[1].confirmedByVoice, undefined);
+    // The log shows whether read-backs reach the daemon, never the text.
+    assert.deepEqual(h.logs.filter((l) => /\btask ref=.* submitted/.test(l)).map((l) => /confirmed=(\d)/.exec(l)?.[1]), ['1', '0']);
+  });
+
+  test('a call ends when the time the daemon gave it is up, and the page is told why', async (t) => {
+    let clock = 1_700_000_000_000;
+    const h = await harness(t, {
+      now: () => clock,
+      validateCall: () => ({ callId: CALL_ID, chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [], maxDurationS: 300 }),
+    });
+    await h.start();
+    for (let minute = 1; minute <= 4; minute += 1) {
+      clock += 60_000;
+      assert.equal((await h.post('/api/call/ping', { callId: CALL_ID }).then(h.json)).status, 200, `minute ${minute}`);
+    }
+    clock += 60_000;
+    const gone = await h.post('/api/call/ping', { callId: CALL_ID }).then(h.json);
+    assert.deepEqual([gone.status, gone.body], [404, { error: 'ended', reason: 'time-limit' }]);
+    assert.equal(h.calls.end.at(-1)?.reason, 'time-limit');
   });
 
   test('30 tasks per call; an unknown call or task is 404', async (t) => {

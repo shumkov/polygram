@@ -72,6 +72,26 @@ describe('silence end', () => {
     assert.deepEqual(f.dropped, ['silence']);
   });
 
+  // A minute cap can leave a call less than an hour: it ends then, for its
+  // own reason, so the page can say why.
+  test('a call the daemon gave less than an hour ends then, with reason time-limit', () => {
+    let t = 1_000_000;
+    const dropped = [];
+    const registry = createCallRegistry({ now: () => t, onDrop: (call, reason) => dropped.push(reason) });
+    // The page's heartbeat every 30 s keeps it from ending as idle.
+    const live = (id, ms) => { const until = t + ms; while (t < until) { t += 30_000; registry.touch(registry.peek(id)); registry.sweep(); } };
+    registry.open(CALL_ID, { silenceEndS: 0, maxDurationS: 600 });
+    live(CALL_ID, 9.5 * MIN);
+    assert.deepEqual(dropped, []);
+    live(CALL_ID, 0.5 * MIN);
+    assert.deepEqual(dropped, ['time-limit']);
+    assert.equal(registry.ended(CALL_ID).reason, 'time-limit');
+    // An hour (or more) is the service's own cap.
+    registry.open('ZzCdEfGhIjKlMnOpQrStUv', { silenceEndS: 0, maxDurationS: 7200 });
+    live('ZzCdEfGhIjKlMnOpQrStUv', 60 * MIN);
+    assert.deepEqual(dropped, ['time-limit', 'max-duration']);
+  });
+
   test('a pending task does not lift the 60-minute cap', () => {
     const f = fixture();
     const task = { state: 'pending', submittedAt: f.now(), lastPolledAt: f.now() };

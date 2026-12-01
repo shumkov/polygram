@@ -738,3 +738,14 @@ test('trusted Codex preamble describes the effective filesystem and live network
   assert.match(prompt, /product MCP tools and interactive approvals are unavailable/i);
   assert.doesNotMatch(prompt, /network.*disabled|credential isolation|native Codex beta/);
 });
+
+// A live voice call's task has no Telegram message, and adds a few
+// attributes of its own after a typed message's.
+test('buildChannelAttrs: no message_id when there is no message; extra attributes escaped, after the rest', () => {
+  const attrs = buildChannelAttrs({
+    chatId: '-1', msgId: null, user: 'Dina', userId: '43', ts: 't', threadId: '24', topicName: 'Ads',
+    extra: { via: 'voice-call', call_task: '2', confirmed_by_voice: null, 'bad key': 'x', note: 'a"b<c' },
+  });
+  assert.equal(attrs, 'source="telegram" chat_id="-1" user="Dina" user_id="43" ts="t" thread_id="24" topic="Ads" via="voice-call" call_task="2" note="a&quot;b&lt;c"');
+  assert.match(buildChannelAttrs({ chatId: '1', msgId: 5, user: 'A', userId: '1', ts: 't' }), / message_id="5" /);
+});

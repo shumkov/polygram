@@ -419,3 +419,20 @@ test('automation controls precede open-question capture and cannot execute on ed
   assert.equal((await gate(groupMsg({ text: '/automation resume' }), { tier: 'edit' })).action, 'blocked');
   assert.equal(controls, 1);
 });
+
+// A /talk link is made for whoever just asked: a redelivered /talk (after a
+// restart) would post a link nobody asked for now.
+test('a redelivered /talk is never re-executed where calls are on; elsewhere it is plain text', async () => {
+  const { gate, calls } = makeGate({ deps: { config: { chats: { '100': { name: 'X', voiceCall: true }, '200': { name: 'Y' } }, bot: {} } } });
+  const res = await gate(dmMsg({ text: '/talk' }), { tier: 'redelivery' });
+  assert.equal(res.action, 'blocked');
+  assert.equal(res.stage, 'talk');
+  const fresh = await gate(dmMsg({ text: '/talk' }), { tier: 'fresh' });
+  assert.equal(fresh.action, 'dispatched');
+  const plain = await gate(dmMsg({ chat: { id: 200, type: 'private' }, text: '/talk' }), { tier: 'redelivery' });
+  assert.equal(plain.action, 'pass');
+  // A bot-level switch turns calls on nowhere, so there /talk is text too.
+  const botWide = makeGate({ deps: { config: { chats: { '200': { name: 'Y' } }, bot: { voiceCall: true } } } });
+  assert.equal((await botWide.gate(dmMsg({ chat: { id: 200, type: 'private' }, text: '/talk' }), { tier: 'redelivery' })).action, 'pass');
+  assert.equal(calls.dispatched.length, 1);
+});
