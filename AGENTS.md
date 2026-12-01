@@ -137,6 +137,13 @@ Background + the options considered:
   Run the version-controlled matrix before bumping the CLI pin; see
   `scripts/spikes/README.md`.
 
+## Bot command menu
+
+Whenever you add, rename, or remove a slash command (user-facing or operator-only),
+update `lib/telegram/bot-commands.js` (Telegram `setMyCommands` menu),
+`docs/bot-commands-spec.md`, and `tests/bot-commands.test.js` in the same change
+so the bot's `/` menu stays in sync on boot.
+
 ## Deploy
 
 Two production targets — see the `polygram-deploy` skill (in

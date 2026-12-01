@@ -21,10 +21,19 @@ const { isAbortRequest } = require('../lib/abort-detector');
 
 const FULL = ['new', 'stop', 'config', 'model', 'effort', 'context', 'compact', 'reload'];
 const names = (list) => (list ? list.map((c) => c.command) : null);
-const scopeKey = (scope) => (scope.chat_id != null ? `${scope.type}:${scope.chat_id}` : scope.type);
+const scopeKey = (scope) => {
+  if (scope.type === 'chat_member') return `${scope.type}:${scope.chat_id}:${scope.user_id}`;
+  return scope.chat_id != null ? `${scope.type}:${scope.chat_id}` : scope.type;
+};
 
-function config({ commands = true, chats = {}, bot = {}, defaults = {} } = {}) {
-  return { bot: { allowConfigCommands: commands, ...bot }, defaults, chats };
+function config({ commands = true, chats = {}, bot = {}, defaults = {}, codex = undefined, fallback = undefined } = {}) {
+  return {
+    bot: { allowConfigCommands: commands, ...bot },
+    defaults,
+    chats,
+    ...(codex !== undefined ? { codex } : {}),
+    ...(fallback !== undefined ? { fallback } : {}),
+  };
 }
 
 /** The wanted command names per scope key; absent keys are not managed. */
@@ -111,8 +120,58 @@ describe('command lists', () => {
     assert.deepEqual(Object.keys(p).filter((k) => k.includes(':')), ['chat:100']);
   });
 
-  const everyList = () => planCommandMenus(config({ chats: { 5: { voiceCall: true }, '-100': { voiceCall: true } } }))
-    .map((s) => s.want).filter(Boolean);
+  const everyList = () => planCommandMenus(config({
+    bot: { adminChatId: '777' },
+    codex: { home: '/codex' },
+    chats: { 5: { voiceCall: true }, 777: { voiceCall: true }, '-100': { voiceCall: true } },
+  })).map((s) => s.want).filter(Boolean);
+
+  test('operator sees /fallback in their DM and configured groups when fallback is enabled, and nobody else does', () => {
+    const p = plan(config({
+      bot: { adminChatId: '777' },
+      codex: { home: '/codex' },
+      chats: { 5: {}, '-100': { voiceCall: true }, '-200': {} },
+    }));
+    assert.deepEqual(p.default, ['stop']);
+    assert.deepEqual(p.all_private_chats, FULL);
+    assert.deepEqual(p.all_chat_administrators, FULL);
+    assert.equal(p['chat:5'], null);
+    assert.deepEqual(p['chat:-100'], ['talk', 'stop']);
+    assert.deepEqual(p['chat_administrators:-100'], ['talk', ...FULL]);
+    assert.deepEqual(p['chat:777'], [...FULL, 'fallback']);
+    assert.deepEqual(p['chat_member:-100:777'], ['talk', ...FULL, 'fallback']);
+    assert.deepEqual(p['chat_member:-200:777'], [...FULL, 'fallback']);
+
+    // When operator DM is already in config.chats with voiceCall, scopes do not duplicate
+    const merged = planCommandMenus(config({
+      bot: { operatorUserId: '777' },
+      codex: { home: '/codex' },
+      chats: { 777: { voiceCall: true } },
+    }));
+    const dmScopes = merged.filter((s) => s.scope.type === 'chat' && s.scope.chat_id === 777);
+    assert.equal(dmScopes.length, 1);
+    assert.deepEqual(names(dmScopes[0].want), ['talk', ...FULL, 'fallback']);
+
+    // Even with allowConfigCommands=false, operator still gets /fallback
+    const noCfg = plan(config({
+      commands: false,
+      bot: { adminChatId: '777' },
+      codex: { home: '/codex' },
+      chats: { '-100': {} },
+    }));
+    assert.deepEqual(noCfg['chat:777'], ['stop', 'fallback']);
+    assert.deepEqual(noCfg['chat_member:-100:777'], ['stop', 'fallback']);
+
+    // Disabling fallback cleans up stale operator scopes
+    const disabled = plan(config({
+      bot: { adminChatId: '777' },
+      codex: { home: '/codex' },
+      fallback: { enabled: false },
+      chats: { '-100': {} },
+    }));
+    assert.equal(disabled['chat:777'], null);
+    assert.equal(disabled['chat_member:-100:777'], null);
+  });
 
   test('every listed command is a valid Telegram command name with a description', () => {
     for (const list of everyList()) {
@@ -129,13 +188,16 @@ describe('command lists', () => {
     const polygram = fs.readFileSync(path.join(__dirname, '..', 'polygram.js'), 'utf8');
     // /talk (and /talk@<bot>) is recognised by the voice call service.
     const voiceCall = fs.readFileSync(path.join(__dirname, '..', 'lib', 'voice-call', 'service.js'), 'utf8');
+    // /fallback is recognised by the provider fallback handler.
+    const fallbackHandler = fs.readFileSync(path.join(__dirname, '..', 'lib', 'ops', 'provider-fallback.js'), 'utf8');
     const handled = (command) => {
       const text = `/${command}`;
       return isAbortRequest(text)
         || ADMIN_CMD_RE.test(text)
         || slash.includes(`text === '${text}'`)
         || polygram.includes(`text === '${text}'`)
-        || voiceCall.includes(`text === '${text}'`);
+        || voiceCall.includes(`text === '${text}'`)
+        || fallbackHandler.includes(`\\/${command}`);
     };
     for (const list of everyList()) {
       for (const { command } of list) assert.ok(handled(command), `/${command} is in the menu but no handler recognises it`);
