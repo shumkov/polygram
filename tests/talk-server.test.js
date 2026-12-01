@@ -378,6 +378,15 @@ describe('real tasks through the daemon', () => {
     }
   });
 
+  test('a task the caller confirmed after a read-back reaches the daemon marked so; nothing else is', async (t) => {
+    const h = await harness(t, { stub: false });
+    await h.start();
+    await h.post('/api/task', { callId: CALL_ID, task: 'Send Nastya the price list', confirmedByVoice: true });
+    await h.post('/api/task', { callId: CALL_ID, task: 'Count the orders', confirmedByVoice: 'yes' });
+    assert.equal(h.calls.submit[0].confirmedByVoice, true);
+    assert.equal(h.calls.submit[1].confirmedByVoice, undefined);
+  });
+
   test('a call ends when the time the daemon gave it is up, and the page is told why', async (t) => {
     let clock = 1_700_000_000_000;
     const h = await harness(t, {

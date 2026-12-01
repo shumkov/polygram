@@ -543,6 +543,22 @@ describe('voice call page: persona', () => {
     assert.equal(page.face(), urls.happy);
   });
 
+  // Ivan, 2026-12-01: an outward-facing, paid or destructive request is read
+  // back and handed over only after a clear yes, marked so the agent treats
+  // it like the same typed request.
+  test('ask_agent passes confirmed_by_voice on only when it is exactly true', async () => {
+    const page = openPage();
+    await settle();
+    const { clientTools } = page.sessions[0];
+    await clientTools.ask_agent({ task: 'Send Nastya the price list', confirmed_by_voice: true });
+    await clientTools.ask_agent({ task: 'Count the orders', confirmed_by_voice: 'true' });
+    await clientTools.ask_agent({ task: 'Count the returns' });
+    const bodies = page.requests.filter((r) => r.url === 'api/task').map((r) => r.body);
+    assert.equal(bodies[0].confirmedByVoice, true);
+    assert.equal(bodies[1].confirmedByVoice, undefined);
+    assert.equal(bodies[2].confirmedByVoice, undefined);
+  });
+
   test('the task chip shows the talker\'s short label, never the task text', async () => {
     const page = openPage();
     await settle();

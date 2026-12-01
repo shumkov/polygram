@@ -299,7 +299,10 @@
     if (!s.callId) return 'The call is not connected.';
     const attempt = s.attempt;
     try {
-      const { taskId } = await api('api/task', { callId: s.callId, task });
+      // confirmed_by_voice: the talker read the request back and the caller
+      // said yes; anything but true is no.
+      const confirmed = params.confirmed_by_voice === true ? { confirmedByVoice: true } : {};
+      const { taskId } = await api('api/task', { callId: s.callId, task, ...confirmed });
       if (s.attempt !== attempt) return 'The call has ended.';
       notice('');
       s.pending.set(taskId, { taskId, task, label: L.taskLabel(params) });

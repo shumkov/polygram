@@ -17,6 +17,10 @@
         "label": {
           "type": "string",
           "description": "A few words naming the task for Ivan's screen, in the language he speaks, for example «Заказы за неделю»."
+        },
+        "confirmed_by_voice": {
+          "type": "boolean",
+          "description": "true only when the request is outward-facing, paid or destructive and you read the request back to Ivan in one short sentence and he said a clear yes; leave it out otherwise."
         }
       }
     }

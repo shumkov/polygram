@@ -73,6 +73,17 @@ describe('the session configuration', () => {
     assert.equal(session.audio.output.format, undefined);
   });
 
+  test('both models carry the read-back: the voice confirms out loud, the backend marks only a confirmed task', () => {
+    const prompts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'openai-live.json'), 'utf8'));
+    assert.match(prompts.instructions, /repeat it back in one short sentence and ask whether that is right/);
+    assert.match(prompts.instructions, /Only after a clear yes delegate it/);
+    assert.match(prompts.backendInstructions, /confirmed_by_voice true only when the conversation shows the request read back to the caller and their clear yes/);
+    const tool = prompts.askAgentTool;
+    // A strict function lists every property as required.
+    assert.deepEqual(tool.parameters.required, ['task', 'confirmed_by_voice']);
+    assert.equal(tool.parameters.properties.confirmed_by_voice.type, 'boolean');
+  });
+
   test('tasks go through Responses delegation to gpt-6-luna, whose only tool is ask_agent, one call at a time', () => {
     const { delegation } = config();
     assert.equal(delegation.type, 'responses');
@@ -81,7 +92,7 @@ describe('the session configuration', () => {
     assert.equal(delegation.responses.parallel_tool_calls, false);
     assert.equal(delegation.responses.tool_choice, 'auto');
     assert.deepEqual(delegation.responses.tools.map((tool) => [tool.type, tool.name]), [['function', 'ask_agent']]);
-    assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task']);
+    assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task', 'confirmed_by_voice']);
     assert.ok(delegation.acknowledgement_delay_ms >= 0 && delegation.acknowledgement_delay_ms <= 800);
     assert.equal(config({ backendModel: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
   });

@@ -111,11 +111,13 @@ describe('talk daemon client', () => {
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'done', result: 'Twelve orders.' });
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't2' }), { state: 'lost' });
     assert.deepEqual(await client.endCall({ callId, transcript: 'Ivan: hi', reason: 'page-end' }), { duplicate: false, jobSubmitted: true });
+    assert.deepEqual(await client.submitTask({ callId, taskId: 't2', task: 'Send it', confirmedByVoice: true }), { taskId: 't2' });
     assert.deepEqual(seen, [
       ['submit', { callId, taskId: 't1', task: 'orders' }],
       ['status', { callId, taskId: 't1' }],
       ['status', { callId, taskId: 't2' }],
       ['end', { callId, transcript: 'Ivan: hi', reason: 'page-end' }],
+      ['submit', { callId, taskId: 't2', task: 'Send it', confirmedByVoice: true }],
     ]);
   });
 

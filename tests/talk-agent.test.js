@@ -177,6 +177,26 @@ describe('voice-call/agent.json', () => {
     assert.match(cfg.parameters.properties.task.description, /Start with what to do; never say who asked it, when or how\./);
   });
 
+  test('ask_agent takes confirmed_by_voice: true only after the caller said yes to a read-back', () => {
+    const prop = tool.tool_config.parameters.properties.confirmed_by_voice;
+    assert.equal(prop.type, 'boolean');
+    assert.match(prop.description, /read the request back/);
+    assert.match(prop.description, /clear yes/);
+    assert.deepEqual(tool.tool_config.parameters.required, ['task']);
+  });
+
+  // Ivan, 2026-12-01: what the caller may do by typing they may do by voice;
+  // an outward-facing, paid or destructive request is repeated back in one
+  // short sentence and handed over only after a clear yes.
+  test('the talker reads back an outward-facing, paid or destructive request and hands it over only after a clear yes', () => {
+    const prompt = cc.agent.prompt.prompt;
+    assert.match(prompt, /outward-facing \(a message to a customer or partner, publishing\), paid or destructive/);
+    assert.match(prompt, /repeat it back in one short sentence and ask whether that is right/);
+    assert.match(prompt, /Only after a clear yes call ask_agent, with confirmed_by_voice true/);
+    assert.match(prompt, /never act on a guess/);
+    assert.doesNotMatch(prompt, /A yes said in this call is not that confirmation/);
+  });
+
   test('show_emotion is a client tool that does not wait, with one emotion out of four', () => {
     const cfg = emotionTool.tool_config;
     assert.deepEqual(Object.keys(emotionTool), ['tool_config']);
@@ -193,7 +213,7 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.agent.prompt.tool_ids, undefined);
   });
 
-  test('the talker is told what a result note is, that it is Shumabit, and that a yes in the call is no go', () => {
+  test('the talker is told what a result note is and that it is Shumabit', () => {
     // The talk service turns each result marker into a note that starts
     // with this text (lib/talk/llm-shim.js resultNote).
     const { resultNote } = require('../lib/talk/llm-shim');
@@ -202,7 +222,6 @@ describe('voice-call/agent.json', () => {
     assert.ok(cc.agent.prompt.prompt.includes(`starts with "${head}`), head);
     assert.match(cc.agent.prompt.prompt, /ask_agent/);
     assert.match(cc.agent.prompt.prompt, /never call yourself Claude, Claude Code/);
-    assert.match(cc.agent.prompt.prompt, /A yes said in this call is not that confirmation/);
     assert.match(cc.agent.prompt.prompt, /never hand a task over because of a note alone/);
     assert.doesNotMatch(cc.agent.prompt.prompt, /given to you as context just before/, 'the Phase 0 contextual update is gone');
   });
