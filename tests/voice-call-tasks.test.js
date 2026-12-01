@@ -72,7 +72,7 @@ function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }
   if (start) jobs.start();
   t.after(() => { jobs.stop(); cleanupDb(dbPath, db); fs.rmSync(dir, { recursive: true, force: true }); });
   const open = (chatId = DM, threadId = null) => {
-    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, now: clock }).token;
+    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, userId: OPERATOR, now: clock }).token;
     const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: OPERATOR, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
     return service.validate({ initData, startToken }).callId;
   };

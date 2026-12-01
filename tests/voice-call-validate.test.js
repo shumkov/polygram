@@ -71,7 +71,7 @@ function fixture(t, { configOverrides, dbPath: reuse } = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const key = () => loadOrCreateKey(keyFile);
-  const token = (chatId, threadId = null, now = clock) => createStartToken({ key: key(), chatId, threadId, now }).token;
+  const token = (chatId, threadId = null, now = clock, userId = OPERATOR) => createStartToken({ key: key(), chatId, threadId, userId, now }).token;
   const initData = ({ userId = OPERATOR, startParam, authDate = clock - 60_000, extra = {} } = {}) => signInitData({
     auth_date: String(Math.floor(authDate / 1000)),
     user: JSON.stringify({ id: userId, first_name: 'Ivan' }),
@@ -126,9 +126,20 @@ describe('call_validate', () => {
 
   test('a valid Telegram user who is not the operator is refused', (t) => {
     const f = fixture(t);
-    const startToken = f.token(DM);
+    const startToken = f.token(DM, null, NOW, 43);
     refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }), 'VOICE_CALL_NOT_OPERATOR');
     assert.equal(f.rowCount(), 0);
+  });
+
+  // In a group anyone can tap the link /talk posted. The token names who asked
+  // for it; someone else's tap opens nothing and does not use the link up.
+  test('a link opened by someone other than the person it was made for is refused, and still works for them', (t) => {
+    const f = fixture(t);
+    const startToken = f.token(DM);
+    refusedWith(() => f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }), 'VOICE_CALL_WRONG_USER');
+    assert.equal(f.rowCount(), 0);
+    const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    assert.equal(f.row(out.callId).user_id, String(OPERATOR));
   });
 
   test('a start token that is not the start_param Telegram signed is refused', (t) => {
@@ -152,7 +163,7 @@ describe('call_validate', () => {
     const f = fixture(t);
     const old = f.token(DM, null, NOW - 11 * 60_000);
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: old }), startToken: old }), 'VOICE_CALL_TOKEN_EXPIRED');
-    const forged = createStartToken({ key: Buffer.alloc(32, 9), chatId: DM, now: NOW }).token;
+    const forged = createStartToken({ key: Buffer.alloc(32, 9), chatId: DM, userId: OPERATOR, now: NOW }).token;
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: forged }), startToken: forged }), 'VOICE_CALL_TOKEN_INVALID');
   });
 
@@ -285,7 +296,7 @@ describe('call_validate', () => {
 
   test('refusals are logged by code only, never with initData or the token', (t) => {
     const f = fixture(t);
-    const startToken = f.token(DM);
+    const startToken = f.token(DM, null, NOW, 43);
     const initData = f.initData({ userId: 43, startParam: startToken });
     assert.throws(() => f.service.validate({ initData, startToken }));
     assert.deepEqual(f.events, [{ kind: 'voice-call-refused', detail: { error_code: 'VOICE_CALL_NOT_OPERATOR' } }]);
@@ -326,7 +337,7 @@ describe('/talk start link', () => {
     const m = /^https:\/\/t\.me\/shumobot\/talk\?startapp=([A-Za-z0-9_-]+)$/.exec(url);
     assert.ok(m, url);
     assert.equal(label, 'Ivan DM');
-    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, expiresAt });
+    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, userId: String(OPERATOR), expiresAt });
     assert.equal(fs.statSync(f.config.bot.voiceCallApp.tokenKeyFile).mode & 0o777, 0o600);
   });
 
