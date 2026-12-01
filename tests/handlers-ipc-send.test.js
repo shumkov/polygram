@@ -55,6 +55,16 @@ describe('createHandleSendOverIpc — method allowlist', () => {
       assert.ok(IPC_SEND_ALLOWED_METHODS.has(m), `${m} should be allowed`);
     }
   });
+
+  test('a playable approval card reaches the existing video file validator and owned chat', async () => {
+    const { handler, calls } = fixture();
+    const params = { chat_id: '111', video: { source: '/tmp/approval.mp4' }, supports_streaming: true,
+      caption: 'Device playback preview', reply_markup: { inline_keyboard: [[{ text: 'Approve', callback_data: 'approve:one' }]] } };
+    await handler({ method: 'sendVideo', params, source: 'agent-org' });
+    assert.deepEqual(calls, [{ method: 'sendVideo', params }]);
+    await assert.rejects(() => handler({ method: 'sendVideo', params: { ...params, chat_id: '222' } }), /chat not owned/);
+    await assert.rejects(() => handler({ method: 'sendVideo', params: { ...params, video: '/tmp/approval.mp4' } }), /bare file path/);
+  });
 });
 
 describe('createHandleSendOverIpc — chat_id ownership', () => {
