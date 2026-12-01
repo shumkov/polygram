@@ -345,8 +345,8 @@ describe('provider session namespaces', () => {
     assert.notEqual(resolved.existingSessionId, resolved.appServerSessionId);
   });
 
-  test('Codex spawn identity is exactly cwd', () => {
-    assert.deepEqual(CODEX_SPAWN_IDENTITY_FIELDS, ['cwd']);
+  test('Codex spawn identity is exactly agent and cwd', () => {
+    assert.deepEqual(CODEX_SPAWN_IDENTITY_FIELDS, ['agent', 'cwd']);
   });
 
   test('Codex model and effort changes preserve the provider thread', () => {

@@ -444,6 +444,12 @@ function makeFixture(t, scenario = {}) {
     { mode: 0o600 },
   );
   writeFileSync(path.join(fixture.workspace, 'AGENTS.md'), 'Synthetic integration workspace.\n', { mode: 0o600 });
+  mkdirSync(path.join(fixture.workspace, '.claude', 'agents'), { recursive: true, mode: 0o700 });
+  writeFileSync(
+    path.join(fixture.workspace, '.claude', 'agents', 'claude-agent.md'),
+    'You are the synthetic integration agent.\n',
+    { mode: 0o600 },
+  );
   require('node:fs').symlinkSync(path.join(fixture.workspace, 'AGENTS.md'), path.join(fixture.codexHome, 'AGENTS.md'));
   writeScenario(fixture, scenario);
   return fixture;

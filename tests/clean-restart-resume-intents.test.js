@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { freshDb, cleanupDb, insertInbound } = require('./helpers/db-fixture');
-const { open } = require('../lib/db');
+const { open, SCHEMA_VERSION } = require('../lib/db');
 
 const BOT_NAME = 'shumabit';
 const SESSION_KEY = '-100:3';
@@ -141,7 +141,7 @@ describe('clean restart resume intents', () => {
 
     assert.equal(
       migrated.raw.pragma('user_version', { simple: true }),
-      34,
+      SCHEMA_VERSION,
     );
     const auditColumns = migrated.raw
       .prepare('PRAGMA table_info(secret_redactions)')
