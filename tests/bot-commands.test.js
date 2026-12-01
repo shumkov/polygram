@@ -99,10 +99,11 @@ describe('command lists', () => {
     assert.deepEqual(p['chat:-1001'], ['talk', 'stop']);
   });
 
-  test('a bot-level voiceCall reaches every chat except one that turns it off', () => {
-    const p = plan(config({ bot: { voiceCall: true }, chats: { '-1': {}, '-2': { voiceCall: false } } }));
-    assert.deepEqual(p['chat:-1'], ['talk', 'stop']);
+  test('a bot-level or default voiceCall turns /talk on nowhere: only a chat or topic does', () => {
+    const p = plan(config({ bot: { voiceCall: true }, chats: { '-1': {}, '-2': { voiceCall: false }, '-3': { voiceCall: true } } }));
+    assert.equal(p['chat:-1'], null);
     assert.equal(p['chat:-2'], null);
+    assert.deepEqual(p['chat:-3'], ['talk', 'stop']);
   });
 
   test('config keys that are not chat ids get no scope', () => {

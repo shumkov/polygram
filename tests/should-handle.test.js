@@ -117,9 +117,20 @@ describe('shouldHandle — /talk in a mention-gated group', () => {
     assert.equal(sh(msg('-100', '/talk'), chats['-100'], 'bot'), true);
     assert.equal(sh(msg('-200', '/talk', 5), chats['-200'], 'bot'), true);
   });
+  // In a forum where some topics take calls, /talk elsewhere answers that
+  // calls are not on there: the bare command must reach that answer.
+  test('a bare /talk in another topic of a forum with calls reaches the bot', () => {
+    const sh = makeShouldHandle({ chats });
+    assert.equal(sh(msg('-200', '/talk', 6), chats['-200'], 'bot'), true);
+  });
+
+  test('a bot-level voiceCall makes no chat take a bare /talk', () => {
+    const sh = createShouldHandle({ getConfig: () => ({ chats, bot: { voiceCall: true }, defaults: { voiceCall: true } }), getPairings: () => null, getBotName: () => 'bot' });
+    assert.equal(sh(msg('-300', '/talk'), chats['-300'], 'bot'), false);
+  });
+
   test('elsewhere, and for anything else, the mention is still needed', () => {
     const sh = makeShouldHandle({ chats });
-    assert.equal(sh(msg('-200', '/talk', 6), chats['-200'], 'bot'), false);
     assert.equal(sh(msg('-300', '/talk'), chats['-300'], 'bot'), false);
     assert.equal(sh(msg('-100', '/talk to me'), chats['-100'], 'bot'), false);
     assert.equal(sh(msg('-100', '/stop'), chats['-100'], 'bot'), false);

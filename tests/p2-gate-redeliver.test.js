@@ -431,5 +431,8 @@ test('a redelivered /talk is never re-executed where calls are on; elsewhere it 
   assert.equal(fresh.action, 'dispatched');
   const plain = await gate(dmMsg({ chat: { id: 200, type: 'private' }, text: '/talk' }), { tier: 'redelivery' });
   assert.equal(plain.action, 'pass');
+  // A bot-level switch turns calls on nowhere, so there /talk is text too.
+  const botWide = makeGate({ deps: { config: { chats: { '200': { name: 'Y' } }, bot: { voiceCall: true } } } });
+  assert.equal((await botWide.gate(dmMsg({ chat: { id: 200, type: 'private' }, text: '/talk' }), { tier: 'redelivery' })).action, 'pass');
   assert.equal(calls.dispatched.length, 1);
 });

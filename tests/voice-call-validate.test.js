@@ -478,9 +478,16 @@ describe('/talk start link', () => {
     const keyFile = f.config.bot.voiceCallApp.tokenKeyFile;
     const asFlagName = fixture(t, { configOverrides: { voiceCallApp: undefined, voiceCall: { appName: 'talk', tokenKeyFile: keyFile } } });
     refusedWith(() => asFlagName.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_NOT_CONFIGURED');
+    // A call gets a typed message's rights from whoever may write there, so
+    // a bot-wide or default switch would open every group and DM: voiceCall
+    // is read from the topic and the chat only.
     const botWide = fixture(t, { configOverrides: { voiceCall: true } });
-    assert.equal(botWide.service.isEnabled(OFF_CHAT), true);
-    assert.match(botWide.service.createStartLink({ chatId: DM, userId: OPERATOR }).url, /^https:\/\/t\.me\/shumobot\/talk\?startapp=/);
+    assert.equal(botWide.service.isEnabled(OFF_CHAT), false);
+    refusedWith(() => botWide.service.createStartLink({ chatId: OFF_CHAT, userId: 88 }), 'VOICE_CALL_NOT_ENABLED');
+    assert.equal(botWide.service.isEnabled(DM), true, 'a chat\'s own switch still works');
+    const viaDefaults = fixture(t);
+    viaDefaults.config.defaults = { voiceCall: true };
+    assert.equal(viaDefaults.service.isEnabled(OFF_CHAT), false);
   });
 
   describe('voice engine', () => {
