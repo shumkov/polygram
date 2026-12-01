@@ -27,6 +27,7 @@ Only commands polygram itself handles, with English descriptions:
 | `/config`, `/model`, `/effort` | `allowConfigCommands` | config card |
 | `/context`, `/compact`, `/reload` | `allowConfigCommands` | slash commands |
 | `/talk` | `voiceCall` is on for the chat or any of its topics | voice call |
+| `/fallback` | provider fallback enabled, operator (`operatorUserId` / `adminChatId`) only | provider fallback |
 
 Two lists come out of it:
 
@@ -63,6 +64,8 @@ default; in a private chat it is the chat, all private chats, default.
 | `chat`, a private chat with `/talk` | `/talk` + full |
 | `chat`, a group with `/talk` | `/talk` + minimal |
 | `chat_administrators` of a group with `/talk` | `/talk` + full (none when full equals minimal) |
+| `chat`, the operator's DM (when fallback enabled) | optional `/talk` + full + `/fallback` |
+| `chat_member`, the operator in a configured group (when fallback enabled) | optional `/talk` + full + `/fallback` |
 | `chat` / `chat_administrators` of any other configured chat | none |
 
 A group's own chat list outranks `all_chat_administrators`, so a `/talk`
