@@ -30,7 +30,6 @@ test('the npm package ships polygram-talk, its page and the vendored SDK', () =>
     'lib/talk/speakers.js',
     'lib/talk/diarize-openai.js',
     'lib/voice-call/service.js',
-    'lib/voice-call/speakers.js',
     'lib/voice-call/tasks.js',
     'lib/voice-call/transcript.js',
     'lib/voice-call/request-ids.js',
