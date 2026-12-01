@@ -401,7 +401,7 @@ describe('createOpenAIDiarizer', () => {
     d2.close();
   });
 
-  test('serializes requests (1 in-flight + 1 queued latest) and slices multi-speaker references up to 4 enrolled', async () => {
+  test('serializes requests (1 in-flight + 1 queued latest), reports isBusy, and caps references at MAX_ENROLLED = 2', async () => {
     let clock = 1000;
     const waiters = [];
     const seenKnownCounts = [];
@@ -415,14 +415,16 @@ describe('createOpenAIDiarizer', () => {
         });
       },
     });
+    assert.equal(diarizer.isBusy(), false);
     // Queue 3 utterances while #1 is in flight -> #2 is dropped, #3 runs after #1!
     for (let i = 0; i < 3; i += 1) {
       diarizer.feed(voicedPcm(7000, 16000), { rate: 16000, at: clock });
       diarizer.commit();
       clock += 8000;
     }
+    assert.equal(diarizer.isBusy(), true);
     assert.equal(waiters.length, 1);
-    // Multi-speaker response: speaker A [0..2.2] and speaker B [2.2..4.4] -> both slice & enroll cleanly.
+    // Multi-speaker response: speaker A [0..2.2] and speaker B [2.2..4.5] -> both slice & enroll cleanly.
     waiters.shift()([
       { speaker: 'A', text: 'Первая реплика', start: 0.0, end: 2.2 },
       { speaker: 'B', text: 'Вторая реплика', start: 2.2, end: 4.5 },
@@ -432,14 +434,14 @@ describe('createOpenAIDiarizer', () => {
     waiters.shift()([
       { speaker: 'C', text: 'Третий', start: 0.0, end: 2.2 },
       { speaker: 'D', text: 'Четвёртый', start: 2.2, end: 4.5 },
-      { speaker: 'E', text: 'Пятый', start: 4.5, end: 6.8 },
     ]);
     await diarizer.settle(3000);
-    // Feed one more utterance: enrolled count must cap at 4.
+    assert.equal(diarizer.isBusy(), false);
+    // Feed one more utterance: enrolled count must cap at 2 to bound per-request reference billing.
     diarizer.feed(voicedPcm(800, 16000), { rate: 16000, at: clock });
     diarizer.commit();
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(seenKnownCounts.at(-1), 4, 'MAX_ENROLLED caps known_speaker_names[] at 4');
+    assert.equal(seenKnownCounts.at(-1), 2, 'MAX_ENROLLED caps known_speaker_names[] at 2');
     waiters.shift()([{ speaker: 'speaker_0', text: 'Финал', start: 0, end: 0.8 }]);
     await diarizer.settle(3000);
     diarizer.close();

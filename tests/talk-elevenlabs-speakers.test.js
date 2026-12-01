@@ -404,4 +404,62 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     assert.equal(payload.messages[3].content, 'Дина: Это Дина, проверь заказы');
     assert.equal(call.turnSpeakers.get(0), undefined, 'unbound historical turn must not be bound to speaker_1');
   });
+
+  test('corrects ElevenLabs turnSpeakers when delayed diarization labels land after /llm arrived', async (t) => {
+    const upstreamBodies = [];
+    let onUtterance = null;
+    let busy = false;
+    const h = await startServer(t, {
+      diarizerFactory: (opts) => {
+        onUtterance = opts.onUtterance;
+        return {
+          feed: () => {},
+          commit: () => { busy = true; },
+          isBusy: () => busy,
+          settle: async () => ({ settled: true, timedOut: false }),
+          close: () => {},
+        };
+      },
+      llmFetch: async (url, init) => {
+        upstreamBodies.push(JSON.parse(init.body));
+        return sseStream([{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Ок.' }, finish_reason: 'stop' }] }]);
+      },
+    });
+    const started = await h.start();
+    const call = h.talk.registry.peek(CALL_ID);
+    const llmPost = (messages) => h.post('/llm/v1/chat/completions', {
+      elevenlabs_extra_body: { callRef: started.callRef },
+      messages,
+      tools: [],
+    }, { authorization: 'Bearer s3cr3t-talk-llm-token-123456' });
+
+    // Turn 0: caller speaks; /llm fires BEFORE diarizer finishes -> later labels land as speaker_0.
+    await llmPost([{ role: 'user', content: 'Привет' }]);
+    busy = false;
+    onUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    assert.equal(call.turnSpeakers.get(0), 'speaker_0');
+
+    // Turn 1: companion speaks; /llm fires BEFORE diarizer finishes (~2.5 s lag).
+    // Turn 1 must NOT be permanently stamped with stale speaker_0; once speaker_1 lands, turn 1 is corrected!
+    await llmPost([
+      { role: 'user', content: 'Привет' },
+      { role: 'assistant', content: 'Ок.' },
+      { role: 'user', content: 'Это Дина, сколько заказов?' },
+    ]);
+    busy = false;
+    onUtterance([{ speakerId: 'speaker_1', text: 'Это Дина, сколько заказов?', durationSec: 2.0 }]);
+    assert.equal(call.turnSpeakers.get(1), 'speaker_1', 'delayed diarization must backfill the real speaker for turn 1');
+
+    // Turn 2: subsequent LLM history and transcript show Дина on turn 1, not stale Ivan.
+    await llmPost([
+      { role: 'user', content: 'Привет' },
+      { role: 'assistant', content: 'Ок.' },
+      { role: 'user', content: 'Это Дина, сколько заказов?' },
+      { role: 'assistant', content: 'Ок.' },
+      { role: 'user', content: 'Спасибо' },
+    ]);
+    assert.equal(upstreamBodies[2].messages[1].content, 'Ivan: Привет');
+    assert.equal(upstreamBodies[2].messages[3].content, 'Дина: Это Дина, сколько заказов?');
+    assert.match(renderTranscript(call), /Ivan: Привет\nShumabit: Ок\.\nДина: Это Дина, сколько заказов\?/);
+  });
 });
