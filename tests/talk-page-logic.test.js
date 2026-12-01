@@ -407,7 +407,7 @@ describe('page files', () => {
     assert.equal(L.endedMessage({ status: 404, reason: 'time-limit' }), 'Call ended: the call time here is used up.');
     assert.equal(L.endedMessage({ status: 404, code: 'unknown-call' }), 'The call has ended.');
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 'ten' }), 'The call has ended.');
-    assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);
+    assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion, name_speaker: \(\) => 'Noted\.' \}/);
     assert.match(app, /connectionType: 'webrtc'/);
   });
 });

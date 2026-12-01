@@ -33,6 +33,7 @@
  *                                     sessions a stop left open are closed at the next start
  *   POLYGRAM_TALK_OPENAI_BACKEND_MODEL  default gpt-6-luna: the Responses model GPT-Live
  *                                     delegates ask_agent to
+ *   POLYGRAM_TALK_DIARIZER            default auto: speaker diarization ("auto", "openai", "off")
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
  *
  * The talker prompt is `prompt.prompt` of voice-call/agent.json, the text the
@@ -54,6 +55,8 @@ const { createStubTasks } = require('../lib/talk/stub-tasks');
 const { loadPersona } = require('../lib/talk/persona');
 const { createTalkServer } = require('../lib/talk/server');
 const { createOpenAIEngine } = require('../lib/talk/openai-engine');
+const { readOpenAIKey } = require('../lib/talk/openai-live');
+const { createOpenAIDiarizer } = require('../lib/talk/diarize-openai');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8790;
@@ -96,8 +99,11 @@ function readSettings(env) {
   if (openaiKeyFile && !path.isAbsolute(openaiKeyFile)) fail('POLYGRAM_TALK_OPENAI_KEY_FILE must be an absolute path');
   const openaiBackendModel = env.POLYGRAM_TALK_OPENAI_BACKEND_MODEL || undefined;
   if (openaiBackendModel && !MODEL_SHAPE.test(openaiBackendModel)) fail('POLYGRAM_TALK_OPENAI_BACKEND_MODEL is not a model name');
+  const diarizer = env.POLYGRAM_TALK_DIARIZER || 'auto';
+  if (!['auto', 'openai', 'off'].includes(diarizer)) fail('POLYGRAM_TALK_DIARIZER must be auto, openai, or off');
+  if (diarizer === 'openai' && !openaiKeyFile) fail('POLYGRAM_TALK_DIARIZER=openai requires POLYGRAM_TALK_OPENAI_KEY_FILE');
   return {
-    botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model, stateDir, openaiKeyFile, openaiBackendModel,
+    botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model, stateDir, openaiKeyFile, openaiBackendModel, diarizer,
   };
 }
 
@@ -140,6 +146,13 @@ function main() {
     // at the next start, and bills until OpenAI ends it.
     if (!settings.stateDir) console.error('[talk] warning: GPT-Live sessions need POLYGRAM_TALK_STATE_DIR (or systemd StateDirectory=) to be closed after a restart');
   }
+  const diarizerOn = settings.diarizer !== 'off' && Boolean(settings.openaiKeyFile);
+  const diarizerFactory = diarizerOn ? ({ call, onUtterance, onError }) => createOpenAIDiarizer({
+    getKey: () => readOpenAIKey(settings.openaiKeyFile),
+    onUtterance,
+    onError,
+    ref: typeof call?.callId === 'string' ? call.callId.slice(0, 6) : '-',
+  }) : null;
   const { server, shutdown } = createTalkServer({
     staticDir: STATIC_DIR,
     daemon: createDaemonClient({ botName: settings.botName }),
@@ -148,6 +161,7 @@ function main() {
     persona: settings.persona,
     llm,
     openai,
+    diarizerFactory,
     stateDir: settings.stateDir ? path.join(settings.stateDir, 'handovers') : null,
   });
   server.on('error', (err) => fail(`listen failed: ${err.code || err.message}`));
@@ -155,7 +169,7 @@ function main() {
     const shown = net.isIPv6(settings.host) ? `[${settings.host}]` : settings.host;
     console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}`
       + `${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''} llm=${llm ? 'on' : 'off'}`
-      + ` openai=${openai ? 'on' : 'off'}`);
+      + ` openai=${openai ? 'on' : 'off'} diarizer=${diarizerOn ? 'openai' : 'off'}`);
   });
   let stopping = false;
   // Open calls end and their transcripts go to the daemon before exit.

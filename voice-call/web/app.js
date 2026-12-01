@@ -108,7 +108,7 @@
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
     // The call's engine, and on GPT-Live the tasks the service handed over
     // (the page polls their list) and the caller's voice turn tracker.
-    engine: null, serverTasks: [], tasksTimer: null, voice: null,
+    engine: null, serverTasks: [], tasksTimer: null, voice: null, micRelay: null,
     // GPT-Live: the abort for a start in progress, and a reply waiting for a tap.
     abort: null, audioBlocked: false,
     // What the talker last showed with show_emotion, when it last spoke, and
@@ -527,7 +527,7 @@
         customLlmExtraBody: { callRef: started.callRef },
         useWakeLock: true,
         workletPaths: { rawAudioProcessor: worklet('rawAudioProcessor'), audioConcatProcessor: worklet('audioConcatProcessor') },
-        clientTools: { ask_agent: askAgent, show_emotion: showEmotion },
+        clientTools: { ask_agent: askAgent, show_emotion: showEmotion, name_speaker: () => 'Noted.' },
         onConnect: goLive,
         onDisconnect,
         onError: (message) => { if (mine() && s.phase !== 'live') notice(String(message || 'Voice connection failed.')); },
@@ -555,6 +555,15 @@
     if (!gptLive) stopStream(mic);
     if (!mine()) { conversation.endSession().catch(() => {}); return; }
     s.conversation = conversation;
+    // ElevenLabs: relay mic audio to the talk service for speaker separation.
+    if (!gptLive && window.TalkMicRelay && typeof window.TalkMicRelay.start === 'function') {
+      s.micRelay = window.TalkMicRelay.start({
+        conversation,
+        callId: started.callId,
+        isTalkerSpeaking: () => s.mode === 'speaking',
+        sendChunk: (payload) => api('api/call/audio', payload),
+      });
+    }
     // GPT-Live goes live when media flows (its onConnect).
     if (!gptLive) goLive();
   }
@@ -566,8 +575,11 @@
     s.attempt += 1;
     const callId = s.callId;
     const conversation = s.conversation;
+    const micRelay = s.micRelay;
     s.conversation = null;
+    s.micRelay = null;
     s.callId = null;
+    if (micRelay) { try { micRelay.stop(); } catch (e) {} }
     if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
     if (s.tasksTimer) { clearTimeout(s.tasksTimer); s.tasksTimer = null; }
     if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
@@ -621,6 +633,7 @@
   // A GPT-Live reply the WebView would not play before a tap: any tap on
   // the screen plays it.
   document.addEventListener('click', () => {
+    if (s.micRelay && s.micRelay.resume) s.micRelay.resume();
     if (!s.audioBlocked || !s.conversation || !s.conversation.resumeAudio) return;
     const attempt = s.attempt;
     s.conversation.resumeAudio().then((playing) => {
@@ -630,7 +643,11 @@
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;
-    s.conversation.setMicMuted(s.muted);
+    const muted = s.muted;
+    const attempt = s.attempt;
+    Promise.resolve(s.conversation.setMicMuted(muted)).then(() => {
+      if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(muted);
+    }).catch(() => {});
     render();
   });
   el.captions.addEventListener('click', () => {
