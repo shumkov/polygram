@@ -418,6 +418,8 @@ describe('real tasks through the daemon', () => {
     await h.post('/api/task', { callId: CALL_ID, task: 'Count the orders', confirmedByVoice: 'yes' });
     assert.equal(h.calls.submit[0].confirmedByVoice, true);
     assert.equal(h.calls.submit[1].confirmedByVoice, undefined);
+    // The log shows whether read-backs reach the daemon, never the text.
+    assert.deepEqual(h.logs.filter((l) => /\btask ref=.* submitted/.test(l)).map((l) => /confirmed=(\d)/.exec(l)?.[1]), ['1', '0']);
   });
 
   test('a call ends when the time the daemon gave it is up, and the page is told why', async (t) => {

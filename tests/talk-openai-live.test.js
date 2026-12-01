@@ -78,6 +78,11 @@ describe('the session configuration', () => {
     assert.match(prompts.instructions, /repeat it back in one short sentence and ask whether that is right/);
     assert.match(prompts.instructions, /Only after a clear yes delegate it/);
     assert.match(prompts.backendInstructions, /confirmed_by_voice true only when the conversation shows the request read back to the caller and their clear yes/);
+    // gpt-6-luna runs without reasoning: it must not guess a read-back from
+    // the kind of request.
+    assert.match(prompts.backendInstructions, /Never infer it from the kind of request: if the conversation does not show the read-back sentence and the caller's yes right after it, set false\./);
+    assert.doesNotMatch(prompts.backendInstructions, /is read back before it is delegated/);
+    assert.match(prompts.instructions, /A result that asks the caller to confirm a step, followed by their clear yes, counts as the read-back/);
     const tool = prompts.askAgentTool;
     // A strict function lists every property as required.
     assert.deepEqual(tool.parameters.required, ['task', 'confirmed_by_voice']);

@@ -50,6 +50,7 @@ describe('the job framing', () => {
       assert.match(task, /the same rules as a message they typed here/);
       assert.match(task, /confirmed_by_voice="true", the voice assistant read this request back to the caller and they said yes: it counts as the same request typed by them/);
       assert.match(task, /Without it, an outward-facing step \(a message to a customer or partner, publishing\), a paid or a destructive one was not confirmed/);
+      assert.match(task, /The confirmation covers only what the request says/);
       // The trusted paragraph names no one: a caller's name is theirs to
       // choose, so it stays in the escaped header.
       assert.ok(!/Ivan|Dina/.test(task));

@@ -196,6 +196,9 @@ describe('voice-call/agent.json', () => {
     assert.match(prompt, /repeat it back in one short sentence and ask whether that is right/);
     assert.match(prompt, /Only after a clear yes call ask_agent, with confirmed_by_voice true/);
     assert.match(prompt, /never act on a guess/);
+    // The agent's own question, relayed as a result, and the caller's yes
+    // are a read-back too: no second one.
+    assert.match(prompt, /A result that asks the caller to confirm a step, followed by their clear yes, counts as the read-back: hand that step over with every detail and confirmed_by_voice true\./);
     assert.doesNotMatch(prompt, /A yes said in this call is not that confirmation/);
   });
 
