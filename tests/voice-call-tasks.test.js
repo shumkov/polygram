@@ -44,7 +44,7 @@ function baseConfig(keyFile) {
   };
 }
 
-function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }), start = false } = {}) {
+function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }), start = false, getChatMember = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-call-tasks-'));
   const keyFile = path.join(dir, 'voice-call.key');
   const config = baseConfig(keyFile);
@@ -55,7 +55,7 @@ function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }
   const resolveBackend = ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId });
   let jobs = null;
   const service = createVoiceCallService({
-    config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot',
+    config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot', getChatMember,
     getJobs: () => jobs, now: () => clock, logEvent: (kind, detail) => events.push({ kind, detail }),
     logger: { warn() {}, error() {}, log() {} },
   });
@@ -72,8 +72,12 @@ function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }
   if (start) jobs.start();
   t.after(() => { jobs.stop(); cleanupDb(dbPath, db); fs.rmSync(dir, { recursive: true, force: true }); });
   const open = (chatId = DM, threadId = null) => {
-    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, userId: OPERATOR, now: clock }).token;
-    const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: OPERATOR, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
+    // A private chat's own person calls there; in a group the operator, who
+    // just sent /talk there (which proves membership).
+    const userId = /^[1-9]/.test(String(chatId)) ? Number(chatId) : OPERATOR;
+    if (userId === OPERATOR && String(chatId) !== DM) service.createStartLink({ chatId, threadId, userId });
+    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, userId, now: clock }).token;
+    const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: userId, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
     return service.validate({ initData, startToken }).callId;
   };
   const jobOf = (callId, n, routeId = `session:${DM}`) => db.raw.prepare('SELECT * FROM external_jobs WHERE route_id=? AND request_id=?').get(routeId, `voice-call:${callKeyOf(callId)}:${n}`);
@@ -101,6 +105,19 @@ describe('call_submit', () => {
     assert.equal(f.db.getVoiceCall(callKeyOf(callId)).task_count, 1);
     assert.ok(f.db.getVoiceCallTask(callKeyOf(callId), 1));
     assert.ok(!JSON.stringify(f.events).includes(callId), 'events carry the call key only');
+  });
+
+  // A typed message stops when its sender leaves the group; a call's next
+  // task stops too.
+  test('a group caller who has left is refused their next task; the call\'s own chat is checked, not the DM', async (t) => {
+    const answers = [{ status: 'left' }];
+    const f = fixture(t, { getChatMember: async () => answers.shift() });
+    const callId = f.open(FORUM, '24');
+    assert.equal(f.service.submit({ callId, taskId: 't1', task: 'Check the playlist' }).taskId, 't1');
+    f.setNow(NOW + 2 * 60_000);
+    await f.service.prepare({ callId });
+    assert.throws(() => f.service.submit({ callId, taskId: 't2', task: 'Add a song' }), (err) => err.code === 'VOICE_CALL_NOT_MEMBER');
+    assert.equal(f.jobOf(callId, 2, `session:${FORUM}:24`), undefined);
   });
 
   test('a call in a second private chat sends its tasks to that chat\'s session', (t) => {

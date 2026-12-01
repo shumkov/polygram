@@ -1,9 +1,9 @@
 'use strict';
 
-// /talk is the operator's way into a live voice call. Where voiceCall is off
-// it must not exist (the text reaches the agent as before); where it is on,
-// only the operator gets a link, and the link opens a call for exactly the
-// chat or topic /talk was typed in.
+// /talk is the way into a live voice call. Where voiceCall is off it must not
+// exist (the text reaches the agent as before); where it is on, whoever sent
+// it gets a link of their own, which opens a call for exactly the chat or
+// topic /talk was typed in.
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -70,17 +70,11 @@ describe('/talk', () => {
     assert.equal(target.threadId, null);
   });
 
-  test('in a group topic, even with voiceCall on, /talk says calls are for a private chat and gives no link', async (t) => {
-    // No tool-level gate covers a call's tasks yet (#173).
+  test('in a group topic with voiceCall on, any member gets a link that only they can use', async (t) => {
     const h = harness(t);
-    assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '24' }), true);
-    assert.deepEqual(h.replies.map((r) => [r.text, r.meta]), [['Voice calls work only in a private chat with the bot for now', undefined]]);
-  });
-
-  test('someone other than the operator is told so and gets no link', async (t) => {
-    const h = harness(t);
-    assert.equal(await h.run('/talk', { userId: 43 }), true);
-    assert.deepEqual(h.replies.map((r) => [r.text, r.meta]), [['Voice calls are only for the bot operator', undefined]]);
+    assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 43 }), true);
+    const target = verifyStartToken(new URL(buttonUrl(h.replies[0])).searchParams.get('startapp'), { key: loadOrCreateKey(h.keyFile) });
+    assert.deepEqual([target.chatId, target.threadId, target.userId], [FORUM, '24', '43']);
   });
 
   test('a voiceCall chat that cannot take calls says why', async (t) => {
@@ -109,7 +103,7 @@ describe('/talk', () => {
     assert.deepEqual(h.replies, []);
   });
 
-  test('/talk works without allowConfigCommands: it has its own operator gate', async (t) => {
+  test('/talk works without allowConfigCommands', async (t) => {
     const h = harness(t, { botOverrides: { allowConfigCommands: false } });
     assert.equal(await h.run('/talk'), true);
     assert.ok(buttonUrl(h.replies[0]).startsWith('https://t.me/shumobot/talk?startapp='));

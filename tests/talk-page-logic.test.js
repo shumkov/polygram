@@ -97,7 +97,7 @@ describe('captions and results', () => {
     const start = server.slice(server.indexOf('async function callStart('), server.indexOf('function callEnd('));
     const codes = new Set([...Object.values(START_REFUSALS), ...[...start.matchAll(/error: '([a-z-]+)'/g)].map((m) => m[1])]);
     codes.delete('bad-request'); // the page never sends one
-    assert.deepEqual([...codes].sort(), ['busy', 'daemon-unavailable', 'expired', 'invalid', 'not-allowed', 'unavailable', 'voice-unavailable']);
+    assert.deepEqual([...codes].sort(), ['busy', 'daemon-unavailable', 'expired', 'invalid', 'not-member', 'unavailable', 'voice-unavailable', 'wrong-user']);
     for (const code of codes) assert.notEqual(L.startErrorMessage(code), L.startErrorMessage('http-500'), code);
   });
 });

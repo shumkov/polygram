@@ -313,7 +313,8 @@
   const START_ERRORS = {
     expired: 'This link has expired. Send /talk in the chat again.',
     invalid: 'Open the call from the /talk link in Telegram.',
-    'not-allowed': 'Voice calls are only for the bot owner.',
+    'wrong-user': 'This link is for whoever sent /talk. Send /talk in the chat to get your own.',
+    'not-member': 'Could not confirm you are in this group. Send /talk there again.',
     unavailable: 'Voice calls are not available in this chat.',
     'voice-unavailable': 'The voice service is unavailable right now. Try again later.',
     'daemon-unavailable': 'Shumabit is restarting. Try again in a moment.',

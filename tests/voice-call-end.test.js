@@ -75,9 +75,13 @@ function fixture(t, { send } = {}) {
     },
   });
   t.after(() => { cleanupDb(dbPath, db); fs.rmSync(dir, { recursive: true, force: true }); });
+  // A private chat's own person calls there; in a group the operator, who
+  // just sent /talk there (which proves membership).
   const link = (chatId = DM, threadId = null) => {
-    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, userId: OPERATOR, now: clock }).token;
-    const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: OPERATOR, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
+    const userId = /^[1-9]/.test(String(chatId)) ? Number(chatId) : OPERATOR;
+    if (userId === OPERATOR && String(chatId) !== DM) service.createStartLink({ chatId, threadId, userId });
+    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, userId, now: clock }).token;
+    const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: userId, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
     return { initData, startToken };
   };
   const open = (chatId, threadId) => service.validate(link(chatId, threadId)).callId;
