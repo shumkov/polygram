@@ -394,6 +394,23 @@ describe('real tasks through the daemon', () => {
     assert.equal(h.calls.end.length, 0, 'no live call was ended for it');
   });
 
+  test('two starts at once cannot both take the last place: one is refused, no live call is dropped', async (t) => {
+    let n = 0;
+    const ids = ['AbCdEfGhIjKlMnOpQrStUv', 'BbCdEfGhIjKlMnOpQrStUv', 'CbCdEfGhIjKlMnOpQrStUv'];
+    const h = await harness(t, {
+      maxCalls: 2,
+      validateCall: async () => {
+        const callId = ids[n++];
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { callId, chatLabel: 'x', callerName: 'x', context: '', superseded: [] };
+      },
+    });
+    assert.equal((await h.start('10.0.0.1')).status, 200);
+    const both = await Promise.all([h.start('10.0.0.2'), h.start('10.0.0.3')]);
+    assert.deepEqual(both.map((r) => r.status).sort(), [200, 503]);
+    assert.equal(h.calls.end.length, 0, 'the first call is still live');
+  });
+
   test('a task the caller confirmed after a read-back reaches the daemon marked so; nothing else is', async (t) => {
     const h = await harness(t, { stub: false });
     await h.start();
