@@ -61,10 +61,13 @@ describe('voice call membership', () => {
     assert.equal(h.membership.state(GROUP, DINA), 'non-member');
   });
 
-  test('statuses that can post count as members; restricted counts only while still a member', async () => {
+  // A call stops when typing stops: a member an admin muted cannot post.
+  test('statuses that can post count as members; restricted counts only while still a member who may post', async () => {
     for (const [answer, expected] of [
       [{ status: 'member' }, 'member'], [{ status: 'administrator' }, 'member'], [{ status: 'creator' }, 'member'],
       [{ status: 'restricted', is_member: true }, 'member'], [{ status: 'restricted', is_member: false }, 'non-member'],
+      [{ status: 'restricted', is_member: true, can_send_messages: false }, 'non-member'],
+      [{ status: 'restricted', is_member: true, can_send_messages: true }, 'member'],
       [{ status: 'kicked' }, 'non-member'], [{ status: 'left' }, 'non-member'],
     ]) {
       const h = harness({ answers: [answer] });
@@ -79,10 +82,25 @@ describe('voice call membership', () => {
     h.advance(FRESH_MS + 1);
     await h.membership.refresh(GROUP, DINA);
     assert.equal(h.membership.state(GROUP, DINA), 'member');
+    h.advance(FRESH_MS + 1);
     await h.membership.refresh(GROUP, DINA);
     assert.equal(h.membership.state(GROUP, DINA), 'member');
-    h.advance(VALID_MS);
+    h.advance(VALID_MS - FRESH_MS);
     assert.equal(h.membership.state(GROUP, DINA), 'unknown');
+  });
+
+  // During a Telegram outage every task would otherwise wait out its own
+  // lookup.
+  test('after a failed lookup the next refresh within a minute does not ask again', async () => {
+    const h = harness({ answers: [new Error('Telegram down'), { status: 'member' }] });
+    h.membership.note(GROUP, DINA);
+    h.advance(FRESH_MS + 1);
+    await h.membership.refresh(GROUP, DINA);
+    await h.membership.refresh(GROUP, DINA);
+    assert.equal(h.lookups.length, 1);
+    h.advance(FRESH_MS + 1);
+    await h.membership.refresh(GROUP, DINA);
+    assert.equal(h.lookups.length, 2);
   });
 
   test('concurrent refreshes share one lookup', async () => {
