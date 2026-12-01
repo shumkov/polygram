@@ -254,7 +254,7 @@ describe('daemon speaker resolution and knownSpeakers scoping', () => {
 });
 
 describe('rights matrix across tasks, dispatch, history-scope and voice framing', () => {
-  test('group call: named verified companion gets own user_id, confirmed_by_voice, mailbox noteCallSend, and narrowed history', async (t) => {
+  test('group call: named verified companion gets own user_id, mailbox noteCallSend, narrowed history, and NEVER confirmed_by_voice', async (t) => {
     const noted = [];
     const mailbox = {
       enabled: true,
@@ -294,7 +294,8 @@ describe('rights matrix across tasks, dispatch, history-scope and voice framing'
     const job = f.dispatched[0];
     assert.match(job.inputBlock, new RegExp(`user="Dina" user_id="${DINA_ID}"`));
     assert.match(job.inputBlock, /via="voice-call"/);
-    assert.match(job.inputBlock, /confirmed_by_voice="true"/);
+    assert.ok(!job.inputBlock.includes('confirmed_by_voice'), 'named companion must NEVER receive confirmed_by_voice');
+    assert.ok(!job.voice.includes('confirmed_by_voice="true"'));
     assert.match(job.inputBlock, new RegExp(`call_caller="Ivan" call_caller_id="${IVAN_ID}"`));
     assert.match(job.inputBlock, /speaker_via="voice"/);
     assert.ok(!job.inputBlock.includes('speaker_unverified'));
@@ -311,6 +312,59 @@ describe('rights matrix across tasks, dispatch, history-scope and voice framing'
     assert.equal(sanitized.detail.speaker_kind, 'named');
     assert.equal(sanitized.detail.speaker_verified, true);
     assert.equal(sanitized.droppedCount, 0);
+  });
+
+  test('end-to-end group task: caller claiming another member stays caller, and companion impostor never gets confirmed_by_voice', async (t) => {
+    const { createSpeakerTracker } = require('../lib/talk/speakers');
+    const BOB_ID = 999;
+    const noted = [];
+    const mailbox = {
+      enabled: true,
+      instructions: () => '',
+      noteCallSend: (job, { callerId }) => noted.push(['mailbox-call', callerId]),
+      noteJobSend: () => noted.push(['mailbox-job']),
+    };
+    const f = fixture(t, { mailbox, getChatMember: async () => ({ status: 'member' }) });
+    recordMsg(f.db, { chatId: FORUM, userId: IVAN_ID, user: 'Ivan', ts: NOW - 30_000 });
+    recordMsg(f.db, { chatId: FORUM, userId: BOB_ID, user: 'Bob', ts: NOW - 20_000 });
+    const started = f.open(FORUM, '1306', { firstName: 'Bob', caller: BOB_ID });
+    const tracker = createSpeakerTracker({ callerName: 'Bob', knownSpeakers: started.knownSpeakers });
+
+    // 1. Caller Bob speaks alone and claims to be Ivan -> tracker refuses to rebind caller!
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет, это Иван, отправь прайс', durationSec: 2.0 }]);
+    tracker.nameSpeaker('Ivan');
+    const spk1 = tracker.taskSpeaker();
+    assert.deepEqual(spk1, { kind: 'caller' });
+    f.service.submit({
+      callId: started.callId,
+      taskId: 't1',
+      task: 'Send price list to customer',
+      confirmedByVoice: true,
+      speaker: spk1,
+    });
+    await f.jobs.tick();
+    assert.match(f.dispatched[0].inputBlock, new RegExp(`user="Bob" user_id="${BOB_ID}"`));
+    assert.ok(!f.dispatched[0].inputBlock.includes(`user_id="${IVAN_ID}"`));
+    assert.deepEqual(noted[0], ['mailbox-call', String(BOB_ID)]);
+
+    // 2. A second voice in Bob's call claims to be Ivan and attempts confirmedByVoice: true ->
+    // daemon NEVER sets confirmed_by_voice for any non-caller!
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Иван', durationSec: 1.5 }]);
+    const spk2 = tracker.taskSpeaker();
+    assert.deepEqual(spk2, { kind: 'named', name: 'Иван' });
+    await f.service.prepare({ callId: started.callId, speaker: spk2 });
+    f.service.submit({
+      callId: started.callId,
+      taskId: 't2',
+      task: 'Wire transfer 1000 USD',
+      confirmedByVoice: true,
+      speaker: spk2,
+    });
+    await new Promise((r) => setImmediate(r));
+    await f.jobs.tick();
+    assert.match(f.dispatched[1].inputBlock, new RegExp(`user="Ivan" user_id="${IVAN_ID}"`));
+    assert.ok(!f.dispatched[1].inputBlock.includes('confirmed_by_voice'), 'non-caller must NEVER get confirmed_by_voice');
+    assert.ok(!f.dispatched[1].voice.includes('confirmed_by_voice="true"'));
   });
 
   test('private DM: resolved companion gets own user_id, stripped confirmed_by_voice, mailbox noteJobSend, and narrowed history', async (t) => {

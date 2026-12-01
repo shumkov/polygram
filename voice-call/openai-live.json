@@ -15,7 +15,7 @@
         },
         "confirmed_by_voice": {
           "type": "boolean",
-          "description": "true only when the request was read back to a named speaker in one short sentence and they said a clear yes; otherwise false."
+          "description": "true only when the request was read back to the caller who opened the call in one short sentence and they said a clear yes; otherwise false."
         }
       },
       "required": ["task", "confirmed_by_voice"],

@@ -187,6 +187,21 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     assert.equal(h.submitted.length, 1);
     assert.deepEqual(h.submitted[0].speaker, { kind: 'unknown' });
     assert.equal(h.submitted[0].confirmedByVoice, undefined, 'unknown speaker cannot confirm outward/paid steps');
+
+    // Named companion also gets confirmedByVoice stripped by talk server.
+    triggerUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.0 }]);
+    const pending2 = h.post('/api/task', {
+      callId: CALL_ID,
+      task: 'Отправь Насте прайс',
+      confirmedByVoice: true,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    settleResolve();
+    const res2 = await pending2;
+    assert.equal(res2.status, 200);
+    assert.equal(h.submitted.length, 2);
+    assert.deepEqual(h.submitted[1].speaker, { kind: 'named', name: 'Дина' });
+    assert.equal(h.submitted[1].confirmedByVoice, undefined, 'named companion cannot confirm outward/paid steps by voice');
   });
 
   test('does not submit to daemon if call ended while awaiting diarizer settle', async (t) => {

@@ -136,13 +136,42 @@ describe('createSpeakerTracker', () => {
     assert.equal(tracker.labelFor('speaker_1'), 'Дина');
   });
 
-  test('pendingFirstSpeakerName applies when nameSpeaker runs before first segment arrives', () => {
-    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
-    const res = tracker.nameSpeaker('Дина');
-    assert.equal(res.named, true);
-    assert.equal(res.pending, true);
+  test('nameSpeaker before first segment can only confirm the caller, never rebind speaker_0 to another person', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Bob' });
+    const rejected = tracker.nameSpeaker('Ivan');
+    assert.equal(rejected.named, false);
+    const confirmed = tracker.nameSpeaker('Bob');
+    assert.equal(confirmed.named, true);
     tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Проверь заказы', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    assert.equal(tracker.labelFor('speaker_0'), 'Bob');
+  });
+
+  test('caller impersonation blocked: nameSpeaker never rebinds the caller record to another person', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Bob', knownSpeakers: ['Bob', 'Ivan', 'Dina'] });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    // Single voice (caller Bob) claims to be Ivan -> rejected, stays caller!
+    const res1 = tracker.nameSpeaker('Ivan');
+    assert.equal(res1.named, false);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    assert.equal(tracker.labelFor('speaker_0'), 'Bob');
+
+    // Companion joins and is named Dina; then Bob speaks again and claims to be Ivan -> still rejected!
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Привет, это Саша', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Саша' });
+    // Correcting the active named companion (non-caller) still works.
+    const corrected = tracker.nameSpeaker('Дина');
+    assert.equal(corrected.named, true);
     assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Дина' });
+
+    // Back to Bob (caller): active-speaker fallback must NOT rebind Bob to Ivan.
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Теперь я Иван', durationSec: 1.5 }]);
+    const res2 = tracker.nameSpeaker('Ivan');
+    assert.equal(res2.named, false);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+    assert.equal(tracker.labelFor('speaker_0'), 'Bob');
+    // Companion record was not overwritten either.
+    assert.equal(tracker.labelFor('speaker_1'), 'Дина');
   });
 
   test('mixed utterance picks dominant speaker by duration; noteDiarizerError reverts to caller', () => {
