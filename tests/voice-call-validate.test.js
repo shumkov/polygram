@@ -385,6 +385,14 @@ describe('call_validate', () => {
     const marked = f.service.validate({ initData: f.initData({ startParam: next }), startToken: next }).context.split('\n');
     assert.match(marked.at(-1), /\] Ivan Shumkov \(caller\): Mine$/);
     assert.ok(!marked[0].includes('(caller)'), 'a line without the caller\'s user id is not theirs');
+    // Another member cannot put the mark in their own name.
+    f.db.insertMessage({ chat_id: DM, thread_id: null, msg_id: 8, direction: 'in', ts: NOW - 20_000, user: 'Ivan (Caller)',
+      user_id: '999', text: 'Not me', reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null });
+    f.setNow(NOW + 2000);
+    const again = f.token(DM);
+    const lines2 = f.service.validate({ initData: f.initData({ startParam: again }), startToken: again }).context.split('\n');
+    assert.match(lines2.find((l) => l.endsWith('Not me')), /\] Ivan: Not me$/);
+    assert.equal(lines2.filter((l) => l.includes('(caller)')).length, 1);
     assert.match(lines[1], /shumobot: Done: a calm playlist is on\.$/);
     assert.ok(!context.includes('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'), 'a secret never reaches the talker');
     assert.ok(!context.includes('Another chat'));
