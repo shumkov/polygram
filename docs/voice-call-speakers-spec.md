@@ -119,13 +119,14 @@ ElevenLabs Agents:
 Shared by both engines:
 
 - **Name sanitization (`cleanSpeakerName`):** 1–3 words, ≤ 40 chars, Unicode letters plus space/hyphen/apostrophe only (`/^\p{L}[\p{L}\p{M}' -]{0,39}$/u` after collapsing whitespace and stripping stress marks), rejecting generic placeholders (`unknown`, `guest`, `user`, `caller`, `speaker`, `неизвестный`, `гость`, `пользователь`, including multi-word combinations like `"Unknown speaker"`).
-- **Records:** `id → { id, kind: 'caller' | 'named' | 'unknown', name, segments, words, firstSeenAt, lastSeenAt, prompted }`.
-- **Single-caller invariant & anti-impersonation:** At most **one** record has `kind: 'caller'`. The first speaker ID to produce a non-empty segment always defaults to `kind: 'caller'`, `name: call.callerName`. `nameSpeaker` can **never** rebind a `kind: 'caller'` record to another person (preventing caller impersonation when only one voice is present); before the first segment arrives, only confirming `call.callerName` is accepted. If a *second* speaker ID is explicitly named as `call.callerName`, any previous `caller` record is immediately demoted to `kind: 'unknown'` (`prompted: false`).
+- **Records:** `id → { id, kind: 'caller' | 'claimedCaller' | 'named' | 'unknown', name, segments, words, firstSeenAt, lastSeenAt, prompted }`.
+- **Single-caller invariant & anti-impersonation:** Being the caller is **never** established by speech. The caller slot belongs exclusively to the voice the call starts with (`speaker_0`, `kind: 'caller'`, `name: call.callerName`). `nameSpeaker` can **never** rebind a `kind: 'caller'` record to another person, and before the first segment arrives only confirming `call.callerName` is accepted. If a *second* voice claims the caller's name (via intro fallback or `nameSpeaker`), it is marked `kind: 'claimedCaller'` (NOT `'caller'`), `taskSpeaker()` returns `{ kind: 'caller', claimed: true }`, and the real caller (`speaker_0`) is **never** demoted.
 - **Persistence rule (gates ONLY the "who's that?" prompt):** A non-caller `unknown` speaker becomes persistent at **≥ 2 segments OR ≥ 6 words within 20 s**. When it crosses persistence and `!record.prompted`, mark `record.prompted = true`, set `awaitingNameFor = id`, and fire `onNewSpeaker({ speakerId: id })` **once** for that ID.
 - **Active speaker & `taskSpeaker()`:**
   - Each diarized utterance updates `activeSpeakerId` to the segment with the **most voiced duration** (tie-break: most words, then latest segment) so a 1-word backchannel (`"ага"`) after a companion's full question does not steal attribution, while a standalone `"да"` confirmation still attributes to whoever said it.
   - `taskSpeaker()` returns:
     - `{ kind: 'caller' }` when no diarized segment has arrived yet, diarizer erred/skipped/timed out (`noteDiarizerError()`), or `activeSpeakerId`'s record is `kind: 'caller'`;
+    - `{ kind: 'caller', claimed: true }` when `activeSpeakerId`'s record is `kind: 'claimedCaller'`;
     - `{ kind: 'named', name: record.name }` when `activeSpeakerId`'s record is `kind: 'named'`;
     - `{ kind: 'unknown' }` immediately for **any** `unknown` non-caller `activeSpeakerId` (persistence never relaxes the unknown-speaker restriction).
 - **Naming (`nameSpeaker(rawName, { previousName, targetId } = {})`):**
@@ -137,7 +138,7 @@ Shared by both engines:
     4. Newest `unknown` speaker;
     5. `activeSpeakerId` **only if its record is non-caller** (`kind !== 'caller'`, e.g. correcting a companion's misheard name);
     6. Never falls back to a `caller` record and never pre-rebinds `speaker_0` to another person before any segment arrives.
-  - If `rawName` matches `call.callerName` (case-insensitive / Cyrillic↔Latin normalized), binds `kind: 'caller'` and demotes any other `caller` record; otherwise `kind: 'named', name: rawName` (refused if target is `kind: 'caller'`). Clears `awaitingNameFor` if matched and calls `onSpeakerNamed({ speakerId, kind, name })`.
+  - If target is `kind: 'caller'`: only confirming `call.callerName` is accepted (any other name is refused). If target is non-caller and `rawName` matches `call.callerName`: binds `kind: 'claimedCaller'` without demoting the real caller; otherwise binds `kind: 'named', name: rawName`. Clears `awaitingNameFor` if matched and calls `onSpeakerNamed({ speakerId, kind, name })`.
 - **Deterministic introduction fallback (`extractIntroducedName`):**
   - Runs **only** inside the diarizer segment callback on the complete diarized segment text, and **only** when that segment's `speakerId` is `kind: 'unknown'` (or equals `awaitingNameFor`). It **never** rebinds an already-bound `caller` or `named` record (preventing *"Это Иван просил..."* from hijacking caller identity).
   - Matches standalone self-introductions (RU & EN): `(?:^|[,!.—–]\s*)(?:привет\s*,?\s*)?(?:это|я|меня зовут|с вами)\s+<Name>` and `(?:i'?m|i am|my name is|this is|it'?s)\s+<Name>` only when NOT negated (`не <Name>`, `not <Name>`) and NOT followed by a verb/possessive subject clause (e.g. rejects *"это Иван просил"* / *"this is Ivan's order"*), taking the **last** positive match.
@@ -180,15 +181,16 @@ Shared by both engines:
   1. Calls `call.diarizer?.commit?.()` and `const settled = await call.diarizer?.settle?.(3000)` (bounded 3 s wait; 0 ms when already settled; never fails the task). If `settled?.timedOut === true` or `settle` throws, calls `call.speakers?.noteDiarizerError?.()` so a stale non-caller speaker never sticks onto a caller request.
   2. Re-checks `registry.peek(call.callId) === call` and `call.taskCount < MAX_TASKS_PER_CALL` after the await (never submits for an ended call).
   3. Snapshots `const speaker = call.speakers ? call.speakers.taskSpeaker() : { kind: 'caller' }` once before IPC.
-  4. Forces `confirmedByVoice = false` for **all** non-caller speakers (`speaker.kind !== 'caller'`, also enforced authoritatively in the daemon).
-  5. Stores `speakerName` on the task entry and passes `speaker` to `daemon.submitTask` (omitted when `speaker.kind === 'caller'`).
+  4. Forces `confirmedByVoice = false` unless `speaker.kind === 'caller' && !speaker.claimed` (also enforced authoritatively in the daemon).
+  5. Stores `speakerName` on the task entry and passes `speaker` to `daemon.submitTask` (omitted only when `speaker.kind === 'caller' && !speaker.claimed`).
 
 #### IPC contract (`lib/ipc/handlers.js`, `lib/talk/daemon-client.js`)
 - `call_validate` returns optional `knownSpeakers: string[]` (strictly scoped first names, validated `^[\p{L}][\p{L}'-]{0,31}$`, max 16, NEVER returned to the page in `POST /api/call/start`).
 - `call_submit` accepts optional `speaker`:
-  - `undefined` or `{ kind: 'caller' }` → caller (backwards compatible)
+  - `undefined` or `{ kind: 'caller' }` → un-claimed caller (backwards compatible)
+  - `{ kind: 'caller', claimed: true }` → second voice that claimed the caller's name by speech (unverified, never gets `confirmed_by_voice` or caller grants)
   - `{ kind: 'unknown' }` → unnamed speaker
-  - `{ kind: 'named', name: string }` → named companion (validated via `cleanSpeakerName`, no extra keys)
+  - `{ kind: 'named', name: string }` → named companion (validated via `cleanSpeakerName`, no extra keys; if resolved to `call.user_id`, downgraded to claimed/unverified rather than promoted to caller)
   - Any other shape is refused with `VOICE_CALL_BAD_SPEAKER` (never fails open to caller).
 
 #### Daemon name resolution (`lib/voice-call/speakers.js`)
@@ -216,7 +218,8 @@ The daemon NEVER accepts a `userId` from the talk service. Given `{ config, db, 
 
 | Resolved speaker | `<channel>` `user` and `user_id` | Extra `<channel>` attrs | `confirmed_by_voice` | Mailbox grant | History scope |
 |---|---|---|---|---|---|
-| **Caller** (default, or named resolved to `call.user_id`) | `user="<callerName>" user_id="<call.user_id>"` | `via="voice-call" call_task="<n>"` | Allowed (`"true"` when confirmed) | `noteCallSend(job, { callerId: call.user_id })` | `noteCallSend(job)` |
+| **Caller** (un-claimed first-voice default) | `user="<callerName>" user_id="<call.user_id>"` | `via="voice-call" call_task="<n>"` | Allowed (`"true"` when confirmed) | `noteCallSend(job, { callerId: call.user_id })` | `noteCallSend(job)` |
+| **Claimed caller** (`{ kind: 'caller', claimed: true }` or named speaker resolving to `call.user_id`) | `user="<callerName> (unverified voice in <callerName>'s call)" user_id=""` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice" speaker_unverified="true"` | **Forced false (stripped)** | `noteJobSend(job)` | `noteJobSend(job)` |
 | **Named & verified in group/topic** (`userId !== call.user_id`, group member) | `user="<resolvedName>" user_id="<resolvedUserId>"` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice"` | **Forced false (stripped)** — spoken name is no proof for risky steps | `noteCallSend(job, { callerId: resolvedUserId })` | `noteJobSend(job)` (narrowed) |
 | **Named & verified in private DM** (`isPrivateChat`, `userId !== call.user_id`) | `user="<resolvedName>" user_id="<resolvedUserId>"` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice"` | **Forced false (stripped)** | `noteJobSend(job)` (maxDepth + taints DM, safe even when `assistant === null`) | `noteJobSend(job)` (narrowed) |
 | **Named, unresolved or non-member** | `user="<name> (guest in <callerName>'s call)" user_id=""` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice" speaker_unverified="true"` | **Forced false (stripped)** | `noteJobSend(job)` | `noteJobSend(job)` |
@@ -280,7 +283,7 @@ The daemon NEVER accepts a `userId` from the talk service. Given `{ config, db, 
 1. **ElevenLabs audio sent to OpenAI (30-day API retention):** Confirm sign-off that ElevenLabs calls also send voiced mic clips to OpenAI `/v1/audio/transcriptions` under OpenAI's default 30-day abuse-monitoring retention (ZDR is enterprise/sales-gated, not a self-serve request option).
 2. **2027-02-26 deprecation of `gpt-4o-transcribe-diarize`:** OK to ship `diarize-openai.js` now (with `MAX_ENROLLED = 2 × 2.5 s`, ~4–7% of GPT-Live cost) and revisit in early Feb 2027 (checking for an OpenAI replacement first, or funding ElevenLabs Scribe v3 Live)?
 3. **2–3 s REST diarization lag:** OK that speaker-switch notes and "who's that?" prompts lag ~2.5 s behind speech (while `ask_agent` task attribution waits up to 3 s in the background and falls back to caller on timeout)?
-4. **Companion speaks first before caller:** Confirm acceptance that with session-only diarization (no enrolled voiceprints), the first voice defaults to the caller until a second voice identifies itself as the caller (demoting the first voice to unknown).
+4. **Companion speaks first before caller:** Confirm acceptance that with session-only diarization (no enrolled voiceprints) and anti-impersonation ("being the caller is never established by speech"), the caller who opens the call should speak first; a second voice claiming the caller's name is treated as unverified (`claimedCaller`) and never demotes the first voice.
 
 ## Verification plan
 

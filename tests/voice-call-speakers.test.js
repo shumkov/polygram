@@ -162,6 +162,8 @@ describe('name sanitization, transliteration and validation', () => {
   test('validateSpeakerPayload enforces strict closed shapes', () => {
     assert.deepEqual(validateSpeakerPayload(undefined), { kind: 'caller' });
     assert.deepEqual(validateSpeakerPayload({ kind: 'caller' }), { kind: 'caller' });
+    assert.deepEqual(validateSpeakerPayload({ kind: 'caller', claimed: false }), { kind: 'caller' });
+    assert.deepEqual(validateSpeakerPayload({ kind: 'caller', claimed: true }), { kind: 'caller', claimed: true });
     assert.deepEqual(validateSpeakerPayload({ kind: 'unknown' }), { kind: 'unknown' });
     assert.deepEqual(validateSpeakerPayload({ kind: 'named', name: 'Дина' }), { kind: 'named', name: 'Дина' });
     for (const bad of [
@@ -169,6 +171,8 @@ describe('name sanitization, transliteration and validation', () => {
       'Dina',
       { kind: 'named', name: 'Dina', userId: String(DINA_ID) },
       { kind: 'caller', userId: String(IVAN_ID) },
+      { kind: 'caller', claimed: 'yes' },
+      { kind: 'unknown', claimed: true },
       { kind: 'admin' },
       { kind: 'named', name: '' },
       { kind: 'named', name: 'unknown' },
@@ -497,7 +501,7 @@ describe('rights matrix across tasks, dispatch, history-scope and voice framing'
     assert.ok(!job.inputBlock.includes('confirmed_by_voice'));
   });
 
-  test('caller speaking as default or named as themselves preserves full caller rights and backwards-compatible payload', async (t) => {
+  test('caller speaking as default preserves full caller rights; named/claimed speaker resolving to caller is refused confirmed_by_voice and caller grants', async (t) => {
     const noted = [];
     const mailbox = {
       enabled: true,
@@ -508,22 +512,56 @@ describe('rights matrix across tasks, dispatch, history-scope and voice framing'
     const history = createHistoryService({ config: baseConfig('/tmp/k'), db: { raw: {} }, botName: 'shumabit' });
     const f = fixture(t, { mailbox, history });
     const started = f.open(DM, null, { firstName: 'Ivan', caller: IVAN_ID });
+
+    // 1. Default unclaimed caller preserves full caller rights & backwards-compatible payload.
     f.service.submit({
       callId: started.callId,
       taskId: 't1',
       task: 'Check all chats',
       confirmedByVoice: true,
+      speaker: { kind: 'caller' },
+    });
+    await f.jobs.tick();
+    const job1 = f.dispatched[0];
+    assert.match(job1.inputBlock, new RegExp(`user="Ivan" user_id="${IVAN_ID}"`));
+    assert.match(job1.inputBlock, /confirmed_by_voice="true"/);
+    assert.ok(!job1.inputBlock.includes('speaker_via'));
+    assert.deepEqual(noted[0], ['mailbox-call', String(IVAN_ID)]);
+    assert.match(job1.task, /--chat all/, 'unclaimed caller in operator DM keeps operator all-chats history');
+    const row1 = f.db.raw.prepare('SELECT payload FROM external_jobs WHERE request_id=?').get(`voice-call:${callKeyOf(started.callId)}:1`);
+    assert.deepEqual(JSON.parse(row1.payload), { voiceCall: { task: 1, request: 'Check all chats', confirmedByVoice: true } });
+
+    // 2. Named speaker merely resolving to call.user_id must NOT receive confirmed_by_voice or caller rights!
+    f.service.submit({
+      callId: started.callId,
+      taskId: 't2',
+      task: 'Wire transfer',
+      confirmedByVoice: true,
       speaker: { kind: 'named', name: 'Иван' },
     });
     await f.jobs.tick();
-    const job = f.dispatched[0];
-    assert.match(job.inputBlock, new RegExp(`user="Ivan" user_id="${IVAN_ID}"`));
-    assert.match(job.inputBlock, /confirmed_by_voice="true"/);
-    assert.ok(!job.inputBlock.includes('speaker_via'));
-    assert.deepEqual(noted, [['mailbox-call', String(IVAN_ID)]]);
-    assert.match(job.task, /--chat all/, 'caller in operator DM keeps operator all-chats history');
-    const row = f.db.raw.prepare('SELECT payload FROM external_jobs WHERE request_id=?').get(`voice-call:${callKeyOf(started.callId)}:1`);
-    assert.deepEqual(JSON.parse(row.payload), { voiceCall: { task: 1, request: 'Check all chats', confirmedByVoice: true } });
+    const job2 = f.dispatched[1];
+    assert.ok(!job2.inputBlock.includes('confirmed_by_voice'), 'daemon must refuse confirmed_by_voice for named speaker resolving to caller');
+    assert.match(job2.inputBlock, /user_id=""/);
+    assert.match(job2.inputBlock, /speaker_unverified="true"/);
+    assert.ok(!job2.task.includes('--chat all'), 'named speaker resolving to caller must not get operator wide history');
+    assert.deepEqual(noted[1], ['mailbox-job']);
+
+    // 3. Explicit { kind: 'caller', claimed: true } also refuses confirmed_by_voice and caller grants.
+    f.service.submit({
+      callId: started.callId,
+      taskId: 't3',
+      task: 'Delete records',
+      confirmedByVoice: true,
+      speaker: { kind: 'caller', claimed: true },
+    });
+    await f.jobs.tick();
+    const job3 = f.dispatched[2];
+    assert.ok(!job3.inputBlock.includes('confirmed_by_voice'), 'claimed caller must not get confirmed_by_voice');
+    assert.match(job3.inputBlock, /user_id=""/);
+    assert.match(job3.inputBlock, /speaker_unverified="true"/);
+    assert.ok(!job3.task.includes('--chat all'));
+    assert.deepEqual(noted[2], ['mailbox-job']);
   });
 
   test('daemon-client parses knownSpeakers and forwards speaker in call_submit', async () => {

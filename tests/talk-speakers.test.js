@@ -109,17 +109,31 @@ describe('createSpeakerTracker', () => {
     assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
   });
 
-  test('single-caller invariant: companion speaks first, then caller identifies themselves -> demotes companion', () => {
+  test('second voice claiming caller name via intro fallback is marked claimedCaller and never demotes the real caller', () => {
     const tracker = createSpeakerTracker({ callerName: 'Ivan' });
-    // Companion speaks first without introducing themselves -> defaults to speaker_0 (caller).
+    // Real caller opens the call as speaker_0.
     tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Сколько заказов сегодня?', durationSec: 2.0 }]);
     assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
-    // Real caller Ivan speaks second as speaker_1 and introduces himself.
-    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Иван', durationSec: 1.2 }]);
-    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
-    // When speaker_0 speaks again, speaker_0 was demoted to unknown (NOT caller!).
+    // Second voice says "Привет, я Иван." -> marked claimedCaller, NEVER promoted to real caller.
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Привет, я Иван.', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller', claimed: true });
+    // Real caller (speaker_0) was NOT demoted and still has real caller attribution.
     tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Ага, проверь ещё', durationSec: 1.5 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
+  });
+
+  test('nameSpeaker with caller name on an unknown voice marks it claimedCaller without demoting the real caller', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Проверь заказы', durationSec: 1.5 }]);
     assert.deepEqual(tracker.taskSpeaker(), { kind: 'unknown' });
+    const res = tracker.nameSpeaker('Ivan');
+    assert.equal(res.named, true);
+    assert.equal(res.kind, 'claimedCaller');
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller', claimed: true });
+    // Real caller stays real caller.
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Спасибо', durationSec: 1.0 }]);
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
   });
 
   test('previousName rebinds the named companion instead of active caller', () => {

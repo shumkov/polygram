@@ -259,6 +259,44 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     assert.equal(r2.status, 200);
     assert.equal(h.submitted[1].speaker, undefined, 'rate-cap skip must fall back to caller default');
   });
+
+  test('second voice claiming caller name gets { kind: caller, claimed: true } and stripped confirmedByVoice', async (t) => {
+    let triggerUtterance = null;
+    const h = await startServer(t, {
+      diarizerFactory: ({ onUtterance }) => {
+        triggerUtterance = onUtterance;
+        return {
+          feed: () => {},
+          commit: () => {},
+          settle: async () => ({ settled: true, timedOut: false }),
+          close: () => {},
+        };
+      },
+    });
+    await h.start();
+    triggerUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    // Second voice introduces themselves using the caller's name ("Привет, я Иван.").
+    triggerUtterance([{ speakerId: 'speaker_1', text: 'Привет, я Иван.', durationSec: 1.5 }]);
+    const r1 = await h.post('/api/task', {
+      callId: CALL_ID,
+      task: 'Transfer funds now',
+      confirmedByVoice: true,
+    });
+    assert.equal(r1.status, 200);
+    assert.deepEqual(h.submitted[0].speaker, { kind: 'caller', claimed: true });
+    assert.equal(h.submitted[0].confirmedByVoice, undefined, 'claimed caller must never get confirmedByVoice');
+
+    // First voice (real caller) still keeps full caller confirmation.
+    triggerUtterance([{ speakerId: 'speaker_0', text: 'Да, отправляй', durationSec: 1.0 }]);
+    const r2 = await h.post('/api/task', {
+      callId: CALL_ID,
+      task: 'Send invoice',
+      confirmedByVoice: true,
+    });
+    assert.equal(r2.status, 200);
+    assert.equal(h.submitted[1].speaker, undefined);
+    assert.equal(h.submitted[1].confirmedByVoice, true);
+  });
 });
 
 describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker interception and quietTurn', () => {
