@@ -76,7 +76,7 @@
     let sourceNode = null;
     let captureNode = null;
     let sinkNode = null;
-    let workletLoading = false;
+    let workletPromise = null;
 
     const outBuf = new Int16Array(CHUNK_SAMPLES);
     let outLen = 0;
@@ -89,6 +89,7 @@
       outLen = 0;
       chunkSpeaking = false;
       chunkEnergy = 0;
+      tailLeft = 0;
       phase = 0;
     }
 
@@ -209,30 +210,28 @@
       const WorkletNode = root.AudioWorkletNode;
       const baseUri = typeof document !== 'undefined' && document.baseURI ? document.baseURI : null;
       if (ctx.audioWorklet && typeof ctx.audioWorklet.addModule === 'function' && WorkletNode && baseUri) {
-        if (!workletLoading) {
-          workletLoading = true;
-          Promise.resolve(ctx.audioWorklet.addModule(new URL('pcm-worklet.js', baseUri).href))
-            .then(() => {
-              workletLoading = false;
-              if (stopped || currentTrack !== next || !sourceNode) return;
-              const node = new WorkletNode(ctx, 'talk-pcm-processor');
-              node.port.onmessage = (ev) => { if (ev && ev.data) ingest(ev.data); };
-              sourceNode.connect(node);
-              if (typeof ctx.createGain === 'function') {
-                const gain = ctx.createGain();
-                gain.gain.value = 0;
-                node.connect(gain);
-                gain.connect(ctx.destination);
-                sinkNode = gain;
-              }
-              captureNode = node;
-            })
-            .catch(() => {
-              workletLoading = false;
-              if (stopped || currentTrack !== next || !sourceNode) return;
-              attachScriptProcessor(sourceNode);
-            });
+        if (!workletPromise) {
+          workletPromise = Promise.resolve(ctx.audioWorklet.addModule(new URL('pcm-worklet.js', baseUri).href));
         }
+        workletPromise
+          .then(() => {
+            if (stopped || currentTrack !== next || !sourceNode) return;
+            const node = new WorkletNode(ctx, 'talk-pcm-processor');
+            node.port.onmessage = (ev) => { if (ev && ev.data) ingest(ev.data); };
+            sourceNode.connect(node);
+            if (typeof ctx.createGain === 'function') {
+              const gain = ctx.createGain();
+              gain.gain.value = 0;
+              node.connect(gain);
+              gain.connect(ctx.destination);
+              sinkNode = gain;
+            }
+            captureNode = node;
+          })
+          .catch(() => {
+            if (stopped || currentTrack !== next || !sourceNode) return;
+            attachScriptProcessor(sourceNode);
+          });
         return true;
       }
       return attachScriptProcessor(src);
@@ -268,7 +267,10 @@
         muted = Boolean(nextMuted);
         resetBuffer();
         if (!muted && !stopped) {
-          if (!currentTrack || currentTrack.readyState === 'ended') attachTrack();
+          const next = micTrackOf(participant);
+          if (!currentTrack || currentTrack.readyState === 'ended' || (next && next !== currentTrack) || !captureNode) {
+            attachTrack(next);
+          }
         }
       },
       resume() {

@@ -495,6 +495,7 @@
     };
     const onModeChange = ({ mode }) => {
       if (!mine()) return;
+      if (s.mode === 'speaking' || mode === 'speaking') s.lastSpeakingAt = Date.now();
       s.mode = mode;
       if (mode === 'speaking') s.thinkingSince = null;
       render();
@@ -560,7 +561,7 @@
       s.micRelay = window.TalkMicRelay.start({
         conversation,
         callId: started.callId,
-        isTalkerSpeaking: () => s.mode === 'speaking',
+        isTalkerSpeaking: () => s.mode === 'speaking' || Date.now() - s.lastSpeakingAt < 600,
         sendChunk: (payload) => api('api/call/audio', payload),
       });
     }
@@ -643,10 +644,9 @@
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;
-    const muted = s.muted;
     const attempt = s.attempt;
-    Promise.resolve(s.conversation.setMicMuted(muted)).then(() => {
-      if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(muted);
+    Promise.resolve(s.conversation.setMicMuted(s.muted)).then(() => {
+      if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(s.muted);
     }).catch(() => {});
     render();
   });

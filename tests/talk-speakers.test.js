@@ -163,4 +163,41 @@ describe('createSpeakerTracker', () => {
     tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Спасибо', durationSec: 1.0 }]);
     assert.equal(switches.at(-1).name, 'Дина');
   });
+
+  test('extractIntroducedName rejects lowercase ordinary speech, questions, and avoids ReDoS', () => {
+    for (const phrase of [
+      'Это точно.',
+      'Я понял.',
+      'Это правда, проверь заказы',
+      "It's done.",
+      "I'm tired.",
+      'This is awesome.',
+      'Это Дина?',
+      'Is this Dina?',
+      'Нет, это не Дина.',
+    ]) {
+      assert.equal(extractIntroducedName(phrase, { knownSpeakers: ['Ivan', 'Dina'] }), null, phrase);
+    }
+    // Lowercase known speaker name still resolves cleanly.
+    assert.equal(extractIntroducedName('это дина', { knownSpeakers: ['Ivan', 'Dina'] }), 'дина');
+    // Repeated filler words without an intro tail must complete immediately (no ReDoS).
+    const t0 = Date.now();
+    assert.equal(extractIntroducedName(`${'yes '.repeat(28)}123`), null);
+    assert.equal(extractIntroducedName(`${'нет '.repeat(28)}123`), null);
+    assert.ok(Date.now() - t0 < 100, 'extractIntroducedName must run in linear time');
+  });
+
+  test('fallback intro naming does not emit duplicate onSpeakerSwitch in the same utterance', () => {
+    const named = [];
+    const switches = [];
+    const tracker = createSpeakerTracker({
+      callerName: 'Ivan',
+      onSpeakerNamed: (e) => named.push(e),
+      onSpeakerSwitch: (e) => switches.push(e),
+    });
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.5 }]);
+    assert.equal(named.length, 1);
+    assert.equal(switches.length, 0);
+  });
 });

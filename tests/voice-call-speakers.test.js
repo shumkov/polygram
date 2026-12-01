@@ -497,4 +497,32 @@ describe('rights matrix across tasks, dispatch, history-scope and voice framing'
     await client.submitTask({ callId: 'AbCdEfGhIjKlMnOpQrStUv', taskId: 't1', task: 'Hi', speaker: { kind: 'unknown' } });
     assert.deepEqual(sent[1].payload.speaker, { kind: 'unknown' });
   });
+
+  test('cleanSpeakerName rejects multi-word placeholders; listKnownSpeakers requires membership in groups; duplicate retry ignores live membership drift', async (t) => {
+    assert.equal(cleanSpeakerName('Unknown speaker'), null);
+    assert.equal(cleanSpeakerName('неизвестный пользователь'), null);
+
+    // Group listKnownSpeakers without membership object fails closed on assistants.
+    const f = fixture(t);
+    const noMem = listKnownSpeakers({ config: f.config, db: f.db, chatId: FORUM, membership: null, now: Date.now() });
+    assert.deepEqual(noMem, []);
+
+    // Duplicate retry after membership flips to left still returns duplicate: true (not conflict).
+    let dinaStatus = 'member';
+    const f2 = fixture(t, {
+      getChatMember: async (chatId, userId) => ({ status: String(userId) === String(DINA_ID) ? dinaStatus : 'member' }),
+    });
+    const started = f2.open(FORUM, '1306', { firstName: 'Ivan', caller: IVAN_ID });
+    await f2.service.prepare({ callId: started.callId, speaker: { kind: 'named', name: 'Dina' } });
+    const first = f2.service.submit({ callId: started.callId, taskId: 't1', task: 'Check stock', speaker: { kind: 'named', name: 'Dina' } });
+    assert.equal(first.duplicate, false);
+    dinaStatus = 'left';
+    await f2.service.prepare({ callId: started.callId, speaker: { kind: 'named', name: 'Dina' } });
+    const retry = f2.service.submit({ callId: started.callId, taskId: 't1', task: 'Check stock', speaker: { kind: 'named', name: 'Dina' } });
+    assert.equal(retry.duplicate, true);
+    assert.throws(
+      () => f2.service.submit({ callId: started.callId, taskId: 't1', task: 'Different task', speaker: { kind: 'named', name: 'Dina' } }),
+      (err) => err.code === 'VOICE_CALL_TASK_CONFLICT',
+    );
+  });
 });

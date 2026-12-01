@@ -2,8 +2,9 @@
 /**
  * polygram-talk-agent — create or update the ElevenLabs agent behind the live
  * voice call from voice-call/agent.json, its client tools ask_agent
- * (voice-call/ask-agent-tool.json) and show_emotion
- * (voice-call/show-emotion-tool.json), and its pronunciation dictionary
+ * (voice-call/ask-agent-tool.json), show_emotion
+ * (voice-call/show-emotion-tool.json), and name_speaker
+ * (voice-call/name-speaker-tool.json), and its pronunciation dictionary
  * (voice-call/pronunciation.json).
  *
  *   polygram-talk-agent --key-file <path> --llm-secret-file <path> [--agent-id <id>]

@@ -168,6 +168,69 @@ describe('TalkMicRelay', () => {
     relay.stop();
   });
 
+  test('attaches AudioWorklet cleanly even if mic track swaps while addModule is in flight', async () => {
+    const Relay = loadRelay();
+    const posted = [];
+    let resolveModule;
+    let workletNodes = [];
+    const makeTrack = () => ({ readyState: 'live', addEventListener() {}, removeEventListener() {} });
+    let track = makeTrack();
+    const pListeners = {};
+    const participant = {
+      getTrackPublication: (src) => (src === 'microphone' ? { track: { mediaStreamTrack: track } } : null),
+      on: (ev, fn) => { (pListeners[ev] ||= []).push(fn); },
+      off: () => {},
+    };
+    class FakeWorkletNode {
+      constructor() { this.port = { onmessage: null }; workletNodes.push(this); }
+      connect() {}
+      disconnect() {}
+    }
+    class FakeAudioContext {
+      constructor() {
+        this.sampleRate = 16000;
+        this.state = 'running';
+        this.destination = {};
+        this.audioWorklet = {
+          addModule: () => new Promise((resolve) => { resolveModule = resolve; }),
+        };
+      }
+      resume() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+      close() { return Promise.resolve(); }
+    }
+    const ctx = {
+      window: {},
+      self: null,
+      document: { baseURI: 'https://chat.umi.store/talk/' },
+      URL,
+      Int16Array,
+      Float32Array,
+      Uint8Array,
+      btoa: (bin) => Buffer.from(bin, 'binary').toString('base64'),
+    };
+    ctx.self = ctx.window;
+    vm.runInNewContext(RELAY_SRC, ctx);
+    const relay = ctx.window.TalkMicRelay.start({
+      conversation: { connection: { room: { localParticipant: participant } } },
+      callId: 'AbCdEfGhIjKlMnOpQrStUv',
+      sendChunk: (p) => { posted.push(p); return Promise.resolve(); },
+      env: { AudioContext: FakeAudioContext, AudioWorkletNode: FakeWorkletNode, MediaStream: function MS(t) { this.t = t; } },
+    });
+    // Track swaps BEFORE addModule resolves!
+    track = makeTrack();
+    for (const fn of pListeners.localTrackPublished || []) fn();
+    resolveModule();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(workletNodes.length, 1, 'second track must still attach worklet node once addModule resolves');
+    const voiced = new Float32Array(8000);
+    for (let i = 0; i < voiced.length; i += 1) voiced[i] = Math.sin(i * 0.1) * 0.25;
+    workletNodes[0].port.onmessage({ data: voiced });
+    assert.equal(posted.length, 1);
+    relay.stop();
+  });
+
   test('returns inactive no-op without throwing when LiveKit mic track is missing', () => {
     const Relay = loadRelay();
     const relay = Relay.start({

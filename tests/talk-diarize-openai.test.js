@@ -233,4 +233,215 @@ describe('createOpenAIDiarizer', () => {
     assert.equal(calls, 2);
     diarizer.close();
   });
+
+  test('does not orphan speaker_0 when speaker_1 enrolls before speaker_0 reaches 2s', async () => {
+    let clock = 1000;
+    const utterances = [];
+    const reqs = [];
+    const responses = [
+      // Turn 1: caller says a short 0.9 s greeting -> speaker_0 un-enrolled in shortCallerChunks.
+      { segments: [{ speaker: 'A', text: 'Привет', start: 0.0, end: 0.9 }] },
+      // Turn 2: companion speaks 2.5 s -> speaker_1 enrolls first!
+      { segments: [
+        { speaker: 'A', text: 'Привет', start: 0.0, end: 0.9 },
+        { speaker: 'B', text: 'Привет, я хочу проверить заказы за вчера', start: 1.2, end: 3.7 },
+      ] },
+      // Turn 3: caller speaks 1.5 s -> shortCallerChunks MUST still prepend so caller maps back to speaker_0!
+      { segments: [
+        { speaker: 'A', text: 'Привет', start: 0.0, end: 0.9 },
+        { speaker: 'A', text: 'Да, давай посмотрим', start: 1.2, end: 2.7 },
+      ] },
+    ];
+    const diarizer = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onUtterance: (segs) => utterances.push(segs),
+      fetchImpl: async (url, init) => {
+        reqs.push(init.body.getAll('known_speaker_names[]'));
+        return new Response(JSON.stringify(responses.shift()), { status: 200 });
+      },
+    });
+    for (const ms of [900, 2500, 1500]) {
+      diarizer.feed(voicedPcm(ms, 16000), { rate: 16000, at: clock });
+      clock += ms;
+      diarizer.feed(silentPcm(700, 16000), { rate: 16000, at: clock });
+      await diarizer.settle(3000);
+      clock += 1000;
+    }
+    assert.deepEqual(utterances.map((u) => u[0].speakerId), ['speaker_0', 'speaker_1', 'speaker_0']);
+    // After turn 3 (0.9 + 1.5 = 2.4 s), speaker_0 is now enrolled alongside speaker_1.
+    diarizer.feed(voicedPcm(1000, 16000), { rate: 16000, at: clock });
+    diarizer.commit();
+    // Push one more response for turn 4.
+    responses.push({ segments: [{ speaker: 'speaker_0', text: 'Ок', start: 0, end: 1.0 }] });
+    await diarizer.settle(3000);
+    assert.deepEqual(reqs[3].sort(), ['speaker_0', 'speaker_1']);
+    diarizer.close();
+  });
+
+  test('maps merged prefix+continuation segment back to speaker_0 without duplicating prefix audio', async () => {
+    let clock = 1000;
+    const utterances = [];
+    const wavSizes = [];
+    const responses = [
+      // Short caller utterance (0.9 s) -> prefixSec will be 1.2 s on turn 2.
+      { segments: [{ speaker: 'A', text: 'Привет', start: 0.0, end: 0.9 }] },
+      // Model merges prefix [0..0.9] + 0.3s gap + continuation [1.2..2.5] into one segment [0.0..2.5].
+      { segments: [{ speaker: 'A', text: 'Привет, как дела сегодня?', start: 0.0, end: 2.5 }] },
+      { segments: [{ speaker: 'speaker_0', text: 'Отлично', start: 0.0, end: 0.8 }] },
+    ];
+    const diarizer = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onUtterance: (segs) => utterances.push(segs),
+      fetchImpl: async (url, init) => {
+        const refs = init.body.getAll('known_speaker_references[]');
+        wavSizes.push(refs.map((r) => Buffer.from(r.split(',')[1], 'base64').length));
+        return new Response(JSON.stringify(responses.shift()), { status: 200 });
+      },
+    });
+    for (const ms of [900, 1300, 800]) {
+      diarizer.feed(voicedPcm(ms, 16000), { rate: 16000, at: clock });
+      clock += ms;
+      diarizer.feed(silentPcm(700, 16000), { rate: 16000, at: clock });
+      await diarizer.settle(3000);
+      clock += 1000;
+    }
+    assert.equal(utterances[1][0].speakerId, 'speaker_0', 'merged prefix segment stays speaker_0');
+    // Enrolled clip should be 0.9s + 1.3s = 2.2s (~70,444 bytes), NOT 0.9s + 2.5s = 3.4s (~108,844 bytes).
+    assert.equal(wavSizes[2].length, 1);
+    assert.ok(wavSizes[2][0] < 80_000, `expected clamped slice without prefix duplication, got ${wavSizes[2][0]} bytes`);
+    diarizer.close();
+  });
+
+  test('short 300 ms confirmation stashed across silence/echo flush is still diarized on commit()', async () => {
+    let clock = 1000;
+    const utterances = [];
+    let calls = 0;
+    const diarizer = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onUtterance: (segs) => utterances.push(segs),
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response(JSON.stringify({ segments: [{ speaker: 'A', text: 'Да', start: 0, end: 0.3 }] }), { status: 200 });
+      },
+    });
+    // Short 300 ms "Да" followed by talkerSpeaking: true (echo flush before ask_agent commit).
+    diarizer.feed(voicedPcm(300, 24000), { rate: 24000, talkerSpeaking: false, at: clock });
+    clock += 300;
+    diarizer.feed(voicedPcm(200, 24000), { rate: 24000, talkerSpeaking: true, at: clock });
+    await diarizer.settle(3000);
+    assert.equal(calls, 0, 'automatic flush ignores <450 ms clip');
+    // Now ask_agent calls commit() + settle() within 5 s -> stashed 300 ms confirmation MUST be diarized!
+    clock += 800;
+    diarizer.commit();
+    await diarizer.settle(3000);
+    assert.equal(calls, 1);
+    assert.equal(utterances[0][0].text, 'Да');
+    diarizer.close();
+  });
+
+  test('aborting or timing out during a stalled response body unblocks diarizer and enforces byte cap', async () => {
+    let clock = 1000;
+    const errors = [];
+    let readAbortFired = false;
+    const diarizer = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onError: (code) => errors.push(code),
+      logger: { log() {}, error() {} },
+      fetchImpl: async (url, init) => {
+        if (errors.length === 0) {
+          // Response headers arrive immediately, then body stalls until aborted by timeout/close.
+          const stream = new ReadableStream({
+            start(controller) {
+              init.signal.addEventListener('abort', () => {
+                readAbortFired = true;
+                controller.error(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+              });
+            },
+          });
+          return new Response(stream, { status: 200 });
+        }
+        // Second call returns >64 KB streaming body -> must be cancelled and rejected.
+        const big = new Uint8Array(70 * 1024).fill(65);
+        return new Response(big, { status: 200 });
+      },
+    });
+    diarizer.feed(voicedPcm(800, 16000), { rate: 16000, at: clock });
+    diarizer.commit();
+    // Wait briefly for headers to resolve, then close() must still abort the body read!
+    await new Promise((r) => setTimeout(r, 20));
+    diarizer.close();
+    await diarizer.settle(200);
+    assert.equal(readAbortFired, true, 'close() must abort stalled body read');
+
+    // Separate diarizer: test >64 KB response rejection & 3 consecutive failures cooldown.
+    let calls = 0;
+    const errs2 = [];
+    const d2 = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      onError: (code) => errs2.push(code),
+      logger: { log() {}, error() {} },
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response(new Uint8Array(70 * 1024).fill(65), { status: 200 });
+      },
+    });
+    for (let i = 0; i < 4; i += 1) {
+      d2.feed(voicedPcm(800, 16000), { rate: 16000, at: clock });
+      d2.commit();
+      await d2.settle(3000);
+      clock += 1000;
+    }
+    assert.equal(calls, 3, '3 consecutive failures enter 60 s cooldown');
+    assert.deepEqual(errs2, ['OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_BAD_RESPONSE', 'OPENAI_DIARIZE_BAD_RESPONSE']);
+    d2.close();
+  });
+
+  test('serializes requests (1 in-flight + 1 queued latest) and slices multi-speaker references up to 4 enrolled', async () => {
+    let clock = 1000;
+    const waiters = [];
+    const seenKnownCounts = [];
+    const diarizer = createOpenAIDiarizer({
+      getKey: () => 'sk-test-key-12345678901234567890',
+      now: () => clock,
+      fetchImpl: async (url, init) => {
+        seenKnownCounts.push(init.body.getAll('known_speaker_names[]').length);
+        return new Promise((resolve) => {
+          waiters.push((segs) => resolve(new Response(JSON.stringify({ segments: segs }), { status: 200 })));
+        });
+      },
+    });
+    // Queue 3 utterances while #1 is in flight -> #2 is dropped, #3 runs after #1!
+    for (let i = 0; i < 3; i += 1) {
+      diarizer.feed(voicedPcm(7000, 16000), { rate: 16000, at: clock });
+      diarizer.commit();
+      clock += 8000;
+    }
+    assert.equal(waiters.length, 1);
+    // Multi-speaker response: speaker A [0..2.2] and speaker B [2.2..4.4] -> both slice & enroll cleanly.
+    waiters.shift()([
+      { speaker: 'A', text: 'Первая реплика', start: 0.0, end: 2.2 },
+      { speaker: 'B', text: 'Вторая реплика', start: 2.2, end: 4.5 },
+    ]);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(waiters.length, 1, 'only latest queued utterance runs next');
+    waiters.shift()([
+      { speaker: 'C', text: 'Третий', start: 0.0, end: 2.2 },
+      { speaker: 'D', text: 'Четвёртый', start: 2.2, end: 4.5 },
+      { speaker: 'E', text: 'Пятый', start: 4.5, end: 6.8 },
+    ]);
+    await diarizer.settle(3000);
+    // Feed one more utterance: enrolled count must cap at 4.
+    diarizer.feed(voicedPcm(800, 16000), { rate: 16000, at: clock });
+    diarizer.commit();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(seenKnownCounts.at(-1), 4, 'MAX_ENROLLED caps known_speaker_names[] at 4');
+    waiters.shift()([{ speaker: 'speaker_0', text: 'Финал', start: 0, end: 0.8 }]);
+    await diarizer.settle(3000);
+    diarizer.close();
+  });
 });

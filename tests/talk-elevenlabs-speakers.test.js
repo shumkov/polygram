@@ -322,4 +322,35 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     assert.match(note, /Дина/);
     assert.doesNotMatch(note, /Ivan/);
   });
+
+  test('historical unbound caller turns are not retroactively overwritten when a companion speaks later', () => {
+    const tracker = createSpeakerTracker({ callerName: 'Ivan' });
+    const call = {
+      callerName: 'Ivan',
+      chatLabel: 'DM',
+      tasks: new Map(),
+      speakers: tracker,
+      turnSpeakers: new Map(),
+    };
+    // Turn 0 arrived before diarization produced any segment -> turnSpeakers has no entry for 0.
+    // Later, caller speaks (speaker_0) and companion speaks (speaker_1).
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Дина, проверь заказы', durationSec: 2.0 }]);
+    call.turnSpeakers.set(1, 'speaker_1');
+    const { payload } = shim.buildUpstreamRequest({
+      body: {
+        messages: [
+          { role: 'user', content: 'Первая реплика до диаризации' },
+          { role: 'assistant', content: 'Привет!' },
+          { role: 'user', content: 'Это Дина, проверь заказы' },
+        ],
+      },
+      call,
+      prompt: 'Talker.',
+      model: 'claude-haiku-5-5',
+    });
+    assert.equal(payload.messages[1].content, 'Ivan: Первая реплика до диаризации');
+    assert.equal(payload.messages[3].content, 'Дина: Это Дина, проверь заказы');
+    assert.equal(call.turnSpeakers.get(0), undefined, 'unbound historical turn must not be bound to speaker_1');
+  });
 });
