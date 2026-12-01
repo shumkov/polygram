@@ -118,8 +118,9 @@ the place (a topic isolated and configured, a forum's General as
 
 `/talk`:
 
-- matches `/talk` and `/talk@<bot username>` (with `requireMention`, only the
-  suffixed form passes `shouldHandle`);
+- matches `/talk` and `/talk@<bot username>`; in a `requireMention` group a
+  bare `/talk` passes `shouldHandle` where calls are on in that place (the
+  command menu sends it bare when the group has one bot);
 - runs on fresh messages only, never on a redelivery or boot replay;
 - refuses a message with `sender_chat` (an anonymous admin, or a channel
   posting into the group) before the bot check, with "Calls need your own
