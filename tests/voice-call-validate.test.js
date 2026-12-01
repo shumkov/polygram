@@ -282,7 +282,9 @@ describe('call_validate', () => {
     f.setNow(f.now() + 9 * 60_000);
     refusedWith(() => f.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_LIMIT_REACHED');
     startToken = f.token(DM);
+    const rows = f.rowCount();
     refusedWith(() => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }), 'VOICE_CALL_LIMIT_REACHED');
+    assert.equal(f.rowCount(), rows, 'a refused call writes no row and leaves its link usable');
     // The monthly total counts every place of the bot.
     f.config.bot.voiceCallApp.monthlyMinutes = 30;
     f.config.bot.voiceCallDailyMinutes = 500;

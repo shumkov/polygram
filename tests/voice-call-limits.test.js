@@ -45,7 +45,8 @@ describe('voice call minute caps', () => {
   });
 
   test('a cap that is set but not a whole number of minutes refuses, so a typo is not unlimited', () => {
-    for (const bad of [0, -5, 1.5, '60', true]) {
+    // Under 2 minutes left refuses a call, so a cap of 1 would refuse them all.
+    for (const bad of [0, 1, -5, 1.5, '60', true]) {
       assert.throws(() => resolveDailyMinutes(config({ chats: { '-300': { voiceCallDailyMinutes: bad } } }), '-300', null),
         (err) => err.code === 'VOICE_CALL_NOT_CONFIGURED', String(bad));
       assert.throws(() => resolveMonthlyMinutes(config({ bot: { voiceCallApp: { monthlyMinutes: bad } } })),
