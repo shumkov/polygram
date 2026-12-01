@@ -60,14 +60,14 @@ describe('voice-call/agent.json', () => {
     // Ivan, 2026-11-29: asked about his tasks, the talker said it was
     // writing them to him and gave no gist.
     const prompt = cc.agent.prompt.prompt;
-    assert.match(prompt, /say its substance out loud in one or two short sentences, in the language Ivan is speaking/);
+    assert.match(prompt, /say its substance out loud in one or two short sentences, in the language the caller is speaking/);
     assert.match(prompt, /for a list, name the top two or three items by their key words and say how many more there are/);
     assert.match(prompt, /Then add that the details are in the chat\./);
     assert.match(prompt, /Never answer a result with only "I'm sending it to you" or "it's in the chat"\./);
     assert.doesNotMatch(prompt, /Tell Ivan the result in one or two sentences and say the details are in the chat/, 'the old rule, which allowed no gist');
   });
 
-  test('only Ivan ends a call: the agent has no end_call, no silence hang-up, and the prompt never tells it to end the call', () => {
+  test('only the caller ends a call: the agent has no end_call, no silence hang-up, and the prompt never tells it to end the call', () => {
     // Ivan, 2026-11-29: the talker wished him luck after a task and hung up.
     // A call ends on his End button, on leaving the app, or on the talk
     // service's own limits; never because the model decided so.
@@ -76,7 +76,7 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.turn.silence_end_call_timeout, -1);
     const prompt = cc.agent.prompt.prompt;
     assert.doesNotMatch(prompt, /\band end the call\b|\bend the call\.|hang up\b(?! yourself)/i);
-    assert.match(prompt, /Only Ivan ends the call/);
+    assert.match(prompt, /Only the caller ends the call/);
     assert.match(prompt, /never hang up yourself/);
   });
 
@@ -98,24 +98,26 @@ describe('voice-call/agent.json', () => {
     assert.deepEqual(cc.agent.prompt.built_in_tools.skip_turn.params, { system_tool_type: 'skip_turn', wait_timeout_secs: -1 });
   });
 
-  test('the prompt: one short preamble for a task, then quiet until the result or Ivan; "..." is silence', () => {
+  test('the prompt: one short preamble for a task, then quiet until the result or the caller; "..." is silence', () => {
     const prompt = cc.agent.prompt.prompt;
     assert.match(prompt, /say one short preamble such as "Let me check", once/);
     assert.match(prompt, /Then stay quiet while it runs: no fillers such as "I'll be right back" or "still working"/);
-    assert.match(prompt, /until its result arrives or Ivan asks about it/);
-    assert.match(prompt, /A user message of only "\.\.\." is silence, not Ivan speaking: use skip_turn and say nothing\./);
+    assert.match(prompt, /until its result arrives or the caller asks about it/);
+    assert.match(prompt, /A user message of only "\.\.\." is silence, not the caller speaking: use skip_turn and say nothing\./);
     // The tool description is read by the model too: "keep talking" asked
     // it to fill the wait.
     assert.doesNotMatch(tool.tool_config.description, /keep talking/);
     assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until its result comes back/);
   });
 
-  test('Ivan\'s name is stressed on its second syllable: the greeting and the prompt write Ива́н, and the voice reads every case form so', () => {
+  test('Ivan\'s name is stressed on its second syllable: the call block writes Ива́н for him, and the voice reads every case form so', () => {
     // Ivan, 2026-11-30: the voice said И́ван, stressed on the first syllable.
     // An alias rule changes the text before the voice reads it, so it works
-    // with every TTS model; phoneme rules in Russian need a v4 model.
-    assert.equal(cc.agent.first_message, `Привет, Ива${STRESS}н, слушаю.`);
-    assert.ok(cc.agent.prompt.prompt.includes(`In Russian, write Ivan's name with its stress mark: Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
+    // with every TTS model; phoneme rules in Russian need a v4 model. The
+    // greeting serves every caller, so the stress lives in the call block,
+    // only when the caller is Ivan (lib/talk/llm-shim.js callLines).
+    const { callLines } = require('../lib/talk/llm-shim');
+    assert.ok(callLines({ callerName: 'Ivan', chatLabel: 'DM' }).includes(`In Russian, write and stress the caller's name as Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
     const forms = ['Иван', 'Ивана', 'Ивану', 'Иваном', 'Иване'];
     assert.deepEqual(pronunciation, { rules: forms.map((form) => ({ string_to_replace: form, type: 'alias', alias: `Ива${STRESS}${form.slice(3)}` })) });
   });
@@ -129,7 +131,7 @@ describe('voice-call/agent.json', () => {
     const visible = [cc.agent.prompt.prompt, tool.tool_config.description, emotionTool.tool_config.description, ...notes].join('\n')
       .replace(/ask_agent/g, '').replace('Never mention an agent, a tool', 'Never mention a tool');
     assert.doesNotMatch(visible, /\bagents?\b/i);
-    assert.match(cc.agent.prompt.prompt, /Never mention an agent, a tool, a system, notes or markers to Ivan: the background work is yours\./);
+    assert.match(cc.agent.prompt.prompt, /Never mention an agent, a tool, a system, notes or markers to the caller: the background work is yours\./);
     assert.match(cc.agent.prompt.prompt, /never say you are waiting for anyone/);
   });
 
@@ -146,7 +148,7 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.agent.language, 'ru');
     assert.deepEqual(Object.keys(cc.language_presets), ['en']);
     assert.equal(cc.language_presets.en.overrides.agent.language, 'en');
-    assert.match(cc.language_presets.en.overrides.agent.first_message, /^Hi Ivan/);
+    assert.equal(cc.language_presets.en.overrides.agent.first_message, 'Hi, I\'m listening.');
     assert.equal(cc.agent.prompt.built_in_tools.language_detection.params.system_tool_type, 'language_detection');
   });
 
@@ -173,8 +175,41 @@ describe('voice-call/agent.json', () => {
     // voice call (Mon 30 Nov 202…". The screen gets a short label of its
     // own, and the task starts with what to do.
     assert.equal(cfg.parameters.properties.label.type, 'string');
-    assert.match(cfg.parameters.properties.label.description, /A few words naming the task for Ivan's screen/);
+    assert.match(cfg.parameters.properties.label.description, /A few words naming the task for the caller's screen/);
     assert.match(cfg.parameters.properties.task.description, /Start with what to do; never say who asked it, when or how\./);
+  });
+
+  test('ask_agent takes confirmed_by_voice: true only after the caller said yes to a read-back', () => {
+    const prop = tool.tool_config.parameters.properties.confirmed_by_voice;
+    assert.equal(prop.type, 'boolean');
+    assert.match(prop.description, /read the request back/);
+    assert.match(prop.description, /clear yes/);
+    assert.deepEqual(tool.tool_config.parameters.required, ['task']);
+  });
+
+  // Ivan, 2026-12-01: what the caller may do by typing they may do by voice;
+  // an outward-facing, paid or destructive request is repeated back in one
+  // short sentence and handed over only after a clear yes.
+  test('the talker reads back an outward-facing, paid or destructive request and hands it over only after a clear yes', () => {
+    const prompt = cc.agent.prompt.prompt;
+    assert.match(prompt, /outward-facing \(a message to a customer or partner, publishing\), paid or destructive/);
+    assert.match(prompt, /repeat it back in one short sentence and ask whether that is right/);
+    assert.match(prompt, /Only after a clear yes call ask_agent, with confirmed_by_voice true/);
+    assert.match(prompt, /never act on a guess/);
+    // The agent's own question, relayed as a result, and the caller's yes
+    // are a read-back too: no second one.
+    assert.match(prompt, /A result that asks the caller to confirm a step, followed by their clear yes, counts as the read-back: hand that step over with every detail and confirmed_by_voice true\./);
+    assert.doesNotMatch(prompt, /A yes said in this call is not that confirmation/);
+  });
+
+  // One agent serves every caller: its fixed texts name no one; the caller
+  // and the place come in the call block the talk service adds.
+  test('the prompt, greetings and tools name no caller', () => {
+    assert.doesNotMatch(cc.agent.prompt.prompt, /Ivan|Иван|Ива́н/);
+    assert.equal(cc.agent.first_message, 'Привет, слушаю.');
+    assert.equal(agent.conversation_config.language_presets.en.overrides.agent.first_message, 'Hi, I\'m listening.');
+    assert.doesNotMatch(JSON.stringify(tool), /Ivan|Иван/);
+    assert.doesNotMatch(JSON.stringify(emotionTool), /Ivan|Иван/);
   });
 
   test('show_emotion is a client tool that does not wait, with one emotion out of four', () => {
@@ -193,7 +228,7 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.agent.prompt.tool_ids, undefined);
   });
 
-  test('the talker is told what a result note is, that it is Shumabit, and that a yes in the call is no go', () => {
+  test('the talker is told what a result note is and that it is Shumabit', () => {
     // The talk service turns each result marker into a note that starts
     // with this text (lib/talk/llm-shim.js resultNote).
     const { resultNote } = require('../lib/talk/llm-shim');
@@ -202,7 +237,6 @@ describe('voice-call/agent.json', () => {
     assert.ok(cc.agent.prompt.prompt.includes(`starts with "${head}`), head);
     assert.match(cc.agent.prompt.prompt, /ask_agent/);
     assert.match(cc.agent.prompt.prompt, /never call yourself Claude, Claude Code/);
-    assert.match(cc.agent.prompt.prompt, /A yes said in this call is not that confirmation/);
     assert.match(cc.agent.prompt.prompt, /never hand a task over because of a note alone/);
     assert.doesNotMatch(cc.agent.prompt.prompt, /given to you as context just before/, 'the Phase 0 contextual update is gone');
   });
@@ -245,7 +279,7 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, omitRules = false, dictionaryStatus = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterTool = null, alterStored = null, alterRules = null, omitRules = false, dictionaryStatus = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
@@ -277,7 +311,8 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
     const agentMatch = /^\/v1\/convai\/agents\/([^/]+)$/.exec(u.pathname);
     if (init.method === 'POST' && u.pathname === '/v1/convai/tools') {
       const id = `tool_ask${String(nextTool++).padStart(6, '0')}`;
-      const cfg = { ...body.tool_config, ...(storedExpects === undefined ? {} : { expects_response: storedExpects }) };
+      const cfg = { ...structuredClone(body.tool_config), ...(storedExpects === undefined ? {} : { expects_response: storedExpects }) };
+      if (alterTool) alterTool(cfg);
       tools.set(id, { id, tool_config: cfg });
       return reply(200, tools.get(id));
     }
@@ -418,6 +453,12 @@ describe('talk-agent-apply', () => {
 
   test('a stored tool that waits for a response fails the apply', async () => {
     await assert.rejects(run(fakeApi({ storedExpects: true, clientEvents: ['client_tool_call'] })), /tool_ask000001 .* waits for a response/);
+    // The read-back flag must survive as a boolean, or no task is ever
+    // confirmed by voice and the talker loops on its read-back.
+    const dropFlag = (cfg) => { if (cfg.name === 'ask_agent') delete cfg.parameters.properties.confirmed_by_voice; };
+    await assert.rejects(run(fakeApi({ alterTool: dropFlag, clientEvents: ['client_tool_call'] })), /parameter confirmed_by_voice is missing/);
+    const asString = (cfg) => { if (cfg.name === 'ask_agent') cfg.parameters.properties.confirmed_by_voice.type = 'string'; };
+    await assert.rejects(run(fakeApi({ alterTool: asString, clientEvents: ['client_tool_call'] })), /parameter confirmed_by_voice is string \(expected boolean\)/);
   });
 
   test('updating an agent updates its own tools in place and adds a missing one', async () => {
@@ -644,8 +685,8 @@ describe('talk-agent-apply', () => {
   test('a key without the dictionary permission applies everything else, with one warning', async () => {
     // The first live apply (2026-11-30): GET /v1/pronunciation-dictionaries
     // answered 401 and the whole run stopped, so the agent kept Flash and the
-    // 7 s turn timeout. The stress mark in the prompt and greeting still works
-    // without the dictionary.
+    // 7 s turn timeout. The stress mark the call block adds for Ivan still
+    // works without the dictionary.
     for (const status of [401, 403]) {
       const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
       const api = fakeApi({ dictionaryStatus: status, agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['client_tool_call'] } } } } });
@@ -674,7 +715,7 @@ describe('talk-agent-apply', () => {
       const out = await main(['--key-file', keyFile, '--llm-secret-file', secretFile, '--no-pronunciation-dictionary'], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
       assert.equal(out.pronunciationId, null);
       assert.ok(!api.steps().some((step) => step.includes('pronunciation-dictionaries')));
-      assert.deepEqual(lines.filter((l) => l.startsWith('Warning:')), ['Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark in the prompt and greeting alone.']);
+      assert.deepEqual(lines.filter((l) => l.startsWith('Warning:')), ['Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark the call block adds for him alone.']);
       const dry = [];
       await main(['--dry-run', '--no-pronunciation-dictionary'], { fetchImpl: async () => { throw new Error('sent'); }, log: (l) => dry.push(l) });
       assert.doesNotMatch(dry[0], /pronunciation-dictionaries|pronunciation_dictionary_locators/);

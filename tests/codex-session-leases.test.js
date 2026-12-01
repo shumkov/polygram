@@ -18,13 +18,13 @@ function makeTmpDir(t, prefix = 'polygram-codex-leases-') {
   return dir;
 }
 
-function seedPre035Db(dbPath) {
+function seedPre036Db(dbPath) {
   const raw = new Database(dbPath);
   const migrationsDir = path.join(__dirname, '..', 'migrations');
   const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
   let version = 0;
   for (const file of files) {
-    if (file >= '035-') break;
+    if (file >= '036-') break;
     raw.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
     version = Number(file.split('-')[0]);
   }
@@ -33,10 +33,10 @@ function seedPre035Db(dbPath) {
 }
 
 describe('Phase 1: per-session Codex leases & multi-row recovery', () => {
-  test('migration 035 preserves active codex_daemon_lease under its generation session_key', (t) => {
+  test('migration 036 preserves active codex_daemon_lease under its generation session_key', (t) => {
     const dir = makeTmpDir(t);
     const dbPath = path.join(dir, 'mig.db');
-    const raw = seedPre035Db(dbPath);
+    const raw = seedPre036Db(dbPath);
     raw.prepare(`
       INSERT INTO codex_runtime_identity (singleton, stable_host_id, last_boot_session_id, established_ts, updated_ts)
       VALUES (1, 'host-1', 'boot-1', 1000, 1000)
@@ -66,10 +66,10 @@ describe('Phase 1: per-session Codex leases & multi-row recovery', () => {
     );
   });
 
-  test('migration 035 fails closed when an active codex_daemon_lease row is orphaned', (t) => {
+  test('migration 036 fails closed when an active codex_daemon_lease row is orphaned', (t) => {
     const dir = makeTmpDir(t);
     const dbPath = path.join(dir, 'orphan.db');
-    const raw = seedPre035Db(dbPath);
+    const raw = seedPre036Db(dbPath);
     raw.prepare(`
       INSERT INTO codex_daemon_lease (
         singleton, generation_id, stable_host_id, boot_session_id,

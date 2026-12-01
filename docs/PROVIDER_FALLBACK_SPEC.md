@@ -49,7 +49,7 @@ Repos: `@shumkov/orchestra` (base `v0.14.0` → `0.15.0`) + `polygram` (base `v0
 
 ### Phase 1: Multi-Session Codex (`orchestra` + `polygram`)
 
-#### 1.1 Per-session lease table (`migrations/035-codex-session-leases.sql`)
+#### 1.1 Per-session lease table (`migrations/036-codex-session-leases.sql`)
 
 Keep `codex_runtime_identity (singleton = 1)` daemon-wide. Replace `codex_daemon_lease (singleton = 1)` with `codex_session_leases`:
 
@@ -200,7 +200,7 @@ Verified directly against pinned `codex-cli 0.167.2` JSON schema: both `ThreadSt
 
 - **Fix target-provider session check (`polygram.js:604-631`):**
   - Check `db.getProviderSession(sessionKey, sessionNamespaceFor(effectiveRuntime))` instead of `getClaudeSessionId(db, sessionKey)`.
-- **Track per-session provider history & notice state (`migrations/036-provider-fallback-state.sql`):**
+- **Track per-session provider history & notice state (`migrations/037-provider-fallback-state.sql`):**
   ```sql
   CREATE TABLE session_fallback_state (
     session_key TEXT PRIMARY KEY,

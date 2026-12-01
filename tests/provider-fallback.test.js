@@ -357,8 +357,8 @@ describe('Phase 3: state machine, proxy probing, backoff, and eligibility', () =
   });
 });
 
-describe('Phase 3: DB migration 036, inbound fallback transition, /fallback gate, dispatcher replay, and external jobs', () => {
-  test('migration 036 transitions inbound selection at most once and enforces Codex side-effect safety', (t) => {
+describe('Phase 3: DB migration 037, inbound fallback transition, /fallback gate, dispatcher replay, and external jobs', () => {
+  test('migration 037 transitions inbound selection at most once and enforces Codex side-effect safety', (t) => {
     const { db, dbPath } = freshDb('fb-db');
     t.after(() => cleanupDb(dbPath, db));
     assert.equal(db.raw.pragma('user_version', { simple: true }), SCHEMA_VERSION);

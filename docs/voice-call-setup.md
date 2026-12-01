@@ -158,36 +158,61 @@ In `config.json`, under the bot (`bots.shumabit`, not the top-level `bot`):
   "appName": "talk",
   "tokenKeyFile": "/home/shumabit/.config/polygram/voice-call.key"
 },
-"operatorUserId": 123456789,
 "externalJobs": { "enabled": true }
 ```
 
 - `tokenKeyFile`: the start-token HMAC key. The daemon creates it (mode 0600)
   on the first `/talk`; its directory must exist. A symlinked or
   group/other-readable file is refused.
-- The operator is `operatorUserId`, else a private `adminChatId`.
 - `externalJobs.enabled` is already on for `shumabit`.
 
-Then switch the call on in the chat where it should work (default off):
+Then switch calls on where they should work (default off), per chat or per
+topic; topics inherit the chat's value, and a topic can set its own. Only a
+chat or topic switches calls on: `voiceCall` at bot level or in `defaults`
+is ignored, since it would open every group and DM of the bot:
 
 ```json
 "chats": { "<chat id>": { "voiceCall": true } }
 ```
 
-**Private chats only, for now.** No tool-level gate covers a call's tasks
-yet (a Claude CLI session runs in bypass, Codex never asks), so a call is
-refused in any group, supergroup or forum topic, whatever `voiceCall` says:
-`/talk` answers "Voice calls work only in a private chat with the bot for
-now" (code `VOICE_CALL_PRIVATE_ONLY`). This is lifted when the tool gate
-lands (#173); topics then take `voiceCall` per topic and must be
-configured with `isolateTopics`.
+**Who may call.** Whoever may write there, as for text: the person who
+sends `/talk` gets a link for themself alone (another member's tap is
+refused, "This link is for whoever sent /talk"). In a private chat that is
+its own person. In a group or topic the caller must be a member: `/talk`
+proves it, and the daemon asks Telegram again at most once a minute while
+the call hands over tasks, so someone who left the group, or was muted
+there, is refused their next task. An anonymous admin or a channel posting in the group is told to
+use their own account. A group with `requireMention` takes a bare `/talk`
+where calls are on (the command menu sends it so); `/talk@<bot>` always
+works.
 
-The chat must run on the Claude CLI or Codex backend. Restart the daemon to pick up the config.
-Migration 032 (`voice_calls`) runs on that start.
+**What a call's tasks may do.** Exactly what a typed message from the
+caller may do there: a task reaches the agent with the caller in the same
+`<channel … user=… user_id=…>` header a typed message has (plus
+`via="voice-call"`), so the per-user rules apply, and it gets a typed
+message's mailbox grant. Before handing over an outward-facing, paid or
+destructive request the talker reads it back and waits for a clear yes; the
+task then carries `confirmed_by_voice="true"`. Design:
+`docs/voice-call-roles-spec.md`.
 
-`/talk` in that chat answers the operator with a "📞 Start call" button
-valid 10 minutes; anyone else gets "Voice calls are only for the bot
-operator". Where `voiceCall` is off, `/talk` is ordinary text for the agent.
+The chat must run on the Claude CLI or Codex backend, and a topic must be
+configured under `topics` in a chat with `isolateTopics` (an unlisted topic
+takes no calls). Restart the daemon to pick up the config. Migration 035
+(`voice_calls.caller_name`) runs on that start.
+
+`/talk` answers with a "📞 Start call" button valid 10 minutes, and says how
+much call time is left there today. Where calls are off, `/talk` is ordinary
+text for the agent, except in a forum where some topics take calls: there
+it says calls are not enabled in this topic.
+
+**Call time.** `voiceCallDailyMinutes` (topic, then chat, then bot, then
+`defaults`; default 120) caps the minutes of calls in one chat or topic over
+the last 24 hours, and `voiceCallApp.monthlyMinutes` (default 1600) all the
+bot's calls in the UTC month; each is a whole number of minutes, 2 or more. With less than 2 minutes left `/talk` and the
+call are refused and say which cap; a call gets at most what is left (an
+hour at most) and ends then ("Call ended: the call time here is used up").
+A call that never started counts nothing. The OpenAI project's spending
+limit remains the hard stop.
 
 **Silence end.** A forgotten call ends by itself after 10 minutes with no
 words from you, no speech from the talker and no task pending, on both
@@ -557,13 +582,92 @@ one still listed there is closed at the next start, which needs the key.
   gone.
 - A task's spoken result is what the agent's turn said in the chat; a reply
   it sends later from background work is not read out.
-- No tool-level approval gate covers a call's tasks yet (the option C gate
-  is spec only): the framing tells the agent that only a typed message in the
-  chat is a go.
+- A call's tasks have the rights of the caller's typed message, no more:
+  no tool-level gate covers them, as none covers typed messages (the
+  sessions run in bypass); an outward-facing, paid or destructive request is
+  read back in the call and handed over only after a clear yes.
+- The service holds at most 8 live calls; a ninth is refused ("Too many
+  calls are going on right now") rather than ending someone else's.
+- `/automation pause` holds a role's call tasks like any job (a typed
+  message still gets through).
 
 ## Rollback
 
 Stop `polygram-talk` and remove the Caddy route; set `voiceCall` off (or
 remove it). Back to the Phase 0 talker: run the apply with the Phase 0
-`agent.json` (built-in `claude-haiku-4-5`). Migrations 032 and 033 only add a
-table and columns; an older polygram runs on the newer schema.
+`agent.json` (built-in `claude-haiku-4-5`). Migrations 032, 033 and 035 only
+add a table and columns; an older polygram runs on the newer schema. A
+release from before group calls refuses groups and topics itself, refuses
+the new start tokens as invalid (send `/talk` again) and ignores
+`voiceCallDailyMinutes` and `monthlyMinutes`.
+
+## 10. Calls in groups, topics and the people's DMs (shumabit)
+
+Ivan's rollout (2026-12-01): every chat below, on the `shumabit` bot, whose
+Mini App is already registered. After the release with group calls:
+
+1. **Re-apply the ElevenLabs agent** (its texts no longer name Ivan, and
+   `ask_agent` gained `confirmed_by_voice`), as `shumabit` from the deployed
+   package, with the section 2 command for the VPS agent:
+
+   ```sh
+   polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key \
+     --llm-secret-file /home/shumabit/.config/polygram/talk-llm.secret \
+     --agent-id agent_2501m8j0xgpbfnybz201zy9f9kys
+   ```
+
+   It reads everything back and fails if `ask_agent` lost
+   `confirmed_by_voice` or changed its type.
+2. **Config** under `bots.shumabit` and `chats` in
+   `/home/shumabit/polygram/config.json` (back it up first), merging into
+   what each chat already has:
+
+   ```json
+   "bots": { "shumabit": {
+     "voiceCallEngine": "openai",
+     "voiceCallApp": { "appName": "talk", "tokenKeyFile": "<unchanged>", "monthlyMinutes": 1600 }
+   } },
+   "chats": {
+     "-1002400136088": { "voiceCall": true },
+     "-1004462674958": { "voiceCall": true },
+     "-1003369922517": { "voiceCall": true },
+     "45270985":   { "voiceCall": true },
+     "438846100":  { "voiceCall": true },
+     "451328391":  { "voiceCall": true },
+     "8616081456": { "voiceCall": true },
+     "8744283195": { "voiceCall": true }
+   }
+   ```
+
+   - UMI Group (`-1002400136088`), UMI markebot (`-1004462674958`, cmo in
+     its General and its role topics) and Shumabit@UMI (`-1003369922517`)
+     at chat level: their configured topics inherit it. Shumabit@UMI lists
+     no topics, so only its General takes calls there until topics are
+     added under `topics`.
+   - The people's DMs (sasha, nastya, dina, linh, mai): the caller is the
+     DM's own person, and a call task is their own turn (it may ask a role
+     they reach, as their typed message may).
+   - Ivan's DM (`68861949`) already has `voiceCall` and `voiceCallEngine:
+     "openai"`.
+   - The management roles (ops, production, costs, prices, catalog,
+     finance, accountant) live in UMI production planning
+     `-1004292131077`, which this list does not include; add
+     `"-1004292131077": { "voiceCall": true }` for them.
+   - `voiceCallEngine: "openai"` at bot level makes GPT-Live (standby 60 s)
+     every chat's engine; a chat can set `"elevenlabs"` for itself.
+   - `voiceCallDailyMinutes` stays at its default, 120 per chat or topic;
+     set it on a chat or topic to change it. `monthlyMinutes` 1600 is the
+     default too and is written out only to be visible.
+   - `voiceCall` is read from a chat or topic only; set at bot level or in
+     `defaults` it turns calls on nowhere.
+3. Restart the daemon (`polygram-shumabit`) and `polygram-talk` together
+   (the talk service reads the new places and the capacity rule).
+4. **Check** with one call in a role topic: the talker names the role and
+   the caller, a task reaches the role session with the caller's
+   `user_id` and `via="voice-call"`, the answer in the topic addresses the
+   caller by name, nothing else is posted, and a request to message a
+   customer is read back before it goes. On GPT-Live, say yes to such a
+   read-back and check `journalctl -u polygram-talk` shows the task with
+   `confirmed=1`; `confirmed=0` after a clear yes means GPT-Live's backend
+   does not see the read-back, and the agent will ask again in the chat.
+

@@ -99,10 +99,11 @@ describe('command lists', () => {
     assert.deepEqual(p['chat:-1001'], ['talk', 'stop']);
   });
 
-  test('a bot-level voiceCall reaches every chat except one that turns it off', () => {
-    const p = plan(config({ bot: { voiceCall: true }, chats: { '-1': {}, '-2': { voiceCall: false } } }));
-    assert.deepEqual(p['chat:-1'], ['talk', 'stop']);
+  test('a bot-level or default voiceCall turns /talk on nowhere: only a chat or topic does', () => {
+    const p = plan(config({ bot: { voiceCall: true }, chats: { '-1': {}, '-2': { voiceCall: false }, '-3': { voiceCall: true } } }));
+    assert.equal(p['chat:-1'], null);
     assert.equal(p['chat:-2'], null);
+    assert.deepEqual(p['chat:-3'], ['talk', 'stop']);
   });
 
   test('config keys that are not chat ids get no scope', () => {
@@ -126,12 +127,15 @@ describe('command lists', () => {
   test('every listed command is one polygram handles', () => {
     const slash = fs.readFileSync(path.join(__dirname, '..', 'lib', 'handlers', 'slash-commands.js'), 'utf8');
     const polygram = fs.readFileSync(path.join(__dirname, '..', 'polygram.js'), 'utf8');
+    // /talk (and /talk@<bot>) is recognised by the voice call service.
+    const voiceCall = fs.readFileSync(path.join(__dirname, '..', 'lib', 'voice-call', 'service.js'), 'utf8');
     const handled = (command) => {
       const text = `/${command}`;
       return isAbortRequest(text)
         || ADMIN_CMD_RE.test(text)
         || slash.includes(`text === '${text}'`)
-        || polygram.includes(`text === '${text}'`);
+        || polygram.includes(`text === '${text}'`)
+        || voiceCall.includes(`text === '${text}'`);
     };
     for (const list of everyList()) {
       for (const { command } of list) assert.ok(handled(command), `/${command} is in the menu but no handler recognises it`);

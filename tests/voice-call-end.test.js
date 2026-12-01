@@ -75,9 +75,13 @@ function fixture(t, { send } = {}) {
     },
   });
   t.after(() => { cleanupDb(dbPath, db); fs.rmSync(dir, { recursive: true, force: true }); });
+  // A private chat's own person calls there; in a group the operator, who
+  // just sent /talk there (which proves membership).
   const link = (chatId = DM, threadId = null) => {
-    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, now: clock }).token;
-    const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: OPERATOR, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
+    const userId = /^[1-9]/.test(String(chatId)) ? Number(chatId) : OPERATOR;
+    if (userId === OPERATOR && String(chatId) !== DM) service.createStartLink({ chatId, threadId, userId });
+    const startToken = createStartToken({ key: loadOrCreateKey(keyFile), chatId, threadId, userId, now: clock }).token;
+    const initData = signInitData({ auth_date: String(Math.floor((clock - 60_000) / 1000)), user: JSON.stringify({ id: userId, first_name: 'Ivan' }), start_param: startToken }, BOT_TOKEN);
     return { initData, startToken };
   };
   const open = (chatId, threadId) => service.validate(link(chatId, threadId)).callId;
@@ -107,6 +111,8 @@ describe('call_end', () => {
     assert.match(job.task, /^\[Voice call ended\] A live voice call in this chat has ended \(Voice call · 12 min · 1 task\)\./);
     assert.match(job.task, /It was not posted in the chat/);
     assert.equal(JSON.parse(job.payload).voiceCall.transcript, long);
+    // A shared topic can hold several people's calls: the job says whose.
+    assert.deepEqual(JSON.parse(job.payload).voiceCall.caller, { user: 'Ivan', userId: PRIVATE_CLI });
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
   });
 
@@ -143,6 +149,14 @@ describe('call_end', () => {
     assert.equal(f.sent[0].params.text, 'Call ended after 5 minutes of silence.');
     assert.equal(out.jobSubmitted, true, 'the transcript still reached the session');
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
+  });
+
+  test('a call whose capped time ran out is recorded as such and posts nothing', async (t) => {
+    const f = fixture(t);
+    const callId = f.open();
+    assert.equal((await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'time-limit' })).jobSubmitted, true);
+    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).end_reason, 'time-limit');
+    assert.deepEqual(f.sent, []);
   });
 
   test('once only: a repeat is a duplicate and submits nothing more', async (t) => {
