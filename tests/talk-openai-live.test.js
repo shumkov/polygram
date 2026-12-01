@@ -89,14 +89,14 @@ describe('the session configuration', () => {
     assert.equal(tool.parameters.properties.confirmed_by_voice.type, 'boolean');
   });
 
-  test('tasks go through Responses delegation to gpt-6-luna, whose only tool is ask_agent, one call at a time', () => {
+  test('tasks go through Responses delegation to gpt-6-luna with ask_agent and name_speaker, one call at a time', () => {
     const { delegation } = config();
     assert.equal(delegation.type, 'responses');
     assert.equal(delegation.responses.model, 'gpt-6-luna');
     assert.deepEqual(delegation.responses.reasoning, { effort: 'none' });
     assert.equal(delegation.responses.parallel_tool_calls, false);
     assert.equal(delegation.responses.tool_choice, 'auto');
-    assert.deepEqual(delegation.responses.tools.map((tool) => [tool.type, tool.name]), [['function', 'ask_agent']]);
+    assert.deepEqual(delegation.responses.tools.map((tool) => [tool.type, tool.name]), [['function', 'ask_agent'], ['function', 'name_speaker']]);
     assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task', 'confirmed_by_voice']);
     assert.ok(delegation.acknowledgement_delay_ms >= 0 && delegation.acknowledgement_delay_ms <= 800);
     assert.equal(config({ backendModel: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
