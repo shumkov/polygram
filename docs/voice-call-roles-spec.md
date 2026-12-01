@@ -34,8 +34,8 @@ milestone 0.63.0 ("roles").
    roles (ops, production, costs, prices, catalog, finance, accountant)
    live in UMI production planning `-1004292131077`, which the list does
    not name; UMI Group's topics are team topics, not roles. Shumabit@UMI
-   has no configured topics, so only its General takes calls until topics
-   are added to its config. Builds on the live call
+   lists no topics: chat-level `voiceCall` still covers every topic of a
+   chat that isolates topics, listed or not (Ivan, 2026-12-01; section 1). Builds on the live call
 (`docs/voice-call-miniapp-spec.md`, phase 1) and the GPT-Live engine
 (`docs/voice-call-openai-engine-spec.md`). Speaker separation has its own
 spec (`docs/voice-call-speakers-spec.md`, branch `talk`) and is a later
@@ -91,8 +91,8 @@ what will be done before it is handed over.
 ## Scope
 
 - Calls in groups and forum topics where `voiceCall` is on, on the Claude CLI
-  or Codex, with today's requirements (external jobs on, an isolated
-  configured topic or a forum's General).
+  or Codex, with today's requirements (external jobs on, a topic of a chat
+  that isolates topics, or a forum's General).
 - The caller is whoever sent `/talk`, bound into the start token, re-checked
   as a member, and named in each task the way a typed message names its
   sender; a call task gets a typed message's mailbox grant.
@@ -115,8 +115,13 @@ what will be done before it is handed over.
 never from the bot or `defaults`, since a bot-wide switch would now open
 every group and DM; `lib/voice-call/flags.js`), external jobs are
 on, the backend is the Claude CLI or Codex, and the target resolver accepts
-the place (a topic isolated and configured, a forum's General as
-`general: true`). `VOICE_CALL_PRIVATE_ONLY` goes away.
+the place (a forum's General as `general: true`; a topic in a chat with
+`isolateTopics`, listed under `topics` or not, since the call comes from a
+`/talk` sent in it and typed messages there already get a per-topic
+session). Only a voice call's jobs may name an unlisted topic (their
+request ids, on implicit routes no IPC client can submit to); other jobs
+keep the explicit-topic rule. A topic in a forum without `isolateTopics` is
+refused: its topics share one session. `VOICE_CALL_PRIVATE_ONLY` goes away.
 
 `/talk`:
 
