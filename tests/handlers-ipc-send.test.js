@@ -55,6 +55,14 @@ describe('createHandleSendOverIpc — method allowlist', () => {
       assert.ok(IPC_SEND_ALLOWED_METHODS.has(m), `${m} should be allowed`);
     }
   });
+
+  test('an owned approval video reaches the existing file guard', async () => {
+    const { handler, calls } = fixture({ chats: { '111': {} } });
+    const params = { chat_id: '111', video: { source: '/tmp/approval.mp4' }, caption: 'Device playback preview' };
+    await handler({ method: 'sendVideo', params, source: 'agent-org' });
+    assert.deepEqual(calls, [{ method: 'sendVideo', params }]);
+    await assert.rejects(() => handler({ method: 'sendVideo', params: { ...params, chat_id: '222' } }), /chat not owned/);
+  });
 });
 
 describe('createHandleSendOverIpc — chat_id ownership', () => {
