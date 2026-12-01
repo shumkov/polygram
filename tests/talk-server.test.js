@@ -394,6 +394,17 @@ describe('real tasks through the daemon', () => {
     assert.equal(h.calls.end.length, 0, 'no live call was ended for it');
   });
 
+  // The talker's call block reads the call's place from the registry: a
+  // place lost on the way would make a role's topic read as a private chat.
+  test('the daemon\'s place reaches the call the talker speaks for', async (t) => {
+    const place = { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic' } };
+    const h = await harness(t, { validateCall: () => ({ callId: CALL_ID, chatLabel: place.label, callerName: 'Dina', context: '', superseded: [], place }) });
+    assert.equal((await h.start()).status, 200);
+    assert.deepEqual(h.registry.get(CALL_ID).place, place);
+    const { systemPrompt } = require('../lib/talk/llm-shim');
+    assert.match(systemPrompt({ prompt: 'P', call: h.registry.get(CALL_ID), now: 0, timeZone: 'UTC' }), /You speak here for the instagram role/);
+  });
+
   test('two starts at once cannot both take the last place: one is refused, no live call is dropped', async (t) => {
     let n = 0;
     const ids = ['AbCdEfGhIjKlMnOpQrStUv', 'BbCdEfGhIjKlMnOpQrStUv', 'CbCdEfGhIjKlMnOpQrStUv'];
