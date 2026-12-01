@@ -66,3 +66,36 @@ describe('the job framing', () => {
     assert.match(renderJobVoice({ backend: 'cli', voiceCall: 'end' }), /Post nothing: just end the turn\./);
   });
 });
+
+describe('the send of a call task', () => {
+  // A call task's turn is its caller's: at the send point the mailbox and the
+  // history command get a typed message's rights, not a job's.
+  test('a call task (its caller set by the voice call service) notes a call send; any other job a job send', async () => {
+    const noted = [];
+    const dispatch = createExternalJobDispatch({
+      dispatchExternalEvent: (origin, run) => run(),
+      runtime: { dispatch: async (job, hooks) => { hooks.onSend(); return { outcome: 'succeeded', backend: 'cli', text: '' }; } },
+      getMailbox: () => ({
+        enabled: true,
+        instructions: () => '',
+        noteJobSend: (job) => noted.push(['mailbox-job', job.requestId]),
+        noteCallSend: (job, { callerId }) => noted.push(['mailbox-call', job.requestId, callerId]),
+      }),
+      getHistory: () => ({
+        instructions: () => '',
+        noteJobSend: (job) => noted.push(['history-job', job.requestId]),
+        noteCallSend: (job) => noted.push(['history-call', job.requestId]),
+      }),
+      getBackend: () => 'cli',
+      logger: { warn() {} },
+    });
+    const job = { requestId: 'voice-call:AbCdEfGhIjKlMnOpQrStUv:1', routeId: `session:${FORUM}`, task: 't', payload: {}, target: { chatId: FORUM, threadId: null, sessionKey: FORUM } };
+    await dispatch({ ...job, voiceCallCaller: { userId: '43' } });
+    await dispatch(job);
+    assert.deepEqual(noted, [
+      ['mailbox-call', job.requestId, '43'], ['history-call', job.requestId],
+      ['mailbox-job', job.requestId], ['history-job', job.requestId],
+    ]);
+  });
+});
+

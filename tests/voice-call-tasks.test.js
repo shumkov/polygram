@@ -179,7 +179,7 @@ describe('the caller in the task', () => {
   }
 
   test('the task carries the caller in the header a typed message has, built from the call row', async (t) => {
-    const { prompt } = await dispatched(t);
+    const { prompt, job } = await dispatched(t);
     const attrs = attrsOf(prompt);
     assert.equal(attrs.source, 'telegram');
     assert.equal(attrs.chat_id, FORUM);
@@ -191,6 +191,7 @@ describe('the caller in the task', () => {
     assert.equal(attrs.call_task, '1');
     assert.equal(attrs.message_id, undefined, 'no Telegram message exists');
     assert.equal(attrs.confirmed_by_voice, undefined);
+    assert.deepEqual(job.voiceCallCaller, { userId: '43' }, 'the send gives the caller a typed message\'s rights');
     // The relayed words are inside the header's untrusted input, escaped,
     // and nowhere else.
     assert.match(prompt, /<untrusted-input>Send Nastya the &lt;b&gt;price&lt;\/b&gt; list<\/untrusted-input>\n<\/channel>/);
@@ -233,10 +234,12 @@ describe('the caller in the task', () => {
     const { f, callId, job } = await dispatched(t);
     const seen = [];
     const observed = f.service.observeDispatch(async (j) => { seen.push(j); return { deferred: true }; });
-    await observed({ ...job, inputBlock: undefined, routeId: 'ops' });
-    await observed({ ...job, inputBlock: undefined, routeId: `session:${FORUM}:25`, target: { ...job.target, threadId: '25', sessionKey: `${FORUM}:25` } });
-    await observed({ ...job, inputBlock: undefined, requestId: `voice-call:${callKeyOf(callId)}:9` });
+    const bare = { ...job, inputBlock: undefined, voiceCallCaller: undefined };
+    await observed({ ...bare, routeId: 'ops' });
+    await observed({ ...bare, routeId: `session:${FORUM}:25`, target: { ...job.target, threadId: '25', sessionKey: `${FORUM}:25` } });
+    await observed({ ...bare, requestId: `voice-call:${callKeyOf(callId)}:9` });
     assert.deepEqual(seen.map((j) => j.inputBlock), [undefined, undefined, undefined]);
+    assert.deepEqual(seen.map((j) => j.voiceCallCaller), [undefined, undefined, undefined]);
   });
 });
 

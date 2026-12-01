@@ -108,6 +108,13 @@ async function fixture(t, { config = umiConfig(), members = MEMBERS, getChatMemb
     service.noteJobSend(job);
     return { token: service.scope(chatId), job };
   };
+  // A live voice call's task is sent into a session: its caller's request.
+  const callInto = (chatId, callerId, n = ++turn) => {
+    const job = { target: { sessionKey: chatId }, routeId: `session:${chatId}`, requestId: `voice-call:AbCdEfGhIjKlMnOpQrStUv:${n}` };
+    service.instructions(chatId, job);
+    service.noteCallSend(job, { callerId });
+    return { token: service.scope(chatId), job };
+  };
   const row = (id) => db.raw.prepare('SELECT * FROM mailbox_messages WHERE id=?').get(id);
   const rows = () => db.raw.prepare('SELECT * FROM mailbox_messages ORDER BY rowid').all();
   const jobFor = (id) => db.raw.prepare("SELECT * FROM external_jobs WHERE request_id='mailbox:' || ?").get(id);
@@ -120,7 +127,7 @@ async function fixture(t, { config = umiConfig(), members = MEMBERS, getChatMemb
       answerCallbackQuery: async ({ text }) => { replies.push(text); } });
     return replies[0];
   };
-  return { db, config, jobs, service, posts, person, fold, roleTurn, jobInto, row, rows, jobFor, settle, htmlTo, richTo, press,
+  return { db, config, jobs, service, posts, person, fold, roleTurn, jobInto, callInto, row, rows, jobFor, settle, htmlTo, richTo, press,
     advance: (ms) => { clock += ms; }, setMembers: (next) => { answers = next; } };
 }
 const coded = (code) => (error) => error?.code === code;
@@ -616,3 +623,39 @@ test('passive tells to an assistant are refused under every alias before members
   assert.equal(f.rows().length, 0);
   assert.deepEqual(f.posts, []);
 });
+
+// A live voice call is its chat's session, and its task is its caller's
+// request there: it gets what that person's typed message gets.
+test('a call task in a role topic has a typed message\'s grant: it may ask another role, where any other job may only reply', async (t) => {
+  const f = await fixture(t);
+  assert.equal(f.service.identify({ token: f.jobInto(OPS).token }).depth, 2);
+  const { token } = f.callInto(OPS, IVAN);
+  assert.equal(f.service.identify({ token }).depth, 0, 'agent-org sees a human asking, as for a typed message');
+  assert.equal(f.service.send(token, { to: 'cmo', kind: 'ask', body: 'Is the December plan ready?' }).state, 'queued');
+});
+
+test('a person\'s own call in their DM is their own turn: it clears the taint and may reach a role, and ends with its turn', async (t) => {
+  const f = await fixture(t);
+  f.jobInto(DINA, 'mailbox-notice:m_0000000000000009');
+  f.service.noteTurnEnd(DINA, jobTurn({ routeId: `session:${DINA}`, requestId: 'mailbox-notice:m_0000000000000009' }));
+  const { token, job } = f.callInto(DINA, DINA);
+  assert.equal(f.service.identify({ token }).depth, 0);
+  assert.equal(f.service.send(token, { to: 'ops', kind: 'ask', body: 'When is the shoot?' }).state, 'queued');
+  f.service.noteTurnEnd(DINA, jobTurn(job));
+  assert.throws(() => f.service.send(token, { to: 'ops', kind: 'tell', body: 'after the turn' }), coded('MAILBOX_NOT_ALLOWED'));
+});
+
+test('a call in a DM by anyone but its person (call_validate refuses that) never acts for the person', async (t) => {
+  const f = await fixture(t);
+  const { token } = f.callInto(DINA, MAI);
+  assert.throws(() => f.service.send(token, { to: 'ops', kind: 'tell', body: 'x' }), coded('MAILBOX_NOT_ALLOWED'));
+  assert.equal(f.service.identify({ token }).depth, 2);
+});
+
+test('a person\'s call while another turn of their assistant is open does not clear the taint', async (t) => {
+  const f = await fixture(t);
+  f.jobInto(DINA, 'mailbox-notice:m_0000000000000009');
+  const { token } = f.callInto(DINA, DINA);
+  assert.throws(() => f.service.send(token, { to: 'ops', kind: 'tell', body: 'x' }), coded('MAILBOX_NOT_ALLOWED'));
+});
+
