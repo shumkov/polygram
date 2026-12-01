@@ -248,6 +248,13 @@ function toolMismatch(stored, sent) {
   if (cfg.type !== 'client') return `its type is ${cfg.type}`;
   if (cfg.name !== sent.tool_config.name) return `its name is ${cfg.name}`;
   if (cfg.expects_response !== false) return 'it waits for a response';
+  // Every parameter we sent, with its type: a dropped or retyped one (say,
+  // ask_agent's confirmed_by_voice as a string) breaks the call quietly.
+  for (const [name, prop] of Object.entries(sent.tool_config.parameters?.properties || {})) {
+    const stored = cfg.parameters?.properties?.[name];
+    if (!stored) return `its parameter ${name} is missing`;
+    if (stored.type !== prop.type) return `its parameter ${name} is ${stored.type} (expected ${prop.type})`;
+  }
   return null;
 }
 
@@ -352,12 +359,12 @@ async function applyAgent({ config, tools, agentId = null, toolIds = {}, llmSecr
     try {
       dictionary = await applyPronunciation(request, rules);
     } catch (err) {
-      // The dictionary is a second line for the name's stress (the prompt
-      // and greeting carry the mark too): a key without its permission must
-      // not hold back the rest of the agent.
+      // The dictionary is a second line for the name's stress (the call
+      // block marks it when the caller is Ivan): a key without its
+      // permission must not hold back the rest of the agent.
       if (err?.status !== 401 && err?.status !== 403) throw err;
       warnings.push(`pronunciation dictionary skipped: ElevenLabs answered HTTP ${err.status} (the key lacks the pronunciation dictionary permission).`
-        + ' The voice reads Ivan\'s name from the stress mark in the prompt and greeting alone; give the key that permission and run again.');
+        + ' The voice reads Ivan\'s name from the stress mark the call block adds for him alone; give the key that permission and run again.');
     }
   }
 
@@ -534,7 +541,7 @@ async function main(argv = process.argv.slice(2), { fetchImpl, log = console.log
   if (!args.keyFile) throw new Error('--key-file is required (an ElevenLabs key with ElevenAgents write)');
   const llmSecret = customLlmOf(config) ? readOrCreateLlmSecret(args.llmSecretFile) : null;
   const request = createClient({ apiKey: readKey(args.keyFile), fetchImpl, hidden: [llmSecret] });
-  if (!pronunciation) log('Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark in the prompt and greeting alone.');
+  if (!pronunciation) log('Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark the call block adds for him alone.');
   const result = await applyAgent({ config, tools, agentId: args.agentId, toolIds: args.toolIds, llmSecret, pronunciation, request });
   const attached = Object.entries(result.toolIds).map(([name, id]) => `${name} ${id}`).join(', ');
   log(`${result.created ? 'Created' : 'Updated'} agent ${result.agentId} with tools ${attached}`

@@ -279,7 +279,7 @@ function merge(into, patch) {
 // An in-memory ElevenLabs: workspace tools and agents. `dropToolIds`
 // stores agents without their tool ids (a silently ignored field);
 // `storedExpects` overrides what the stored tool says about waiting.
-function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterStored = null, alterRules = null, omitRules = false, dictionaryStatus = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
+function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCustomLlmKey = false, storedExpects, alterTool = null, alterStored = null, alterRules = null, omitRules = false, dictionaryStatus = null, agents: seedAgents = {}, tools: seedTools = {}, secrets: seedSecrets = {}, dictionaries: seedDictionaries = {} } = {}) {
   const calls = [];
   const tools = new Map(Object.entries(structuredClone(seedTools)));
   const agents = new Map(Object.entries(structuredClone(seedAgents)));
@@ -311,7 +311,8 @@ function fakeApi({ clientEvents = DEFAULT_EVENTS, dropToolIds = false, dropCusto
     const agentMatch = /^\/v1\/convai\/agents\/([^/]+)$/.exec(u.pathname);
     if (init.method === 'POST' && u.pathname === '/v1/convai/tools') {
       const id = `tool_ask${String(nextTool++).padStart(6, '0')}`;
-      const cfg = { ...body.tool_config, ...(storedExpects === undefined ? {} : { expects_response: storedExpects }) };
+      const cfg = { ...structuredClone(body.tool_config), ...(storedExpects === undefined ? {} : { expects_response: storedExpects }) };
+      if (alterTool) alterTool(cfg);
       tools.set(id, { id, tool_config: cfg });
       return reply(200, tools.get(id));
     }
@@ -452,6 +453,12 @@ describe('talk-agent-apply', () => {
 
   test('a stored tool that waits for a response fails the apply', async () => {
     await assert.rejects(run(fakeApi({ storedExpects: true, clientEvents: ['client_tool_call'] })), /tool_ask000001 .* waits for a response/);
+    // The read-back flag must survive as a boolean, or no task is ever
+    // confirmed by voice and the talker loops on its read-back.
+    const dropFlag = (cfg) => { if (cfg.name === 'ask_agent') delete cfg.parameters.properties.confirmed_by_voice; };
+    await assert.rejects(run(fakeApi({ alterTool: dropFlag, clientEvents: ['client_tool_call'] })), /parameter confirmed_by_voice is missing/);
+    const asString = (cfg) => { if (cfg.name === 'ask_agent') cfg.parameters.properties.confirmed_by_voice.type = 'string'; };
+    await assert.rejects(run(fakeApi({ alterTool: asString, clientEvents: ['client_tool_call'] })), /parameter confirmed_by_voice is string \(expected boolean\)/);
   });
 
   test('updating an agent updates its own tools in place and adds a missing one', async () => {
@@ -678,8 +685,8 @@ describe('talk-agent-apply', () => {
   test('a key without the dictionary permission applies everything else, with one warning', async () => {
     // The first live apply (2026-11-30): GET /v1/pronunciation-dictionaries
     // answered 401 and the whole run stopped, so the agent kept Flash and the
-    // 7 s turn timeout. The stress mark in the prompt and greeting still works
-    // without the dictionary.
+    // 7 s turn timeout. The stress mark the call block adds for Ivan still
+    // works without the dictionary.
     for (const status of [401, 403]) {
       const live = 'agent_2501m8j0xgpbfnybz201zy9f9kys';
       const api = fakeApi({ dictionaryStatus: status, agents: { [live]: { agent_id: live, conversation_config: { conversation: { client_events: ['client_tool_call'] } } } } });
@@ -708,7 +715,7 @@ describe('talk-agent-apply', () => {
       const out = await main(['--key-file', keyFile, '--llm-secret-file', secretFile, '--no-pronunciation-dictionary'], { fetchImpl: api.fetchImpl, log: (l) => lines.push(l) });
       assert.equal(out.pronunciationId, null);
       assert.ok(!api.steps().some((step) => step.includes('pronunciation-dictionaries')));
-      assert.deepEqual(lines.filter((l) => l.startsWith('Warning:')), ['Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark in the prompt and greeting alone.']);
+      assert.deepEqual(lines.filter((l) => l.startsWith('Warning:')), ['Warning: pronunciation dictionary skipped (--no-pronunciation-dictionary): the voice reads Ivan\'s name from the stress mark the call block adds for him alone.']);
       const dry = [];
       await main(['--dry-run', '--no-pronunciation-dictionary'], { fetchImpl: async () => { throw new Error('sent'); }, log: (l) => dry.push(l) });
       assert.doesNotMatch(dry[0], /pronunciation-dictionaries|pronunciation_dictionary_locators/);
