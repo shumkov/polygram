@@ -167,7 +167,9 @@ In `config.json`, under the bot (`bots.shumabit`, not the top-level `bot`):
 - `externalJobs.enabled` is already on for `shumabit`.
 
 Then switch calls on where they should work (default off), per chat or per
-topic; topics inherit the chat's value, and a topic can set its own:
+topic; topics inherit the chat's value, and a topic can set its own. Only a
+chat or topic switches calls on: `voiceCall` at bot level or in `defaults`
+is ignored, since it would open every group and DM of the bot:
 
 ```json
 "chats": { "<chat id>": { "voiceCall": true } }
@@ -178,8 +180,8 @@ sends `/talk` gets a link for themself alone (another member's tap is
 refused, "This link is for whoever sent /talk"). In a private chat that is
 its own person. In a group or topic the caller must be a member: `/talk`
 proves it, and the daemon asks Telegram again at most once a minute while
-the call hands over tasks, so someone who left the group is refused their
-next task. An anonymous admin or a channel posting in the group is told to
+the call hands over tasks, so someone who left the group, or was muted
+there, is refused their next task. An anonymous admin or a channel posting in the group is told to
 use their own account. A group with `requireMention` takes a bare `/talk`
 where calls are on (the command menu sends it so); `/talk@<bot>` always
 works.
@@ -206,7 +208,7 @@ it says calls are not enabled in this topic.
 **Call time.** `voiceCallDailyMinutes` (topic, then chat, then bot, then
 `defaults`; default 120) caps the minutes of calls in one chat or topic over
 the last 24 hours, and `voiceCallApp.monthlyMinutes` (default 1600) all the
-bot's calls in the UTC month. With less than 2 minutes left `/talk` and the
+bot's calls in the UTC month; each is a whole number of minutes, 2 or more. With less than 2 minutes left `/talk` and the
 call are refused and say which cap; a call gets at most what is left (an
 hour at most) and ends then ("Call ended: the call time here is used up").
 A call that never started counts nothing. The OpenAI project's spending
@@ -605,9 +607,17 @@ Ivan's rollout (2026-12-01): every chat below, on the `shumabit` bot, whose
 Mini App is already registered. After the release with group calls:
 
 1. **Re-apply the ElevenLabs agent** (its texts no longer name Ivan, and
-   `ask_agent` gained `confirmed_by_voice`), from the deployed package as in
-   section 2: `node scripts/talk-agent-apply.js --apply`, then check the
-   read-back it prints.
+   `ask_agent` gained `confirmed_by_voice`), as `shumabit` from the deployed
+   package, with the section 2 command for the VPS agent:
+
+   ```sh
+   polygram-talk-agent --key-file /home/shumabit/.config/polygram/elevenlabs.key \
+     --llm-secret-file /home/shumabit/.config/polygram/talk-llm.secret \
+     --agent-id agent_2501m8j0xgpbfnybz201zy9f9kys
+   ```
+
+   It reads everything back and fails if `ask_agent` lost
+   `confirmed_by_voice` or changed its type.
 2. **Config** under `bots.shumabit` and `chats` in
    `/home/shumabit/polygram/config.json` (back it up first), merging into
    what each chat already has:
@@ -648,13 +658,16 @@ Mini App is already registered. After the release with group calls:
    - `voiceCallDailyMinutes` stays at its default, 120 per chat or topic;
      set it on a chat or topic to change it. `monthlyMinutes` 1600 is the
      default too and is written out only to be visible.
-   - Never set `voiceCall` at bot level or in `defaults`: every private
-     chat of the bot would take calls.
+   - `voiceCall` is read from a chat or topic only; set at bot level or in
+     `defaults` it turns calls on nowhere.
 3. Restart the daemon (`polygram-shumabit`) and `polygram-talk` together
    (the talk service reads the new places and the capacity rule).
 4. **Check** with one call in a role topic: the talker names the role and
    the caller, a task reaches the role session with the caller's
    `user_id` and `via="voice-call"`, the answer in the topic addresses the
    caller by name, nothing else is posted, and a request to message a
-   customer is read back before it goes.
+   customer is read back before it goes. On GPT-Live, say yes to such a
+   read-back and check `journalctl -u polygram-talk` shows the task with
+   `confirmed=1`; `confirmed=0` after a clear yes means GPT-Live's backend
+   does not see the read-back, and the agent will ask again in the chat.
 

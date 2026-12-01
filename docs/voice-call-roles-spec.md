@@ -111,7 +111,9 @@ what will be done before it is handed over.
 ### 1. Where a call may be opened
 
 `resolvePlace` drops the private-only refusal; everything else stays:
-`voiceCall` resolves true (topic, chat, bot, `defaults`), external jobs are
+`voiceCall` is true for the topic or the chat (read from those two only,
+never from the bot or `defaults`, since a bot-wide switch would now open
+every group and DM; `lib/voice-call/flags.js`), external jobs are
 on, the backend is the Claude CLI or Codex, and the target resolver accepts
 the place (a topic isolated and configured, a forum's General as
 `general: true`). `VOICE_CALL_PRIVATE_ONLY` goes away.
@@ -148,7 +150,9 @@ post. There is no caller list; the caps (section 6) bound cost.
 - **Membership.** A typed message stops when a member is removed; a call must
   too. The voice-call service asks `getChatMember` at `call_validate` and
   again at each `call_submit`, with an answer at most one minute old;
-  `left` and `kicked` refuse (`VOICE_CALL_NOT_MEMBER`). When Telegram does
+  `left`, `kicked` and a muted member (`restricted` without
+  `can_send_messages`) refuse (`VOICE_CALL_NOT_MEMBER`), as Telegram stops
+  their typing; a failed lookup is not retried for a minute. When Telegram does
   not answer, an answer up to 10 minutes old counts; with none the call or
   task is refused.
 - **Page texts.** The page shows fixed texts per refusal (it never shows the
@@ -165,8 +169,9 @@ post. There is no caller list; the caps (section 6) bound cost.
   session. No merged calls.
 - **Capacity.** The talk service holds at most 8 live calls and today evicts
   the oldest for a ninth: someone else's call would drop. It refuses the new
-  call instead (`busy`, "Too many calls right now"), before `call_validate`,
-  so the link stays usable.
+  call instead (503 `full`, "Too many calls are going on right now"),
+  before `call_validate`, so the link stays usable; starts still on their
+  way count toward the 8, so two at once cannot both take the last place.
 
 ### 3. The caller in the task
 
@@ -329,13 +334,15 @@ rounded up; a call that ended `not-started` counts zero; live calls count.
 - `/talk` and `call_validate` refuse when less than 2 minutes are left
   (`VOICE_CALL_LIMIT_REACHED`): "Today's call time here is used up (60 of 60
   min); it frees up over the next 24 hours." or "This month's call time for
-  the bot is used up." The page shows the `limit` text.
+  the bot is used up." The page shows the `limit` start text.
 - `call_validate` returns `maxDurationS`, the smaller of 60 minutes and what
   is left of both caps; the call registry takes it per call (it has one
   global maximum today). The call ends then, silently like today's 60-minute
-  end, with reason `limit`; the ended-call answer to the page's ping carries
-  the reason, so the page shows the `limit` text instead of "The call has
-  ended". The link message already said how many minutes were left.
+  end, with reason `time-limit` (apart from `limit`, the per-call request
+  cap); the ended-call answer to the page's ping carries the reason, so the
+  page says "Call ended: the call time here is used up". A cap must be 2
+  minutes or more (less would refuse every call). The link message says how
+  much call time is left (the smaller of the two caps).
 - Calls running at once each get what was left at their start, so together
   they can overrun a cap by up to one call each. The OpenAI project's
   spending limit stays the hard stop.
@@ -405,9 +412,10 @@ labelled transcript lines, `session.thinking.append` on GPT-Live) belongs to
   `confirmed_by_voice` (rollout step 2). Past that, the guard is the agent's
   judgement, as for a typed message. Room speech (a TV, another person) is
   the risk Ivan accepted for his calls, now each caller's for their own.
-- **Taint.** A call never clears taint. People's-assistant taint is on
-  wherever `mailbox.assistants` is set (shumabit); a call task in such a DM is
-  handled as a job, as today.
+- **Taint.** In a role or group session a call never clears taint. In a
+  person's DM a call by that person is their own turn and clears the DM's
+  taint under the rule their typed message follows (section 3); a call by
+  anyone else there (call_validate admits no one else) acts for nobody.
 - **Same-UID.** Agent sessions run as the daemon's user and can read the bot
   token, the start-token key and the IPC secret, so a compromised agent could
   forge a call; it can already type into any session's pane. Unchanged; see
@@ -477,13 +485,16 @@ On the VPS: rollout steps 3 and 4.
    relayed from speech, and `confirmed_by_voice="true"` means they confirmed
    it after hearing it read back: the same as that request typed by them.
 3. **Config (Ivan, after merge):** the snippet in `docs/voice-call-setup.md`
-   (decision 4), caps at their defaults (120 a day, 1600 a month). Keep
-   `voiceCall` off at bot and `defaults` level. Then Ivan's own call in a
-   role topic: the talker names the
-   role and Ivan; the task reaches the role session with
-   `user_id="68861949"` and `via="voice-call"`; the answer in the topic
-   addresses him; nothing else is posted; `voice-call-started` carries the
-   thread; the minutes count.
+   (decision 4), caps at their defaults (120 a day, 1600 a month)
+   (`voiceCall` at bot or `defaults` level is ignored). Then Ivan's own call
+   in a role topic: the talker names the role and Ivan; the task reaches the
+   role session with `user_id="68861949"` and `via="voice-call"`; the answer
+   in the topic addresses him; nothing else is posted; `voice-call-started`
+   carries the thread; the minutes count. Then a read-back on GPT-Live: ask
+   it to send a message to someone, say yes to the read-back, and check the
+   talk log shows `confirmed=1` for that task (nothing in the repo proves
+   that GPT-Live's backend sees the voice's read-back sentence; `confirmed=0`
+   after a clear yes means it does not, and the agent would ask again).
 4. **A second person** (Dina) after Ivan's OK: her id in the task, her rules
    apply, Ivan cannot use her link.
 5. More topics by config.
