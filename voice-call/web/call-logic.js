@@ -319,6 +319,7 @@
     'voice-unavailable': 'The voice service is unavailable right now. Try again later.',
     'daemon-unavailable': 'Shumabit is restarting. Try again in a moment.',
     busy: 'Too many attempts. Wait a minute and try again.',
+    limit: 'The call time here is used up for now. Send /talk later to see how much is left.',
   };
 
   /**
@@ -329,6 +330,7 @@
     if (err && err.reason === 'silence' && Number.isInteger(err.minutes) && err.minutes > 0) {
       return `Call ended: ${err.minutes} ${err.minutes === 1 ? 'minute' : 'minutes'} of silence.`;
     }
+    if (err && err.reason === 'time-limit') return 'Call ended: the call time here is used up.';
     return 'The call has ended.';
   }
 

@@ -148,6 +148,7 @@ describe('POST /api/call/start', () => {
       ['VOICE_CALL_WRONG_USER', 403, 'wrong-user'],
       ['VOICE_CALL_NOT_MEMBER', 403, 'not-member'],
       ['VOICE_CALL_NOT_ENABLED', 403, 'unavailable'],
+      ['VOICE_CALL_LIMIT_REACHED', 403, 'limit'],
       ['DAEMON_UNAVAILABLE', 503, 'daemon-unavailable'],
       ['SOMETHING_ELSE', 503, 'daemon-unavailable'],
     ];
@@ -375,6 +376,23 @@ describe('real tasks through the daemon', () => {
       assert.deepEqual(gone.body, { error: 'ended', reason: 'silence', minutes: 10 });
       assert.ok(gone.minute <= 11, `refuse=${refuse}: ended at minute ${gone.minute}`);
     }
+  });
+
+  test('a call ends when the time the daemon gave it is up, and the page is told why', async (t) => {
+    let clock = 1_700_000_000_000;
+    const h = await harness(t, {
+      now: () => clock,
+      validateCall: () => ({ callId: CALL_ID, chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [], maxDurationS: 300 }),
+    });
+    await h.start();
+    for (let minute = 1; minute <= 4; minute += 1) {
+      clock += 60_000;
+      assert.equal((await h.post('/api/call/ping', { callId: CALL_ID }).then(h.json)).status, 200, `minute ${minute}`);
+    }
+    clock += 60_000;
+    const gone = await h.post('/api/call/ping', { callId: CALL_ID }).then(h.json);
+    assert.deepEqual([gone.status, gone.body], [404, { error: 'ended', reason: 'time-limit' }]);
+    assert.equal(h.calls.end.at(-1)?.reason, 'time-limit');
   });
 
   test('30 tasks per call; an unknown call or task is 404', async (t) => {

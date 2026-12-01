@@ -84,6 +84,7 @@ function fixture(t, { configOverrides, dbPath: reuse, getChatMember = null } = {
   return {
     config, db, dbPath, service, events, key, token, initData,
     setNow: (ms) => { clock = ms; },
+    now: () => clock,
     rowCount: () => db.raw.prepare('SELECT COUNT(*) AS n FROM voice_calls').get().n,
     row: (callId) => db.getVoiceCall(callKeyOf(callId)),
   };
@@ -96,7 +97,7 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'silenceEndS', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'maxDurationS', 'silenceEndS', 'superseded']);
     assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(out.chatLabel, 'Ivan DM');
@@ -247,6 +248,39 @@ describe('call_validate', () => {
     await f.service.prepare({ startToken: f.token(DM) });
     await f.service.prepare({ startToken: 'garbage' });
     assert.equal(lookups.length, 2);
+  });
+
+  // GPT-Live bills per minute and anyone in a group may call: a day's
+  // minutes per place and a month's per bot are capped.
+  test('a call gets the time left, at most an hour; less than 2 minutes left refuses /talk and the call', (t) => {
+    const f = fixture(t, { configOverrides: { voiceCallDailyMinutes: 30 } });
+    f.config.bot.voiceCallApp.monthlyMinutes = 1000;
+    const used = (minutes, chatId = DM) => {
+      const key = `used-${Math.random()}`;
+      f.db.startVoiceCall({ call_id: key, chat_id: chatId, thread_id: null, user_id: '9', started_at: f.now() - minutes * 60_000 - 1000 });
+      f.db.endVoiceCall({ call_id: key, end_reason: 'page-end', now: f.now() - 1000 });
+    };
+    used(20);
+    let startToken = f.token(DM);
+    assert.equal(f.service.createStartLink({ chatId: DM, userId: OPERATOR }).minutesLeft, 10);
+    const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
+    assert.equal(out.maxDurationS, 600);
+    f.db.endVoiceCall({ call_id: callKeyOf(out.callId), end_reason: 'page-end', now: f.now() + 9 * 60_000 });
+    f.setNow(f.now() + 9 * 60_000);
+    refusedWith(() => f.service.createStartLink({ chatId: DM, userId: OPERATOR }), 'VOICE_CALL_LIMIT_REACHED');
+    startToken = f.token(DM);
+    refusedWith(() => f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }), 'VOICE_CALL_LIMIT_REACHED');
+    // The monthly total counts every place of the bot.
+    f.config.bot.voiceCallApp.monthlyMinutes = 30;
+    f.config.bot.voiceCallDailyMinutes = 500;
+    refusedWith(() => f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR }), 'VOICE_CALL_LIMIT_REACHED');
+    assert.match(String((() => { try { f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: OPERATOR }); } catch (e) { return e.message; } })()), /month/);
+  });
+
+  test('with time to spare a call gets an hour', (t) => {
+    const f = fixture(t);
+    const startToken = f.token(DM);
+    assert.equal(f.service.validate({ initData: f.initData({ startParam: startToken }), startToken }).maxDurationS, 3600);
   });
 
   test('external jobs off for the bot refuses every call', (t) => {

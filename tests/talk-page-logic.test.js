@@ -97,7 +97,7 @@ describe('captions and results', () => {
     const start = server.slice(server.indexOf('async function callStart('), server.indexOf('function callEnd('));
     const codes = new Set([...Object.values(START_REFUSALS), ...[...start.matchAll(/error: '([a-z-]+)'/g)].map((m) => m[1])]);
     codes.delete('bad-request'); // the page never sends one
-    assert.deepEqual([...codes].sort(), ['busy', 'daemon-unavailable', 'expired', 'invalid', 'not-member', 'unavailable', 'voice-unavailable', 'wrong-user']);
+    assert.deepEqual([...codes].sort(), ['busy', 'daemon-unavailable', 'expired', 'invalid', 'limit', 'not-member', 'unavailable', 'voice-unavailable', 'wrong-user']);
     for (const code of codes) assert.notEqual(L.startErrorMessage(code), L.startErrorMessage('http-500'), code);
   });
 });
@@ -404,6 +404,7 @@ describe('page files', () => {
     // Why it ended, when the service says: its silence.
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 10 }), 'Call ended: 10 minutes of silence.');
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 1 }), 'Call ended: 1 minute of silence.');
+    assert.equal(L.endedMessage({ status: 404, reason: 'time-limit' }), 'Call ended: the call time here is used up.');
     assert.equal(L.endedMessage({ status: 404, code: 'unknown-call' }), 'The call has ended.');
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 'ten' }), 'The call has ended.');
     assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion \}/);

@@ -149,6 +149,14 @@ describe('call_end', () => {
     assert.ok(f.db.getVoiceCall(callKeyOf(callId)).finalized_at);
   });
 
+  test('a call whose capped time ran out is recorded as such and posts nothing', async (t) => {
+    const f = fixture(t);
+    const callId = f.open();
+    assert.equal((await f.service.end({ callId, transcript: TRANSCRIPT, reason: 'time-limit' })).jobSubmitted, true);
+    assert.equal(f.db.getVoiceCall(callKeyOf(callId)).end_reason, 'time-limit');
+    assert.deepEqual(f.sent, []);
+  });
+
   test('once only: a repeat is a duplicate and submits nothing more', async (t) => {
     const f = fixture(t);
     const callId = f.open();

@@ -49,7 +49,7 @@ describe('talk daemon client', () => {
     });
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
-      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600,
+      callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600, maxDurationS: 3600,
       engine: 'elevenlabs',
     });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
@@ -69,6 +69,18 @@ describe('talk daemon client', () => {
     for (const silenceEndS of [0, 60, 900, 3600]) {
       answer = { silenceEndS };
       assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).silenceEndS, silenceEndS);
+    }
+    // How long the call may last: the daemon's value (a minute cap can make
+    // it shorter than an hour), an hour when it sends none.
+    answer = {};
+    assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).maxDurationS, 3600);
+    for (const maxDurationS of [120, 600, 3600]) {
+      answer = { maxDurationS };
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).maxDurationS, maxDurationS);
+    }
+    for (const maxDurationS of [119, 3601, 0, '600', 1.5, null]) {
+      answer = { maxDurationS };
+      await assert.rejects(client.validateCall({ initData: 'i', startToken: 's' }), (err) => err.code === 'DAEMON_BAD_RESPONSE', String(maxDurationS));
     }
     for (const silenceEndS of [59, 3601, -1, '600', 1.5, null]) {
       answer = { silenceEndS };

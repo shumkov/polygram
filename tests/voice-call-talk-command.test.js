@@ -38,7 +38,7 @@ function harness(t, { voiceCalls: withService = true, botOverrides = {} } = {}) 
     },
   };
   const voiceCalls = withService ? createVoiceCallService({
-    config, db: {}, getSessionKey,
+    config, db: { listVoiceCallsSince: () => [] }, getSessionKey,
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
     getBotUsername: () => 'shumobot',
   }) : null;
@@ -62,7 +62,7 @@ describe('/talk', () => {
     const h = harness(t);
     assert.equal(await h.run('/talk'), true);
     assert.equal(h.replies.length, 1);
-    assert.equal(h.replies[0].text, 'Voice call with Ivan DM. The link works for 10 minutes.');
+    assert.equal(h.replies[0].text, 'Voice call with Ivan DM. The link works for 10 minutes. Call time left here today: 120 min.');
     const url = new URL(buttonUrl(h.replies[0]));
     assert.equal(`${url.origin}${url.pathname}`, 'https://t.me/shumobot/talk');
     const target = verifyStartToken(url.searchParams.get('startapp'), { key: loadOrCreateKey(h.keyFile) });
@@ -81,7 +81,7 @@ describe('/talk', () => {
     const h = harness(t);
     await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 43, user: 'Dina' });
     assert.equal(h.replies[0].text, 'Voice call with Shumabit@HOME · Music for Dina. The link works for 10 minutes, only for Dina.'
-      + ' Answers to what you ask are posted here, and the agent here keeps the call\'s transcript.');
+      + ' Answers to what you ask are posted here, and the agent here keeps the call\'s transcript. Call time left here today: 120 min.');
   });
 
   // Telegram groups reach the bot as "/talk@<bot>" when the command menu or
