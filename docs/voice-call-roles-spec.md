@@ -37,9 +37,9 @@ milestone 0.63.0 ("roles").
    lists no topics: chat-level `voiceCall` still covers every topic of a
    chat that isolates topics, listed or not (Ivan, 2026-12-01; section 1). Builds on the live call
 (`docs/voice-call-miniapp-spec.md`, phase 1) and the GPT-Live engine
-(`docs/voice-call-openai-engine-spec.md`). Speaker separation has its own
-spec (`docs/voice-call-speakers-spec.md`, branch `talk`) and is a later
-stage.
+(`docs/voice-call-openai-engine-spec.md`). Speaker separation (labels
+only, no per-speaker identity or rights) has its own spec
+(`docs/voice-call-speakers-spec.md`).
 
 ## Problem
 
@@ -362,14 +362,12 @@ Voice `marin` until an audition picks another. Russian works in practice;
 other languages the team speaks (Thai) are unverified, and a chat can switch
 to `elevenlabs` if one disappoints.
 
-### 8. Speaker separation (later)
+### 8. Speaker separation
 
-One rule shapes this stage: the header's `user` and `user_id` are always the
-caller the start token bound. Speaker labels from the later stage are
-attribution inside the untrusted text ("Dina asked …"), never an identity.
-The rest (a speakers field in the task, a caller list in the call block,
-labelled transcript lines, `session.thinking.append` on GPT-Live) belongs to
-`docs/voice-call-speakers-spec.md`.
+One rule holds throughout: the header's `user` and `user_id` are always the
+caller the start token bound. Speaker labels are attribution inside the task
+text (`"Dina: …"`) and transcript, never an identity, and never change rights
+or voice confirmation. See `docs/voice-call-speakers-spec.md`.
 
 ## Where the change lands
 
