@@ -26,6 +26,7 @@ const { send, createSender } = require('../lib/telegram/api');
 const { createHandleSendOverIpc } = require('../lib/handlers/ipc-send');
 const { resolveMaxFileOverride } = require('../lib/attachments');
 const { localFileBytes } = require('../lib/telegram/input-file');
+const { InputFile } = require('grammy');
 
 let db;
 let dbPath;
@@ -176,6 +177,26 @@ describe('outbound cap — IPC/cron path (the SDK-prod file route)', () => {
     const handler = createHandleSendOverIpc({ config: cfg, bot, tg, botName: 'shumabit' });
     const res = await handler({ method: 'sendDocument', params: { chat_id: '-100', document: { source: small } } });
     assert.equal(res.result.message_id, 42);
+  });
+
+  test('IPC approval video keeps streaming, caption and button through the normal Telegram adapter', async () => {
+    const video = tmpFileOfBytes(100_000, 'approval-video');
+    const cfg = capConfig();
+    const bot = makeFakeBot({ result: { message_id: 43, date: 1 } });
+    const tg = createSender(db, silentLogger(), cfg);
+    const handler = createHandleSendOverIpc({ config: cfg, bot, tg, botName: 'shumabit' });
+    const reply_markup = { inline_keyboard: [[{ text: 'Approve', callback_data: 'approve:one' }]] };
+    const res = await handler({ method: 'sendVideo', source: 'agent-org', params: {
+      chat_id: '-100', video: { source: video }, supports_streaming: true,
+      caption: 'Device playback preview', reply_markup,
+    } });
+    assert.equal(res.result.message_id, 43);
+    assert.equal(bot.calls[0].method, 'sendVideo');
+    assert.ok(bot.calls[0].params.video instanceof InputFile);
+    assert.equal(bot.calls[0].params.supports_streaming, true);
+    assert.equal(bot.calls[0].params.caption, 'Device playback preview');
+    assert.deepEqual(bot.calls[0].params.reply_markup, reply_markup);
+    assert.equal(db.raw.prepare('SELECT source FROM messages WHERE msg_id=43').get().source, 'agent-org');
   });
 });
 
