@@ -180,7 +180,7 @@ describe('outbound cap — IPC/cron path (the SDK-prod file route)', () => {
   });
 
   test('IPC approval video keeps streaming, caption and button through the normal Telegram adapter', async () => {
-    const video = tmpFileOfBytes(100_000, 'approval-video');
+    const video = process.env.APPROVAL_VIDEO_REPLAY_FILE || tmpFileOfBytes(100_000, 'approval-video');
     const cfg = capConfig();
     const bot = makeFakeBot({ result: { message_id: 43, date: 1 } });
     const tg = createSender(db, silentLogger(), cfg);
