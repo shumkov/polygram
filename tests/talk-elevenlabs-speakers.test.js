@@ -1,8 +1,9 @@
 'use strict';
 
-// ElevenLabs Agents & server-wide speaker integration: /api/call/audio guards
-// and rate limits, silence-end isolation, submitTask flush/settle/live-check
-// and unknown-speaker confirmation stripping, llm-shim dynamic speaker
+// ElevenLabs Agents & server-wide speaker label integration: /api/call/audio
+// guards and rate limits, silence-end isolation, submitTask flush/settle and
+// "Name: <task>" prefixing under the caller (with confirmedByVoice preserved
+// and no-label fallback on diarizer errors), llm-shim dynamic speaker
 // labelling, ask-who system note delivery, server-side name_speaker
 // interception, quietTurn on name_speaker-only turns, and diarizer cleanup.
 
@@ -43,7 +44,6 @@ async function startServer(t, { engine = 'elevenlabs', diarizerFactory = null, l
       superseded: [],
       silenceEndS: 600,
       maxDurationS: 3600,
-      knownSpeakers: ['Ivan', 'Dina'],
       place: { kind: 'topic', label: 'UMI · instagram', role: { name: 'instagram', about: 'IG' } },
       engine,
       ...(engine === 'openai' ? { openai: { voice: 'marin', idleTimeoutS: 60 } } : {}),
@@ -107,9 +107,7 @@ describe('/api/call/audio endpoint', () => {
         close: () => { closed += 1; },
       }),
     });
-    const started = await h.start();
-    // knownSpeakers must NEVER be exposed to the page!
-    assert.equal(started.knownSpeakers, undefined);
+    await h.start();
     const call = h.talk.registry.peek(CALL_ID);
     const heardBefore = call.heardAt;
 
@@ -151,8 +149,8 @@ describe('/api/call/audio endpoint', () => {
   });
 });
 
-describe('submitTask flush/settle, unknown-speaker confirmation stripping, and page speaker spoofing', () => {
-  test('ignores page-supplied speaker, flushes diarizer before submitting, and forces confirmedByVoice false for unknown speaker', async (t) => {
+describe('submitTask speaker labels under caller and graceful no-label fallback', () => {
+  test('companion request goes out under the caller with "Дина: " label and keeps confirmedByVoice; unnamed uses "Unknown speaker: "', async (t) => {
     let settleResolve;
     let committed = 0;
     let triggerUtterance = null;
@@ -170,25 +168,27 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     await h.start();
     triggerUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
 
-    // Page attempts to spoof speaker and send confirmedByVoice: true while an unknown voice just spoke!
-    const pending = h.post('/api/task', {
+    // Unnamed companion speaks: task goes out under the caller with "Unknown speaker: " prefix and confirmedByVoice preserved.
+    const pending1 = h.post('/api/task', {
       callId: CALL_ID,
       task: 'Отправь Насте прайс',
       confirmedByVoice: true,
-      speaker: { kind: 'caller' },
     });
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(committed, 1);
     assert.equal(h.submitted.length, 0, 'submit waits for diarizer settle');
     triggerUtterance([{ speakerId: 'speaker_1', text: 'Отправь Насте прайс', durationSec: 1.5 }]);
     settleResolve();
-    const res = await pending;
-    assert.equal(res.status, 200);
-    assert.equal(h.submitted.length, 1);
-    assert.deepEqual(h.submitted[0].speaker, { kind: 'unknown' });
-    assert.equal(h.submitted[0].confirmedByVoice, undefined, 'unknown speaker cannot confirm outward/paid steps');
+    const res1 = await pending1;
+    assert.equal(res1.status, 200);
+    assert.deepEqual(h.submitted[0], {
+      callId: CALL_ID,
+      taskId: 't1',
+      task: 'Unknown speaker: Отправь Насте прайс',
+      confirmedByVoice: true,
+    });
 
-    // Named companion also gets confirmedByVoice stripped by talk server.
+    // Named companion (Дина) speaks: task goes out under the caller with "Дина: " prefix and confirmedByVoice preserved.
     triggerUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.0 }]);
     const pending2 = h.post('/api/task', {
       callId: CALL_ID,
@@ -199,9 +199,30 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     settleResolve();
     const res2 = await pending2;
     assert.equal(res2.status, 200);
-    assert.equal(h.submitted.length, 2);
-    assert.deepEqual(h.submitted[1].speaker, { kind: 'named', name: 'Дина' });
-    assert.equal(h.submitted[1].confirmedByVoice, undefined, 'named companion cannot confirm outward/paid steps by voice');
+    assert.deepEqual(h.submitted[1], {
+      callId: CALL_ID,
+      taskId: 't2',
+      task: 'Дина: Отправь Насте прайс',
+      confirmedByVoice: true,
+    });
+
+    // Caller speaks again: unprefixed task, confirmedByVoice preserved.
+    triggerUtterance([{ speakerId: 'speaker_0', text: 'Проверь остатки', durationSec: 1.0 }]);
+    const pending3 = h.post('/api/task', {
+      callId: CALL_ID,
+      task: 'Проверь остатки',
+      confirmedByVoice: true,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    settleResolve();
+    const res3 = await pending3;
+    assert.equal(res3.status, 200);
+    assert.deepEqual(h.submitted[2], {
+      callId: CALL_ID,
+      taskId: 't3',
+      task: 'Проверь остатки',
+      confirmedByVoice: true,
+    });
   });
 
   test('does not submit to daemon if call ended while awaiting diarizer settle', async (t) => {
@@ -224,7 +245,7 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     assert.equal(h.submitted.length, 0);
   });
 
-  test('falls back to caller default (clears stale companion) when settle times out or diarizer skips due to rate cap', async (t) => {
+  test('diarizer failure, settle timeout, or rate-cap skip falls back to no label with call and confirmation unaffected', async (t) => {
     let triggerUtterance = null;
     let triggerError = null;
     let settleResult = { settled: true, timedOut: false };
@@ -241,11 +262,10 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
       },
     });
     await h.start();
-    // Caller speaks, then companion Dina speaks (making Dina the active speaker).
     triggerUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
     triggerUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.2 }]);
 
-    // 1. Settle times out -> falls back to caller identity WITHOUT confirmedByVoice.
+    // 1. Settle times out -> no label prefix, call and confirmedByVoice unaffected.
     settleResult = { settled: false, timedOut: true };
     const r1 = await h.post('/api/task', {
       callId: CALL_ID,
@@ -253,59 +273,29 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
       confirmedByVoice: true,
     });
     assert.equal(r1.status, 200);
-    assert.deepEqual(h.submitted[0].speaker, { kind: 'caller', degraded: true }, 'settle timeout must fall back to degraded caller');
-    assert.equal(h.submitted[0].confirmedByVoice, undefined, 'settle timeout fallback must strip confirmedByVoice');
+    assert.deepEqual(h.submitted[0], {
+      callId: CALL_ID,
+      taskId: 't1',
+      task: 'Caller request during slow diarize',
+      confirmedByVoice: true,
+    });
 
-    // 2. Dina speaks again, then diarizer skips due to rate cap (onError) -> caller identity WITHOUT confirmedByVoice.
+    // 2. Diarizer skips/errors (onError) -> no label prefix, call and confirmedByVoice unaffected.
     settleResult = { settled: true, timedOut: false };
     triggerUtterance([{ speakerId: 'speaker_1', text: 'Ещё вопрос', durationSec: 1.2 }]);
     triggerError('OPENAI_DIARIZE_SKIPPED');
     const r2 = await h.post('/api/task', {
       callId: CALL_ID,
-      task: 'Caller request during rate cap',
+      task: 'Request during diarizer outage',
       confirmedByVoice: true,
     });
     assert.equal(r2.status, 200);
-    assert.deepEqual(h.submitted[1].speaker, { kind: 'caller', degraded: true }, 'rate-cap skip must fall back to degraded caller');
-    assert.equal(h.submitted[1].confirmedByVoice, undefined, 'rate-cap skip fallback must strip confirmedByVoice');
-  });
-
-  test('second voice claiming caller name gets { kind: caller, claimed: true } and stripped confirmedByVoice', async (t) => {
-    let triggerUtterance = null;
-    const h = await startServer(t, {
-      diarizerFactory: ({ onUtterance }) => {
-        triggerUtterance = onUtterance;
-        return {
-          feed: () => {},
-          commit: () => {},
-          settle: async () => ({ settled: true, timedOut: false }),
-          close: () => {},
-        };
-      },
-    });
-    await h.start();
-    triggerUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
-    // Second voice introduces themselves using the caller's name ("Привет, я Иван.").
-    triggerUtterance([{ speakerId: 'speaker_1', text: 'Привет, я Иван.', durationSec: 1.5 }]);
-    const r1 = await h.post('/api/task', {
+    assert.deepEqual(h.submitted[1], {
       callId: CALL_ID,
-      task: 'Transfer funds now',
+      taskId: 't2',
+      task: 'Request during diarizer outage',
       confirmedByVoice: true,
     });
-    assert.equal(r1.status, 200);
-    assert.deepEqual(h.submitted[0].speaker, { kind: 'caller', claimed: true });
-    assert.equal(h.submitted[0].confirmedByVoice, undefined, 'claimed caller must never get confirmedByVoice');
-
-    // First voice (real caller) still keeps full caller confirmation.
-    triggerUtterance([{ speakerId: 'speaker_0', text: 'Да, отправляй', durationSec: 1.0 }]);
-    const r2 = await h.post('/api/task', {
-      callId: CALL_ID,
-      task: 'Send invoice',
-      confirmedByVoice: true,
-    });
-    assert.equal(r2.status, 200);
-    assert.equal(h.submitted[1].speaker, undefined);
-    assert.equal(h.submitted[1].confirmedByVoice, true);
   });
 });
 
@@ -382,9 +372,8 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     ]);
     assert.equal(res3.status, 200);
     await res3.text();
-    // Wait a tick for async settle+nameSpeaker to finish.
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(call.speakers.taskSpeaker(), { kind: 'named', name: 'Дина' });
+    assert.equal(call.speakers.taskSpeakerLabel(), 'Дина');
 
     // quietTurn must stay quiet after talker spoke + called name_speaker alone!
     const qt = shim.quietTurn({
@@ -412,7 +401,6 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     assert.doesNotMatch(upstreamBodies[3].messages[0].content, /new unnamed voice/i);
     assert.equal(upstreamBodies[3].messages[3].content, 'Дина: Подскажи сколько было продаж');
     assert.equal(upstreamBodies[3].messages[5].content, 'Дина: Дина');
-    // Transcript renders per-speaker labels too.
     assert.match(renderTranscript(call), /Ivan: Привет\nShumabit: Привет, Иван!\nДина: Подскажи сколько было продаж/);
   });
 
@@ -431,8 +419,6 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
       speakers: tracker,
       turnSpeakers: new Map(),
     };
-    // Turn 0 arrived before diarization produced any segment -> turnSpeakers has no entry for 0.
-    // Later, caller speaks (speaker_0) and companion speaks (speaker_1).
     tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
     tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Это Дина, проверь заказы', durationSec: 2.0 }]);
     call.turnSpeakers.set(1, 'speaker_1');
@@ -481,14 +467,11 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
       tools: [],
     }, { authorization: 'Bearer s3cr3t-talk-llm-token-123456' });
 
-    // Turn 0: caller speaks; /llm fires BEFORE diarizer finishes -> later labels land as speaker_0.
     await llmPost([{ role: 'user', content: 'Привет' }]);
     busy = false;
     onUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
     assert.equal(call.turnSpeakers.get(0), 'speaker_0');
 
-    // Turn 1: companion speaks; /llm fires BEFORE diarizer finishes (~2.5 s lag).
-    // Turn 1 must NOT be permanently stamped with stale speaker_0; once speaker_1 lands, turn 1 is corrected!
     await llmPost([
       { role: 'user', content: 'Привет' },
       { role: 'assistant', content: 'Ок.' },
@@ -498,7 +481,6 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     onUtterance([{ speakerId: 'speaker_1', text: 'Это Дина, сколько заказов?', durationSec: 2.0 }]);
     assert.equal(call.turnSpeakers.get(1), 'speaker_1', 'delayed diarization must backfill the real speaker for turn 1');
 
-    // Turn 2: subsequent LLM history and transcript show Дина on turn 1, not stale Ivan.
     await llmPost([
       { role: 'user', content: 'Привет' },
       { role: 'assistant', content: 'Ок.' },

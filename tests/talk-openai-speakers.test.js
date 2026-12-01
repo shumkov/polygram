@@ -45,13 +45,12 @@ function fakeTimers(initialNow = 10_000) {
 }
 
 describe('GPT-Live session config for speakers', () => {
-  test('includes name_speaker alongside ask_agent and adds knownSpeakers to instructions', () => {
+  test('includes name_speaker alongside ask_agent and multi-speaker instructions without caller names', () => {
     const session = live.buildSessionConfig({
       prompts: PROMPTS,
       call: {
         callerName: 'Dina',
         chatLabel: 'UMI · instagram',
-        knownSpeakers: ['Ivan', 'Dina'],
         place: { kind: 'topic', label: 'UMI · instagram', role: { name: 'instagram', about: 'Instagram organic' } },
       },
       settings: { voice: 'marin', idleTimeoutS: 60 },
@@ -60,7 +59,7 @@ describe('GPT-Live session config for speakers', () => {
     assert.deepEqual(session.delegation.responses.tools.map((t) => t.name), ['ask_agent', 'name_speaker']);
     assert.equal(session.delegation.responses.tools[1].strict, true);
     assert.equal(session.delegation.responses.tools[1].parameters.additionalProperties, false);
-    assert.match(session.instructions, /People who may share this call: Ivan, Dina/);
+    assert.doesNotMatch(session.instructions, /People who may share this call/);
     assert.match(session.instructions, /who is speaking|who's speaking/i);
     assert.doesNotMatch(JSON.stringify(session.delegation.responses.tools), /Ivan|Иван/);
   });
@@ -164,8 +163,9 @@ describe('GPT-Live call controller with speakers and diarizer', () => {
       sideband: { send: (e) => { sent.push(e); return true; }, isOpen: () => true },
       tasks: {
         submit: async (task, opts) => {
-          submitted.push({ task, opts, speaker: speakers.taskSpeaker() });
-          return { taskId: 't1', speakerName: speakers.taskSpeaker().name || call.callerName };
+          const label = speakers.taskSpeakerLabel();
+          submitted.push({ task, opts, label });
+          return { taskId: 't1', speakerName: label || call.callerName };
         },
         refresh: async () => taskResult,
       },
@@ -205,7 +205,7 @@ describe('GPT-Live call controller with speakers and diarizer', () => {
     });
     await new Promise((r) => setImmediate(r));
     assert.equal(submitted.length, 1);
-    assert.deepEqual(submitted[0].speaker, { kind: 'named', name: 'Дина' });
+    assert.equal(submitted[0].label, 'Дина');
 
     // Task completes: commentary addresses Дина, not Ivan!
     taskResult = { state: 'done', result: 'Пять заказов.' };
