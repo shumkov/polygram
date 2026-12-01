@@ -169,13 +169,15 @@ test('recovery of an unknown Codex job proves inactivity without spawning, so it
   assert.equal(await paused.runtime.recoverInactive(job, () => { throw new Error('must not confirm'); }), false);
 });
 
-test('a live process of the other backend fails the job instead of sending into it', async () => {
+test('a live process of the other backend never receives a send and switches lazily only when idle and supported', async () => {
+  const sdk = { backend: 'sdk', inFlight: false };
+  const fSdk = fixture({ pm: { get: () => sdk, getModelSettingsStatus: async () => ({ outcome: 'unavailable', reason: 'wrong-runtime' }) } });
+  const sdkResult = await fSdk.runtime.dispatch(job);
+  assert.equal(sdkResult.outcome, 'failed');
+  assert.equal(fSdk.calls.length, 0);
+
   const cli = { backend: 'cli', inFlight: false, probeBusyState: async () => ({ busy: false }) };
-  const f = fixture({ pm: { get: () => cli, getModelSettingsStatus: async () => ({ outcome: 'unavailable', reason: 'wrong-runtime' }) } });
-  const result = await f.runtime.dispatch(job);
-  assert.equal(result.outcome, 'failed');
-  assert.equal(f.calls.length, 0);
-  const g = fixture({ pm: { get: () => undefined, getModelSettingsStatus: async () => ({ outcome: 'not-loaded' }) }, getOrSpawnForChat: async () => cli });
+  const g = fixture({ pm: { get: () => cli, getModelSettingsStatus: async () => ({ outcome: 'not-loaded' }) }, getOrSpawnForChat: async () => cli });
   assert.equal((await g.runtime.dispatch(job)).outcome, 'failed');
   assert.equal(g.calls.length, 0);
 });

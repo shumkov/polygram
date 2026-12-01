@@ -171,7 +171,7 @@ test('polygram wires startup recovery to Codex and never to tmux', () => {
   assert.doesNotMatch(tmuxWiring, /startupRecovery/);
   assert.match(
     startupRecoveryWiring,
-    /persistedLeaseStatus:\s*db\.getCodexLease\(\)\?\.status \?\? null/,
+    /hasPersistedOwnership:\s*activeCodexLeases\.length > 0/,
   );
   assert.match(codexWiring, /startupRecovery/);
 });

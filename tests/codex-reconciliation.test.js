@@ -175,7 +175,7 @@ test('failed generation settlement is one exact non-replayable DB transaction', 
     });
 
     assert.equal(db.getCodexAttempt('attempt-a').recovery_state, 'ambiguous');
-    assert.equal(db.getCodexLease().status, 'clear');
+    assert.equal(db.getCodexLease('chat-a').status, 'clear');
     assert.equal(db.getMessage('chat-a', 42).handler_status, 'codex-ambiguous');
     assert.equal(
       db.getMessage('chat-a', 43).handler_status,
@@ -289,7 +289,7 @@ test('managed cleanup settles an exact durable active generation after containme
       `).get().state,
       'active',
     );
-    assert.equal(db.getCodexLease().status, 'active');
+    assert.equal(db.getCodexLease('chat-active-cleanup').status, 'active');
     assert.equal(
       db.raw.prepare(`
         SELECT COUNT(*) AS count
@@ -350,8 +350,8 @@ test('managed cleanup settles an exact durable active generation after containme
     );
     assert.deepEqual(
       {
-        generation_id: db.getCodexLease().generation_id,
-        status: db.getCodexLease().status,
+        generation_id: db.getCodexLease('chat-active-cleanup').generation_id,
+        status: db.getCodexLease('chat-active-cleanup').status,
       },
       {
         generation_id: null,
@@ -476,7 +476,7 @@ test('failed generation settlement rolls back every operational row on a late ch
         SELECT * FROM codex_generations ORDER BY generation_id
       `).all(),
       lease: db.raw.prepare(`
-        SELECT * FROM codex_daemon_lease ORDER BY singleton
+        SELECT * FROM codex_session_leases ORDER BY session_key
       `).all(),
       attempts: db.raw.prepare(`
         SELECT * FROM codex_turn_attempts ORDER BY attempt_id
@@ -620,7 +620,7 @@ test('provider-session mismatch rolls failed settlement back', () => {
         error.code === 'CODEX_FAILED_GENERATION_SETTLEMENT_CONFLICT'
       ),
     );
-    assert.equal(db.getCodexLease().status, 'quarantined');
+    assert.equal(db.getCodexLease('chat-a').status, 'quarantined');
     assert.equal(db.getCodexAttempt('attempt-a').recovery_state, 'ambiguous');
     assert.equal(
       db.getProviderSession(
@@ -1038,7 +1038,7 @@ describe('Codex ambiguity reconciliation', () => {
       ts: 2000,
     });
 
-    assert.equal(db.getCodexLease().status, 'quarantined');
+    assert.equal(db.getCodexLease('chat-a').status, 'quarantined');
     assert.equal(
       db.reconstructCodexRecovery({ ...identity, now: 2100 }).status,
       'recovery-blocked',
@@ -1054,14 +1054,14 @@ test('clear-lease boot reconstruction rolls back identity when lease update fail
       'clear',
     );
     db.raw.prepare(`
-      INSERT INTO codex_daemon_lease (
-        singleton, generation_id, stable_host_id, boot_session_id,
+      INSERT INTO codex_session_leases (
+        session_key, generation_id, stable_host_id, boot_session_id,
         status, quarantine_reason, acquired_ts, updated_ts, released_ts
-      ) VALUES (1, NULL, 'host-a', 'boot-a', 'clear', NULL, NULL, 1000, 1000)
+      ) VALUES ('chat-a', NULL, 'host-a', 'boot-a', 'clear', NULL, NULL, 1000, 1000)
     `).run();
     db.raw.exec(`
       CREATE TRIGGER reject_clear_lease_boot_update
-      BEFORE UPDATE OF boot_session_id ON codex_daemon_lease
+      BEFORE UPDATE OF boot_session_id ON codex_session_leases
       WHEN NEW.boot_session_id = 'boot-b'
       BEGIN
         SELECT RAISE(ABORT, 'injected clear lease boot update failure');
@@ -1084,7 +1084,7 @@ test('clear-lease boot reconstruction rolls back identity when lease update fail
       `).get().last_boot_session_id,
       'boot-a',
     );
-    assert.equal(db.getCodexLease().boot_session_id, 'boot-a');
+    assert.equal(db.getCodexLease('chat-a').boot_session_id, 'boot-a');
   } finally {
     cleanupDb(dbPath, db);
   }
@@ -1131,7 +1131,7 @@ test('startup reconstruction never infers provider ownership missing from the ge
         SELECT * FROM codex_generations ORDER BY generation_id
       `).all(),
       lease: db.raw.prepare(`
-        SELECT * FROM codex_daemon_lease ORDER BY singleton
+        SELECT * FROM codex_session_leases ORDER BY session_key
       `).all(),
       attempts: db.raw.prepare(`
         SELECT * FROM codex_turn_attempts ORDER BY attempt_id
@@ -1237,7 +1237,7 @@ describe('Codex host and boot reconstruction', () => {
     assert.deepEqual(restored.replayableAttemptIds, []);
     assert.deepEqual(restored.unresolvedAttemptIds, ['attempt-a']);
     assert.equal(db.getCodexAttempt('attempt-a').recovery_state, 'ambiguous');
-    assert.equal(db.getCodexLease().status, 'clear');
+    assert.equal(db.getCodexLease('chat-a').status, 'clear');
     assert.equal(
       db.raw.prepare(`
         SELECT COUNT(*) AS count
@@ -1269,7 +1269,7 @@ describe('Codex host and boot reconstruction', () => {
     assert.equal(restored.containmentReleased, true);
     assert.deepEqual(restored.unresolvedAttemptIds, ['attempt-a']);
     assert.equal(db.getCodexAttempt('attempt-a').recovery_state, 'ambiguous');
-    assert.equal(db.getCodexLease().status, 'clear');
+    assert.equal(db.getCodexLease('chat-a').status, 'clear');
 
     const repeated = db.reconstructCodexRecovery({
       ...nextBoot,
@@ -1288,8 +1288,8 @@ describe('Codex host and boot reconstruction', () => {
     });
     assert.equal(restored.status, 'integrity-blocked');
     assert.equal(restored.reason, 'stable-host-mismatch');
-    assert.equal(db.getCodexLease().status, 'quarantined');
-    assert.equal(db.getCodexLease().stable_host_id, 'host-a');
+    assert.equal(db.getCodexLease('chat-a').status, 'quarantined');
+    assert.equal(db.getCodexLease('chat-a').stable_host_id, 'host-a');
   });
 
   test('missing or corrupt persisted identity fails closed', () => {

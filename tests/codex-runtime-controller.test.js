@@ -1564,7 +1564,7 @@ test('real SQLite delivery settlement is idempotent through the controller', asy
 
   assert.equal(db.getCodexAttempt(owner.attemptId).recovery_state, 'settled');
   assert.equal(
-    db.getCodexLease().status,
+    db.getCodexLease(proc.sessionKey).status,
     'active',
     'delivery cannot retire a generation before transport closure and verification',
   );
@@ -3211,7 +3211,7 @@ test('real SQLite keeps the lease after an aborted verifier and late delivery', 
     providerTurnId: 'turn-aborted-real',
   });
   assert.equal(db.getCodexAttempt(owner.attemptId).recovery_state, 'settled');
-  assert.equal(db.getCodexLease().status, 'active');
+  assert.equal(db.getCodexLease(proc.sessionKey).status, 'active');
   assert.equal(
     db.raw.prepare(`
       SELECT state FROM codex_generations WHERE generation_id = ?
@@ -3285,8 +3285,8 @@ test('real SQLite transaction commits generation, prepared attempt, and lease to
   assert.equal(db.getCodexAttempt('attempt-real').delivery_state, 'prepared');
   assert.deepEqual(
     {
-      generation_id: db.getCodexLease().generation_id,
-      status: db.getCodexLease().status,
+      generation_id: db.getCodexLease(proc.sessionKey).generation_id,
+      status: db.getCodexLease(proc.sessionKey).status,
     },
     {
       generation_id: 'generation-real',
@@ -3495,4 +3495,35 @@ test('queued turn start cannot enter an old trusted process after deployment dri
     generationId: proc.generationId, hostIdentity: 'host:current', bootSessionIdentity: 'boot:current',
     attemptId: 'queued-1', threadId: 'thread-queued-1', clientUserMessageId: 'user-queued-1' }), { code: 'CODEX_DEPLOYMENT_CONFIG_INVALID' });
   assert.equal(calls.filter((call) => call[0] === 'turn-start-prepared').length, 0);
+});
+
+test('retiring a stopped Codex generation preserves a freshly prepared replacement receipt sharing cached spawnProfile', async () => {
+  const { controller, receipt } = fixture();
+  controller.initialize();
+  await controller.prepareSession({ sessionKey: '100', chatId: '100' });
+  const oldProc = await registerDurableProcess(controller, receipt);
+
+  // Simulate the next turn's buildSpawnContext calling prepareSession before
+  // ProcessManager kills the old Stopped generation (cached catalog returns
+  // the exact same spawnProfile receipt reference).
+  await controller.prepareSession({ sessionKey: '100', chatId: '100' });
+
+  await controller.checkpointSink({
+    kind: 'stop-empty-registry-observed',
+    generationId: oldProc.generationId,
+    hostIdentity: 'host:current',
+    bootSessionIdentity: 'boot:current',
+  });
+  oldProc.closed = true;
+  oldProc.emit('close');
+  await controller.verifyCodexRetirement({
+    sessionKey: '100',
+    generationId: oldProc.generationId,
+  });
+
+  const resolved = controller.resolveReceipt('100', {
+    runtime: 'codex',
+    spawnProfileId: receipt.spawnProfileId,
+  });
+  assert.equal(resolved, receipt);
 });

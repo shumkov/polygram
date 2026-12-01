@@ -727,7 +727,7 @@ describe('resolveRuntimeConfig — backend/session compatibility', () => {
     assert.equal(noChatValues.agent, null);
   });
 
-  test('Codex resolves cwd but never reuses Claude agent as instructions', () => {
+  test('Codex resolves cwd and agent with topic > chat precedence and reflects agent in identity', () => {
     const availability = codexAvailability({
       model: 'gpt-test',
       effort: 'high',
@@ -752,7 +752,7 @@ describe('resolveRuntimeConfig — backend/session compatibility', () => {
       },
       { codexAvailability: availability },
     );
-    const changedClaudeAgent = resolve(
+    const changedAgent = resolve(
       {
         defaults: {
           cwd: '/default',
@@ -773,10 +773,10 @@ describe('resolveRuntimeConfig — backend/session compatibility', () => {
     );
 
     assert.equal(first.cwd, '/codex');
-    assert.equal(first.agent, null);
+    assert.equal(first.agent, 'claude-agent-a');
     assert.equal(first.sources.cwd, 'chat');
-    assert.equal(first.sources.agent, null);
-    assert.equal(first.runtimeConfigIdentity, changedClaudeAgent.runtimeConfigIdentity);
+    assert.equal(first.sources.agent, 'chat');
+    assert.notEqual(first.runtimeConfigIdentity, changedAgent.runtimeConfigIdentity);
   });
 });
 
@@ -842,11 +842,34 @@ describe('resolveRuntimeConfig — provider model isolation', () => {
     assert.equal(got.effortField, 'codexEffort');
   });
 
-  test('missing Codex selection fails closed rather than using Claude fields', () => {
+  test('missing codexModel maps Claude model to deterministic Codex default rather than forwarding Claude names, and still fails closed without cwd', () => {
+    const mapped = resolve(
+      {
+        defaults: { cwd: '/work' },
+        chats: {
+          '100': {
+            pm: 'codex',
+            codexEnabled: true,
+            model: 'claude-opus',
+            effort: 'high',
+          },
+        },
+      },
+      {
+        codexAvailability: codexAvailability({
+          model: 'gpt-5.6-sol',
+          effort: 'high',
+          cwd: '/work',
+        }),
+      },
+    );
+    assert.equal(mapped.model, 'gpt-5.6-sol');
+    assert.equal(mapped.effort, 'high');
+    assert.equal(mapped.sources.model, 'fallback-default');
+
     assert.throws(
       () => resolve(
         {
-          defaults: { cwd: '/work' },
           chats: {
             '100': {
               pm: 'codex',
@@ -858,8 +881,8 @@ describe('resolveRuntimeConfig — provider model isolation', () => {
         },
         {
           codexAvailability: codexAvailability({
-            model: 'gpt-5-codex',
-            effort: 'xhigh',
+            model: 'gpt-5.6-sol',
+            effort: 'high',
             cwd: '/work',
           }),
         },

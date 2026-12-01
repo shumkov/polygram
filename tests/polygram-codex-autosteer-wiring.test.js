@@ -79,8 +79,8 @@ describe('Codex main-loop steering wiring', () => {
     );
     assert.match(
       handleStart,
-      /const selectedBackend = runtimeInspectionCommand[\s\S]*?\? resolveRuntimeDescriptor\(\{[\s\S]*?\}\)\.backend[\s\S]*?: resolvePromptBackend\(\{/,
-      'inspection must be observational while every other path stays fail closed',
+      /const effectiveRuntime = runtimeInspectionCommand[\s\S]*?\? \{[\s\S]*?resolveRuntimeDescriptor\(\{[\s\S]*?\}[\s\S]*?: resolveEffectiveRuntime\(\{/,
+      'inspection must be observational while every other path resolves effective runtime',
     );
     assert.doesNotMatch(
       handleStart,

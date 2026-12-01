@@ -92,10 +92,10 @@ function seedAttempt({
   }
   if (liveLease) {
     db.raw.prepare(`
-      INSERT INTO codex_daemon_lease (
-        singleton, generation_id, stable_host_id, boot_session_id,
+      INSERT INTO codex_session_leases (
+        session_key, generation_id, stable_host_id, boot_session_id,
         status, acquired_ts, updated_ts
-      ) VALUES (1, @generationId, @stable_host_id, @boot_session_id,
+      ) VALUES (@generationId, @generationId, @stable_host_id, @boot_session_id,
                 'active', @ts, @ts)
     `).run({ generationId, ...identity, ts: createdTs + 5 });
   }

@@ -252,7 +252,7 @@ describe('Codex reconciliation Telegram UI', () => {
       undefined,
       'authorization alone does not materialize or dispatch the retry',
     );
-    assert.equal(db.getCodexLease().status, 'quarantined');
+    assert.equal(db.getCodexLease('12345').status, 'quarantined');
   });
 
   test('retry stays blocked while the prior generation is active', async () => {
@@ -263,10 +263,10 @@ describe('Codex reconciliation Telegram UI', () => {
        WHERE generation_id = 'generation-a'
     `).run();
     db.raw.prepare(`
-      UPDATE codex_daemon_lease
+      UPDATE codex_session_leases
          SET status = 'active',
              quarantine_reason = NULL
-       WHERE singleton = 1
+       WHERE session_key = '12345'
     `).run();
     const [attempt] = db.listUnresolvedCodexAttempts({
       session_key: '12345',

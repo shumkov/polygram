@@ -738,6 +738,7 @@ describe('handleConfigCallback — runtime switching', () => {
     const m = makeDeps({
       config,
       getSessionKey: (chatId, threadId) => `${chatId}:${threadId}`,
+      getChatMember: async () => ({ status: 'administrator' }),
       saveConfig: () => { saves += 1; },
     });
     const fn = createHandleConfigCallback(m.deps);
@@ -1050,6 +1051,7 @@ describe('handleConfigCallback — runtime switching', () => {
     const m = makeDeps({
       config,
       getSessionKey: (chatId, threadId) => `${chatId}:${threadId}`,
+      getChatMember: async () => ({ status: 'administrator' }),
       saveConfig: () => {
         throw new Error('read only filesystem');
       },
@@ -1312,6 +1314,7 @@ describe('handleConfigCallback — runtime switching', () => {
     const m = makeDeps({
       config,
       getSessionKey: (chatId, threadId) => `${chatId}:${threadId}`,
+      getChatMember: async () => ({ status: 'administrator' }),
       buildSpawnContext: async (key) => ({
         runtime: 'codex',
         backend: 'codex',

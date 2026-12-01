@@ -135,6 +135,7 @@
     "_comment_hooks": "Optional deployment-wide protected Codex hooks. Omit `hooks` for the existing hooks-off behavior. After installing a reviewed hook artifact version, add `hooks` with exactly: artifactRoot, enabled, operatorUid, runtimeId, runtimeRoot, runtimeSha256, serviceUid, and version. Polygram then discovers and pins the exact hook inventory before Codex admission; set enabled:false with the same receipt to roll back cleanly.",
     "home": "/Users/you/.codex-polygram",
     "binary": "/Users/you/.local/share/codex/versions/0.167.2/codex",
+    "maxSessions": 4,
     "access": {"mode": "trusted", "commandPath": "/Users/you/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
     "proxy": {"baseUrl": "http://127.0.0.1:8318/v1", "clientKeyFile": "/Users/you/.config/polygram/codex-proxy.key"},
     "daemonSecretRoots": [
@@ -142,6 +143,27 @@
       "/Users/you/.claude",
       "/Users/you/.codex"
     ]
+  },
+
+  "fallback": {
+    "_comment": "Optional daemon-wide bidirectional provider fallback (Claude <-> Codex). Enabled by default whenever top-level `codex` is configured. Idle chats never wake; active chats switch lazily on their next turn and return automatically after recovery probing succeeds. Operator-only `/fallback [status|force codex|force claude|auto|off|probe]` works independently of allowConfigCommands.",
+    "enabled": true,
+    "direction": "both",
+    "claudeProxyConfigFile": "/etc/polygram/admin-bot-claude-proxy.json",
+    "claudeProbeModel": "claude-haiku-4-5",
+    "codexProbeModel": "gpt-5.6-luna",
+    "probeIntervalMs": 180000,
+    "maxProbeIntervalMs": 900000,
+    "probeTimeoutMs": 15000,
+    "transientFailureThreshold": 2,
+    "transientFailureWindowMs": 120000,
+    "flapWindowMs": 600000,
+    "fallbackOnAuthDisabled": true,
+    "claudeToCodexModelMap": {
+      "opus": { "model": "gpt-5.6-sol", "effort": "high" },
+      "sonnet": { "model": "gpt-5.6-luna", "effort": "medium" },
+      "haiku": { "model": "gpt-5.6-luna", "effort": "low" }
+    }
   },
 
   "chats": {

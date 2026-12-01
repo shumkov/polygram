@@ -996,7 +996,7 @@ describe('Codex inbound dispatch reservations', () => {
     assert.equal(result.deferred, true);
     assert.equal(result.retired, false);
     assert.equal(db.getCodexAttempt('turn-attempt').recovery_state, 'clean-pending');
-    assert.equal(db.getCodexLease().status, 'active');
+    assert.equal(db.getCodexLease('chat:topic').status, 'active');
   });
 
   test('crash after deploy ownership and deferred delivery never redispatches the original message', () => {
@@ -1131,7 +1131,7 @@ describe('Codex inbound dispatch reservations', () => {
       `).get().handler_status,
       'failed',
     );
-    assert.equal(db.getCodexLease().status, 'clear');
+    assert.equal(db.getCodexLease('chat:topic').status, 'clear');
   });
 
   test('stop cancellation closes the accepted-steer reservation before linkage finalization', () => {
@@ -1533,7 +1533,7 @@ describe('provider replay evidence', () => {
     }
 
     db.raw.prepare(`
-      UPDATE codex_daemon_lease SET status = 'clear' WHERE singleton = 1
+      UPDATE codex_session_leases SET status = 'clear' WHERE session_key = 'chat:topic'
     `).run();
     assert.throws(
       () => db.recordCodexCheckpoint({
@@ -1837,7 +1837,7 @@ describe('clean-restart Codex replay reservation rearm', () => {
   }
 
   function activateCurrentGeneration({ generationId = 'generation-b' } = {}) {
-    if (db.getCodexLease()?.status === 'active') {
+    if (db.getCodexLease('chat:topic')?.status === 'active') {
       db.markCodexGenerationRetired({
         generation_id: 'generation-a',
         ts: 1300,

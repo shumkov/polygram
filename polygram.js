@@ -225,6 +225,13 @@ const { createTurnErrorExit, settleTurnEndError } = require('./lib/telegram/turn
 const { createAutoResumeTracker, isAutoResumable } = require('./lib/db/auto-resume');
 const { createAuthDisabledGate } = require('./lib/ops/auth-disabled-gate');
 const { createHeartbeat } = require('./lib/ops/heartbeat');
+const {
+  createProviderFallbackController,
+  createFallbackCommandHandler,
+  classifyFallbackTrigger,
+  formatFallbackSwitchNotice,
+  formatFallbackRecoveredNotice,
+} = require('./lib/ops/provider-fallback');
 const { createCgroupOomObserver } = require('./lib/ops/cgroup-oom-observer');
 const { persistShutdownDisposition } = require('./lib/ops/shutdown-disposition');
 const {
@@ -592,28 +599,40 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
   const threadId = msg.message_thread_id?.toString() || '';
   const chatConfig = config.chats[chatId];
   const topicName = threadId ? getTopicName(chatConfig, threadId) : '';
+  const resolvedEff = (
+    typeof activeTurnRuntimeBySession !== 'undefined' && sessionKey
+      ? activeTurnRuntimeBySession.get(sessionKey)
+      : null
+  ) ?? (
+    typeof resolveEffectiveRuntime === 'function'
+      ? resolveEffectiveRuntime({ chatId, threadId: threadId || null })
+      : { effective: { backend: resolvePromptBackend({ config, chatId, threadId }), provider: 'claude' } }
+  );
+  const effectiveBackend = resolvedEff.effective.backend;
+  const effectiveProvider = resolvedEff.effective.provider;
 
-  // rc.52: when the upcoming Query has no resume target (fresh
-  // session — daemon boot, /new, /reset, first-ever message in a
-  // chat/topic), prepend a `<polygram-history>` block so the fresh
-  // session has continuity instead of starting blank. Replaces the
-  // dead SessionStart hook (registered into `Options.hooks.SessionStart`
-  // since rc.21 but never fired — the SDK runtime doesn't dispatch
-  // user-defined hooks for that event, only CLI settings.json shell
-  // hooks).
   let polygramHistory = '';
   if (sessionKey && db) {
-    const existingSessionId = getClaudeSessionId(db, sessionKey);
-    if (!existingSessionId) {
+    const hasTargetSession = effectiveProvider === 'codex'
+      ? Boolean(db.getProviderSession?.(sessionKey, 'codex:app-server')?.provider_session_id)
+      : Boolean(getClaudeSessionId(db, sessionKey));
+    const fbState = typeof db.getSessionFallbackState === 'function'
+      ? db.getSessionFallbackState(sessionKey)
+      : null;
+    const isProviderHandoff = Boolean(
+      fbState?.last_completed_provider
+      && fbState.last_completed_provider !== effectiveProvider,
+    );
+
+    if (!hasTargetSession) {
       try {
         polygramHistory = buildHistoryBlock({
           db,
           chatId,
           threadId: threadId || null,
-          // Per-topic sessions must only preload their OWN thread — else a message
-          // in one topic gets fed other topics' history (2026-06-09 cross-topic bleed).
           isolateTopics: chatConfig?.isolateTopics === true,
           excludeMsgId: msg.message_id,
+          ...(isProviderHandoff ? { handoffFrom: fbState.last_completed_provider } : {}),
           logger: console,
         });
         if (polygramHistory) {
@@ -621,11 +640,38 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
             chat_id: chatId,
             thread_id: threadId || null,
             text_len: polygramHistory.length,
-            session_source: 'fresh',
+            session_source: isProviderHandoff ? 'handoff-fresh' : 'fresh',
           });
         }
       } catch (err) {
         console.error(`[history-preload] buildHistoryBlock failed: ${err?.message || err}`);
+      }
+    } else if (isProviderHandoff) {
+      try {
+        const lastTargetTs = effectiveProvider === 'codex'
+          ? fbState.last_codex_turn_ts
+          : fbState.last_claude_turn_ts;
+        polygramHistory = buildHistoryBlock({
+          db,
+          chatId,
+          threadId: threadId || null,
+          isolateTopics: chatConfig?.isolateTopics === true,
+          excludeMsgId: msg.message_id,
+          limit: 25,
+          ...(Number.isSafeInteger(lastTargetTs) && lastTargetTs >= 0 ? { afterTs: lastTargetTs } : {}),
+          handoffFrom: fbState.last_completed_provider,
+          logger: console,
+        });
+        if (polygramHistory) {
+          logEvent('history-preloaded', {
+            chat_id: chatId,
+            thread_id: threadId || null,
+            text_len: polygramHistory.length,
+            session_source: 'handoff-delta',
+          });
+        }
+      } catch (err) {
+        console.error(`[history-preload] delta buildHistoryBlock failed: ${err?.message || err}`);
       }
     }
   }
@@ -638,7 +684,7 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
     attachments,
     replyTo: resolveReplyTo(msg),
     polygramHistory: polygramHistory + (notificationService?.context(sessionKey, msg.reply_to_message?.message_id) || '') + (notificationService?.instructions(sessionKey) || '') + (mailboxService?.instructions(sessionKey) || '') + (historyService?.instructions(sessionKey) || ''),
-    backend: resolvePromptBackend({ config, chatId, threadId }),
+    backend: effectiveBackend,
     // Only advertise stickers this bot actually has — empty for a bot with no
     // sticker set, so its prompt never mentions stickers.
     stickerEmojis: Object.keys(emojiToSticker),
@@ -692,6 +738,213 @@ async function clearAutosteeredReactions(sessionKey) {
 // is available.
 let buildSdkOptions = null;
 let codexRuntimeController = null;
+let fallbackController = null;
+const activeTurnRuntimeBySession = new Map();
+
+function resolveClaudeFallbackBackend() {
+  const botPm = config?.bot?.pm ?? config?.defaults?.pm ?? 'sdk';
+  return ['cli', 'channels', 'tmux'].includes(botPm) ? 'cli' : 'sdk';
+}
+
+function buildPinnedEffectiveRuntime({ chatId, threadId = null, targetProvider }) {
+  const configured = resolveRuntimeDescriptor({
+    config,
+    chatId,
+    threadId: threadId || null,
+    defaultPm: 'sdk',
+    logger: console,
+  });
+  if (configured.provider === targetProvider) {
+    return {
+      configured,
+      effective: configured,
+      runtimeOverride: null,
+      isFallback: false,
+      isHalfOpenCanary: false,
+      pinned: true,
+      reason: null,
+    };
+  }
+  const runtimeOverride = targetProvider === 'codex'
+    ? 'codex'
+    : resolveClaudeFallbackBackend();
+  const effective = resolveRuntimeDescriptor({
+    config,
+    chatId,
+    threadId: threadId || null,
+    defaultPm: 'sdk',
+    runtimeOverride,
+    logger: console,
+  });
+  return {
+    configured,
+    effective,
+    runtimeOverride,
+    isFallback: true,
+    isHalfOpenCanary: false,
+    pinned: true,
+    reason: fallbackController?.getStatus?.()?.providers?.[configured.provider]?.reason ?? 'provider_error',
+  };
+}
+
+function mapCodexModelToClaudeFallback(codexModel) {
+  if (typeof codexModel !== 'string') return null;
+  const lower = codexModel.trim().toLowerCase();
+  if (lower.includes('astra') || lower.includes('sol')) return 'opus';
+  if (lower.includes('terra') || lower.includes('luna')) return 'sonnet';
+  return null;
+}
+
+function resolveEffectiveRuntime({
+  chatId,
+  threadId = null,
+  allowHalfOpenCanary = false,
+} = {}) {
+  const configured = resolveRuntimeDescriptor({
+    config,
+    chatId,
+    threadId: threadId || null,
+    defaultPm: 'sdk',
+    logger: console,
+  });
+  if (!fallbackController) {
+    return {
+      configured,
+      effective: configured,
+      runtimeOverride: null,
+      isFallback: false,
+      isHalfOpenCanary: false,
+      reason: null,
+    };
+  }
+  const decision = fallbackController.resolveEffectiveProvider(configured.provider, {
+    allowHalfOpenCanary,
+  });
+  if (!decision.isFallback) {
+    return {
+      configured,
+      effective: configured,
+      runtimeOverride: null,
+      isFallback: false,
+      isHalfOpenCanary: decision.isHalfOpenCanary === true,
+      reason: decision.reason ?? null,
+    };
+  }
+  const elig = fallbackController.isFallbackEligible(chatId, threadId || null, {
+    targetProvider: decision.provider,
+    hasCodexController: Boolean(codexRuntimeController),
+  });
+  if (!elig.eligible) {
+    logEvent('provider-fallback-ineligible', {
+      chat_id: String(chatId),
+      thread_id: threadId || null,
+      from_provider: configured.provider,
+      to_provider: decision.provider,
+      reason: elig.reason || 'ineligible',
+    });
+    return {
+      configured,
+      effective: configured,
+      runtimeOverride: null,
+      isFallback: false,
+      isHalfOpenCanary: false,
+      reason: elig.reason ?? null,
+    };
+  }
+  const runtimeOverride = decision.provider === 'codex'
+    ? 'codex'
+    : resolveClaudeFallbackBackend();
+  const effective = resolveRuntimeDescriptor({
+    config,
+    chatId,
+    threadId: threadId || null,
+    defaultPm: 'sdk',
+    runtimeOverride,
+    logger: console,
+  });
+  return {
+    configured,
+    effective,
+    runtimeOverride,
+    isFallback: true,
+    isHalfOpenCanary: false,
+    reason: decision.reason ?? null,
+  };
+}
+
+async function maybeSendFallbackChatNotice({
+  sessionKey,
+  chatId,
+  threadId = null,
+  effectiveRuntime,
+  model = null,
+  botInstance = null,
+}) {
+  if (!db || typeof db.getSessionFallbackState !== 'function' || !botInstance || !tg) return;
+  if (effectiveRuntime.isHalfOpenCanary || effectiveRuntime.reason === 'both-degraded') return;
+  const existing = db.getSessionFallbackState(sessionKey);
+  const currentMode = existing?.notified_mode ?? 'primary';
+  const targetMode = effectiveRuntime.isFallback ? 'fallback' : 'primary';
+  if (currentMode === targetMode) return;
+
+  const silentResetReasons = new Set([
+    'manual-disabled',
+    'fallback-disabled',
+    'scope-fallback-disabled',
+    'direction-disabled',
+  ]);
+  if (targetMode === 'primary' && silentResetReasons.has(effectiveRuntime.reason)) {
+    dbWrite(() => db.upsertSessionFallbackState({
+      session_key: sessionKey,
+      notified_mode: 'primary',
+      updated_ts: Date.now(),
+    }), 'silently reset fallback notified_mode');
+    return;
+  }
+
+  const toProvider = effectiveRuntime.effective.provider;
+  const fromProvider = effectiveRuntime.isFallback
+    ? effectiveRuntime.configured.provider
+    : (toProvider === 'claude' ? 'codex' : 'claude');
+  const text = effectiveRuntime.isFallback
+    ? formatFallbackSwitchNotice({
+      fromProvider,
+      toProvider,
+      reason: effectiveRuntime.reason,
+      model,
+    })
+    : formatFallbackRecoveredNotice({
+      fromProvider,
+      toProvider,
+    });
+
+  dbWrite(() => db.upsertSessionFallbackState({
+    session_key: sessionKey,
+    notified_mode: targetMode,
+    updated_ts: Date.now(),
+  }), `set fallback notified_mode=${targetMode}`);
+  logEvent('provider-fallback-session-switched', {
+    chat_id: String(chatId),
+    thread_id: threadId || null,
+    session_key: sessionKey,
+    from_provider: fromProvider,
+    to_provider: toProvider,
+    mode: targetMode,
+    ...(model ? { model } : {}),
+    reason: effectiveRuntime.reason || 'recovered',
+  });
+  await tg(botInstance, 'sendMessage', {
+    chat_id: chatId,
+    text,
+    ...(threadId ? { message_thread_id: Number(threadId) } : {}),
+  }, {
+    source: 'provider-fallback-notice',
+    botName: BOT_NAME,
+    sessionKey,
+  }).catch((err) => {
+    console.error(`[${sessionKey}] fallback notice send failed: ${err.message}`);
+  });
+}
 
 function buildUnavailableCodexRuntimeView({
   runtimeSelection,
@@ -752,12 +1005,18 @@ async function resolveSessionRuntimeView({
     defaultPm: 'sdk',
     logger: console,
   });
+  const effectiveRuntime = typeof resolveEffectiveRuntime === 'function'
+    ? resolveEffectiveRuntime({ chatId, threadId })
+    : { isFallback: false, effective: runtimeSelection, configured: runtimeSelection };
   const runtimeMetadata = {
     runtime: runtimeSelection.runtime,
     backend: runtimeSelection.backend,
     configuredPm: runtimeSelection.configuredPm,
     selectionSource: runtimeSelection.source,
     codexEnabled: runtimeSelection.codexEnabled,
+    isFallbackActive: effectiveRuntime.isFallback,
+    effectiveProvider: effectiveRuntime.effective.provider,
+    configuredProvider: effectiveRuntime.configured.provider,
   };
   if (runtimeSelection.runtime !== 'codex') {
     return Object.freeze({
@@ -861,6 +1120,15 @@ async function resolveSessionRuntimeView({
 // those places would respawn the session each time. Inline media are on
 // because both delivery paths render them. A session that uses the mailbox
 // learns where its links to other roles and messages come from.
+function createTurnResultError(result) {
+  const turnErr = new Error(result.error);
+  if (result.errorCode) turnErr.code = result.errorCode;
+  if (result.apiError) turnErr.apiError = result.apiError;
+  if (result.providerErrorCode) turnErr.providerErrorCode = result.providerErrorCode;
+  if (result.replaySafe === true) turnErr.replaySafe = true;
+  return turnErr;
+}
+
 function sessionDisplayHint(chatId, threadId) {
   return buildPolygramDisplayHint(
     resolveRichTextEnabled(config, chatId, threadId || null),
@@ -873,37 +1141,109 @@ async function buildSpawnContext(
   {
     mutateSessionOnDrift = true,
     strictResume = null,
+    effectiveRuntime = null,
   } = {},
 ) {
   const chatId = getChatIdFromKey(sessionKey);
   const chatConfig = config.chats[chatId];
   if (!chatConfig) return null;
   const threadId = sessionKey.includes(':') ? sessionKey.split(':')[1] : null;
-  const promptBackend = resolvePromptBackend({
-    config,
-    chatId,
-    threadId: threadId || null,
-  });
+  const resolvedEff = strictResume || typeof resolveEffectiveRuntime !== 'function'
+    ? (() => {
+      const backend = resolvePromptBackend({ config, chatId, threadId: threadId || null });
+      const desc = { backend, provider: backend === 'codex' ? 'codex' : 'claude' };
+      return { configured: desc, effective: desc, runtimeOverride: null, isFallback: false };
+    })()
+    : (
+      effectiveRuntime
+      ?? (typeof activeTurnRuntimeBySession !== 'undefined' ? activeTurnRuntimeBySession.get(sessionKey) : null)
+      ?? resolveEffectiveRuntime({ chatId, threadId: threadId || null })
+    );
+  let promptBackend = resolvedEff.effective.backend;
+  let runtimeOverride = resolvedEff.runtimeOverride;
+  let isFallback = resolvedEff.isFallback;
 
   if (promptBackend === 'codex') {
+    const codexDisplayHint = typeof sessionDisplayHint === 'function'
+      ? sessionDisplayHint(chatId, threadId || null)
+      : null;
     if (!codexRuntimeController) {
-      const error = new Error('Codex runtime controller is not initialized');
-      error.code = 'CODEX_RUNTIME_UNAVAILABLE';
-      throw error;
+      if (isFallback && !resolvedEff.pinned) {
+        logEvent('provider-fallback-ineligible', {
+          chat_id: chatId,
+          thread_id: threadId || null,
+          session_key: sessionKey,
+          from_provider: 'claude',
+          to_provider: 'codex',
+          reason: 'codex-controller-unavailable',
+          code: 'CODEX_RUNTIME_UNAVAILABLE',
+        });
+        promptBackend = resolvedEff.configured.backend;
+        runtimeOverride = null;
+        isFallback = false;
+      } else {
+        const error = new Error('Codex runtime controller is not initialized');
+        error.code = 'CODEX_RUNTIME_UNAVAILABLE';
+        throw error;
+      }
+    } else {
+      const mergedSecretRoots = [
+        ...(typeof DATA_DIR === 'string' ? [DATA_DIR] : []),
+        ...(typeof ipcRuntimeDir === 'string' ? [ipcRuntimeDir] : []),
+        ...(typeof CONFIG_PATH === 'string' ? [path.dirname(CONFIG_PATH)] : []),
+        ...(Array.isArray(config.codex?.daemonSecretRoots) ? config.codex.daemonSecretRoots : []),
+      ];
+      try {
+        return await buildCodexSpawnContext({
+          sessionKey,
+          chatId,
+          threadId: threadId || null,
+          chatConfig,
+          db,
+          pm,
+          runtimeController: codexRuntimeController,
+          getSessionLabel,
+          logEvent,
+          mutateSessionOnDrift,
+          strictResume,
+          runtimeOverride,
+          isFallback,
+          allowApprovalBypassOnFallback: typeof fallbackController !== 'undefined'
+            && fallbackController?.settings?.allowApprovalBypassOnFallback === true,
+          defaultsPermissionMode: config.defaults?.permissionMode ?? null,
+          childHome: typeof process !== 'undefined' ? (process.env?.HOME || null) : null,
+          daemonSecretRoots: mergedSecretRoots,
+          displayHint: codexDisplayHint,
+        });
+      } catch (codexErr) {
+        const ineligibleFallbackCodes = new Set([
+          'CODEX_RUNTIME_ROOT_OVERLAP',
+          'CODEX_AGENT_PROMPT_UNAVAILABLE',
+          'CODEX_APPROVAL_POSTURE_INCOMPATIBLE',
+          'CODEX_MODEL_UNAVAILABLE',
+          'CODEX_EFFORT_UNAVAILABLE',
+          'CODEX_RUNTIME_SELECTION_INCOMPLETE',
+          'CODEX_SCOPE_DISABLED',
+          'CODEX_RUNTIME_UNAVAILABLE',
+        ]);
+        if (isFallback && !resolvedEff.pinned && ineligibleFallbackCodes.has(codexErr?.code)) {
+          logEvent('provider-fallback-ineligible', {
+            chat_id: chatId,
+            thread_id: threadId || null,
+            session_key: sessionKey,
+            from_provider: 'claude',
+            to_provider: 'codex',
+            reason: 'codex-spawn-ineligible',
+            code: codexErr.code,
+          });
+          promptBackend = resolvedEff.configured.backend;
+          runtimeOverride = null;
+          isFallback = false;
+        } else {
+          throw codexErr;
+        }
+      }
     }
-    return buildCodexSpawnContext({
-      sessionKey,
-      chatId,
-      threadId: threadId || null,
-      chatConfig,
-      db,
-      pm,
-      runtimeController: codexRuntimeController,
-      getSessionLabel,
-      logEvent,
-      mutateSessionOnDrift,
-      strictResume,
-    });
   }
 
   // S2: a stored session is valid ONLY for the config it was spawned
@@ -935,7 +1275,7 @@ async function buildSpawnContext(
     const resolved = {
       agent: topicConfig.agent || chatConfig.agent || null,
       cwd: topicConfig.cwd || chatConfig.cwd || null,
-      backend: pickBackend({ config, chatId, threadId: threadId || null, pmDefault: 'sdk' }),
+      backend: isFallback ? promptBackend : pickBackend({ config, chatId, threadId: threadId || null, pmDefault: 'sdk' }),
     };
     const runtime = db.getProviderSession(sessionKey, 'claude:channels');
     existingSessionId = validateStrictResumeSpawn({
@@ -950,7 +1290,7 @@ async function buildSpawnContext(
     const resolved = {
       agent: topicConfig.agent || chatConfig.agent || null,
       cwd: topicConfig.cwd || chatConfig.cwd || null,
-      backend: pickBackend({ config, chatId, threadId: threadId || null, pmDefault: 'sdk' }),
+      backend: isFallback ? promptBackend : pickBackend({ config, chatId, threadId: threadId || null, pmDefault: 'sdk' }),
     };
     const r = resolveSessionForSpawn(
       db,
@@ -973,10 +1313,20 @@ async function buildSpawnContext(
     existingSessionId = getClaudeSessionId(db, sessionKey);
   }
 
+  let mappedFallbackModel = null;
+  if (isFallback && resolvedEff.configured.provider === 'codex') {
+    const topicCfg = getTopicConfig(chatConfig, threadId || null);
+    if (!topicCfg.model && !chatConfig.model) {
+      mappedFallbackModel = mapCodexModelToClaudeFallback(topicCfg.codexModel || chatConfig.codexModel);
+    }
+  }
+
   return {
     chatConfig,
     chatId,
     threadId: threadId || null,
+    ...(isFallback ? { backend: promptBackend } : {}),
+    ...(mappedFallbackModel ? { model: mappedFallbackModel } : {}),
     ...resolveClaudeSessionTuning(config, { chatId, threadId: threadId || null }),
     label: getSessionLabel(chatConfig, threadId),
     existingSessionId,
@@ -1304,22 +1654,57 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       || text === '/effort'
     )
   );
-  const selectedBackend = runtimeInspectionCommand
-    ? resolveRuntimeDescriptor({
-      config,
-      chatId,
-      threadId: threadIdStr,
-      defaultPm: 'sdk',
-      logger: console,
-    }).backend
-    : resolvePromptBackend({
-      config,
-      chatId,
-      threadId: threadIdStr,
-    });
+  const effectiveRuntime = runtimeInspectionCommand
+    ? {
+      configured: resolveRuntimeDescriptor({
+        config,
+        chatId,
+        threadId: threadIdStr,
+        defaultPm: 'sdk',
+        logger: console,
+      }),
+      effective: resolveRuntimeDescriptor({
+        config,
+        chatId,
+        threadId: threadIdStr,
+        defaultPm: 'sdk',
+        logger: console,
+      }),
+      runtimeOverride: null,
+      isFallback: false,
+      isHalfOpenCanary: false,
+      reason: null,
+    }
+    : (
+      msg._fallbackReplayed && msg._fallbackTargetProvider
+        ? buildPinnedEffectiveRuntime({
+          chatId,
+          threadId: threadIdStr,
+          targetProvider: msg._fallbackTargetProvider,
+        })
+        : resolveEffectiveRuntime({
+          chatId,
+          threadId: threadIdStr,
+          allowHalfOpenCanary: !msg._fallbackReplayed && !msg._isReplay && !text.startsWith('/'),
+        })
+    );
+  const selectedBackend = effectiveRuntime.effective.backend;
   const selectedInboundProvider = selectedBackend === 'codex'
     ? 'codex'
     : 'claude';
+  let canarySettled = false;
+  const releaseActiveTurnRuntime = () => {
+    if (activeTurnRuntimeBySession.get(sessionKey) === effectiveRuntime) {
+      activeTurnRuntimeBySession.delete(sessionKey);
+    }
+    if (effectiveRuntime.isHalfOpenCanary && !canarySettled) {
+      canarySettled = true;
+      fallbackController?.releaseHalfOpenCanary(selectedInboundProvider);
+    }
+  };
+  let voiceState = null;
+  activeTurnRuntimeBySession.set(sessionKey, effectiveRuntime);
+  try {
   if (
     msg._requiredProvider
     && msg._requiredProvider !== selectedInboundProvider
@@ -1337,20 +1722,22 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   // must NOT overwrite that — it's the one-shot guard that keeps a
   // failing-mid-flight replay from re-replaying on every subsequent boot.
   if (!msg._isReplay) {
-    dbWrite(() => db.setInboundHandlerStatus({
-      chat_id: chatId, msg_id: msg.message_id, status: 'dispatched',
-    }), 'set handler_status=dispatched');
-    // This write is deliberately not best-effort: provider choice is the
-    // replay fence. A conflicting duplicate must stop before any provider
-    // process, reservation, or RPC observes the input.
-    db.recordInboundRuntimeSelection({
-      session_key: sessionKey,
-      bot_name: BOT_NAME,
-      telegram_chat_id: String(chatId),
-      telegram_message_id: String(msg.message_id),
-      provider: selectedInboundProvider,
-      ts: Date.now(),
-    });
+    if (!msg._fallbackReplayed) {
+      dbWrite(() => db.setInboundHandlerStatus({
+        chat_id: chatId, msg_id: msg.message_id, status: 'dispatched',
+      }), 'set handler_status=dispatched');
+      // This write is deliberately not best-effort: provider choice is the
+      // replay fence. A conflicting duplicate must stop before any provider
+      // process, reservation, or RPC observes the input.
+      db.recordInboundRuntimeSelection({
+        session_key: sessionKey,
+        bot_name: BOT_NAME,
+        telegram_chat_id: String(chatId),
+        telegram_message_id: String(msg.message_id),
+        provider: selectedInboundProvider,
+        ts: Date.now(),
+      });
+    }
   }
 
   const label = getSessionLabel(chatConfig, threadIdStr);
@@ -1591,6 +1978,22 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   // prompt tells the agent its answer will also be read aloud.
   const voiceRepliesOn = voiceReplies?.enabledFor(chatId, threadIdStr) === true;
   const voiceTurn = voiceRepliesOn && isVoiceTrigger(msg, rawAtts);
+  let fallbackNoticeModel = chatConfig.model ?? null;
+  if (selectedInboundProvider === 'codex') {
+    try {
+      fallbackNoticeModel = resolveCodexRuntimeCandidate({ config, chatId, threadId: threadIdStr })?.model ?? null;
+    } catch {
+      fallbackNoticeModel = null;
+    }
+  }
+  await maybeSendFallbackChatNotice({
+    sessionKey,
+    chatId,
+    threadId: threadIdStr,
+    effectiveRuntime,
+    model: fallbackNoticeModel,
+    botInstance: bot,
+  });
   const wasTainted = mailboxService?.isTainted(sessionKey);
   const formatted = formatPrompt(msg, sessionCtx, downloaded, { sessionKey, voiceReply: voiceTurn });
   const stopTyping = startTyping({
@@ -1637,7 +2040,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   // This turn's voice-reply state (opted-in chats only), created when the turn
   // is dispatched as a primary: a message folded into a running turn has no
   // turn of its own and marks the running one instead.
-  let voiceState = null;
+  voiceState = null;
   // Streaming is unconditional as of 0.4.0 — matches OpenClaw's model and
   // eliminates the "stuck at 15min typing" complaint from the non-streaming
   // code path. For short responses the streamer stays idle and we fall
@@ -2671,7 +3074,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       // dispatchHandleMessage's catch correctly distinguishes shutdown
       // (→ 'replay-pending', boot replay retries) from runtime failure
       // (→ 'failed', user gets an apology with retry hint).
-      if (!result.text) throw new Error(result.error);
+      if (!result.text) throw createTurnResultError(result);
     } else {
       // rc.10: reactor.clear() and clearAutosteeredReactions() moved
       // to AFTER deliverReplies completes (see just before
@@ -2712,6 +3115,21 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       // branch, so they can't falsely clear an ongoing outage and cause the
       // operator to be re-paged before it's actually fixed.
       try { authDisabledGate.noteSuccess(); } catch (e) { console.error(`[auth] authDisabledGate.noteSuccess failed: ${e.message}`); }
+      try {
+        canarySettled = true;
+        fallbackController?.noteProviderSuccess(selectedInboundProvider);
+      } catch (e) { console.error(`[fallback] noteProviderSuccess failed: ${e.message}`); }
+      if (typeof db?.upsertSessionFallbackState === 'function') {
+        const completedTs = Date.now();
+        dbWrite(() => db.upsertSessionFallbackState({
+          session_key: sessionKey,
+          last_completed_provider: selectedInboundProvider,
+          ...(selectedInboundProvider === 'codex'
+            ? { last_codex_turn_ts: completedTs }
+            : { last_claude_turn_ts: completedTs }),
+          updated_ts: completedTs,
+        }), 'upsert session_fallback_state');
+      }
       // rc.59: gate the hint to once-per-cycle. Pre-rc.59 the hint
       // fired on EVERY turn that landed over threshold — so a user
       // saw "📚 70% full…" then "71% full…" then "72% full…"
@@ -3253,10 +3671,28 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // fresh bubble with the full answer below.
     const abortedByUser = isSessionRecentlyAborted(sessionKey);
     const quietFinalize = abortedByUser || isShuttingDown;
-    // A turn that already delivered replies and THEN failed must not restate
-    // them, so the error paths settle through the turn settler then (see
-    // lib/telegram/turn-error-exit.js); with nothing delivered, the direct
-    // finalize carries the error suffix onto the partial bubble.
+    const willAttemptFallbackReplay = Boolean(
+      !quietFinalize
+      && !msg._isReplay
+      && !msg._fallbackReplayed
+      && fallbackController
+      && err?.replaySafe === true
+      && deliveredTexts.length === 0
+      && fallbackController.wouldReplayOnFailure(selectedInboundProvider, err, {
+        configuredProvider: effectiveRuntime.configured.provider,
+        chatId,
+        threadId: threadIdStr,
+        hasCodexController: Boolean(codexRuntimeController),
+      }),
+    );
+    if (err && typeof err === 'object') {
+      err._attemptedProvider = selectedInboundProvider;
+      err._configuredProvider = effectiveRuntime.configured.provider;
+      err._hasDeliveredReplies = deliveredTexts.length > 0;
+      err._cleanupComposingBubble = async () => {
+        try { await streamer.discard?.(); } catch {}
+      };
+    }
     const settleErrorExit = createTurnErrorExit({
       hasDeliveredReplies: () => deliveredTexts.length > 0,
       finishStreamer,
@@ -3268,7 +3704,9 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
       }, { ...outMetaBase, source: 'turn-error-suffix' }),
       persistBubbleText: (msgId, text) => persistBubbleText(chatId, msgId, text),
     });
-    if (quietFinalize) {
+    if (willAttemptFallbackReplay) {
+      await streamer.discard?.().catch(() => {});
+    } else if (quietFinalize) {
       await settleErrorExit(null);
       if (abortedByUser) {
         // 0.8.0-rc.13: clear the in-flight emoji on abort so the user
@@ -3318,6 +3756,10 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // call returns 0 against an already-emptied map) so adding it
     // here covers ALL exit paths without double-clearing harm.
     clearAutosteeredReactions(sessionKey).catch(() => {});
+  }
+  } finally {
+    voiceReplies?.endTurn(voiceState);
+    releaseActiveTurnRuntime();
   }
 }
 
@@ -3481,6 +3923,18 @@ function createBot(token) {
           chat_id: chatId, message_thread_id: msg.message_thread_id,
           text, reply_parameters: { message_id: msg.message_id },
         }, { source: 'automation-command', botName: BOT_NAME });
+        db.setInboundHandlerStatus({ chat_id: chatId, msg_id: msg.message_id, status: 'replied' });
+      },
+    }),
+    handleFallbackCommand: createFallbackCommandHandler({
+      config,
+      getController: () => fallbackController,
+      logEvent,
+      reply: async (msg, chatId, text) => {
+        await tg(bot, 'sendMessage', {
+          chat_id: chatId, message_thread_id: msg.message_thread_id,
+          text, reply_parameters: { message_id: msg.message_id },
+        }, { source: 'fallback-command', botName: BOT_NAME });
         db.setInboundHandlerStatus({ chat_id: chatId, msg_id: msg.message_id, status: 'replied' });
       },
     }),
@@ -3885,10 +4339,11 @@ async function main() {
     db = dbClient.open(DB_PATH);
     console.log(`[db] opened ${DB_PATH}`);
     try {
+      const activeCodexLeases = db.listCodexLeases({ activeOnly: true });
       const startupRecovery = await resolveCodexStartupRecovery(pidClaim, {
         claimThrowsOnSurvivingPredecessor:
           processGuard.CLAIM_PID_FILE_THROWS_ON_SURVIVING_PREDECESSOR === true,
-        persistedLeaseStatus: db.getCodexLease()?.status ?? null,
+        hasPersistedOwnership: activeCodexLeases.length > 0,
         supervisorGraceMs: processGuard.CODEX_SUPERVISOR_GRACE_MS,
       });
       codexRuntimeController = createCodexRuntimeController({
@@ -4119,7 +4574,30 @@ async function main() {
   // authDisabledGate's occurrence counter. File-only (no HTTP server in this
   // repo to hang a /healthz route on); wiring the file into an actual Netdata
   // alert is a separate VPS-side ops change, out of scope here.
-  authDisabledHeartbeat = createHeartbeat({ dataDir: DATA_DIR, botName: BOT_NAME, authDisabledGate });
+  fallbackController = createProviderFallbackController({
+    config,
+    db,
+    logEvent,
+    notifyAdmin: (text) => {
+      const adminChatId = config.bot?.adminChatId ?? config.bot?.approvals?.adminChatId;
+      if (!adminChatId || !bot || !tg) return;
+      tg(bot, 'sendMessage', {
+        chat_id: adminChatId,
+        text: `${text} (bot: ${BOT_NAME})`,
+      }, { source: 'provider-fallback-admin', botName: BOT_NAME }).catch((err) => {
+        console.error(`[fallback] admin notify failed: ${err.message}`);
+      });
+    },
+    logger: console,
+  });
+  fallbackController.start();
+
+  authDisabledHeartbeat = createHeartbeat({
+    dataDir: DATA_DIR,
+    botName: BOT_NAME,
+    authDisabledGate,
+    fallbackController,
+  });
   authDisabledHeartbeat.start();
 
   // 0.8.0 Phase 1 step 11 + rc.50: defensive uncaughtException +
@@ -4667,6 +5145,9 @@ async function main() {
     logger: console,
     callbacks: sdkCallbacks,
     budget: cap,
+    maxCodexSessions: Number.isSafeInteger(config.codex?.maxSessions) && config.codex.maxSessions >= 1
+      ? config.codex.maxSessions
+      : 4,
     ...codexManagerOptions,
   });
   // formatConfigInfoText MUST be wired BEFORE createHandleConfigCallback
@@ -4701,6 +5182,16 @@ async function main() {
       codexRuntimeController?.discardCandidateRuntime(sessionKey) ?? false
     ),
     buildSpawnContext,
+    getChatMember: (chatId, userId) => bot.api.getChatMember(chatId, userId),
+    onManualRuntimeSwitch: (sessionKey) => {
+      if (typeof sessionKey === 'string' && sessionKey.length > 0 && typeof db?.upsertSessionFallbackState === 'function') {
+        dbWrite(() => db.upsertSessionFallbackState({
+          session_key: sessionKey,
+          notified_mode: 'primary',
+          updated_ts: Date.now(),
+        }), 'reset fallback notified_mode on manual switch');
+      }
+    },
     botName: BOT_NAME, logger: console,
   });
   handleCodexReconciliationCallback = createHandleCodexReconciliationCallback({
@@ -4772,6 +5263,8 @@ async function main() {
     getIsShuttingDown: () => isShuttingDown,
     getOomObservation: () => cgroupOomObserver.sample(),
     authDisabledGate,
+    fallbackController,
+    hasCodexController: () => Boolean(codexRuntimeController),
     logger: console,
   }));
   const resolveExternalTarget = createExternalJobTargetResolver({
@@ -4781,7 +5274,13 @@ async function main() {
   const externalRuntime = createExternalJobRuntime({
     getMailbox: () => mailboxService,
     config, pm, intentLock, getSessionKey,
-    resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
+    resolveBackend: ({ chatId, threadId }) => {
+      const eff = resolveEffectiveRuntime({ chatId, threadId });
+      if (eff.isFallback && eff.effective.backend !== 'cli' && eff.effective.backend !== 'codex') {
+        return eff.configured.backend;
+      }
+      return eff.effective.backend;
+    },
     isPaused: (sessionKey) => externalJobService.isPaused(sessionKey),
     isShuttingDown: () => isShuttingDown,
     needsAuth: (backend) => needsNativeClaudeAuth(config.bot, backend),
@@ -4794,6 +5293,73 @@ async function main() {
         throw Object.assign(new Error('A Codex result cannot be settled without its runtime controller'), { code: 'CODEX_DELIVERY_CONTROLLER_MISSING' });
       }
       return codexRuntimeController.settleTelegramDelivery(sessionKey, result, { disposition });
+    },
+    onProviderSuccess: ({ sessionKey, provider }) => {
+      fallbackController?.noteProviderSuccess(provider);
+      if (typeof db?.upsertSessionFallbackState === 'function') {
+        const ts = Date.now();
+        dbWrite(() => db.upsertSessionFallbackState({
+          session_key: sessionKey,
+          last_completed_provider: provider,
+          ...(provider === 'codex' ? { last_codex_turn_ts: ts } : { last_claude_turn_ts: ts }),
+          updated_ts: ts,
+        }), 'upsert session_fallback_state (external job)');
+      }
+    },
+    onProviderFailure: ({ job, sessionKey, chatId, threadId, provider, error, replaySafe }) => {
+      if (!fallbackController) return { shouldRetryOnFallback: false };
+      const fbFailure = fallbackController.noteProviderFailure(provider, error);
+      if (!fbFailure.triggered) {
+        return { shouldRetryOnFallback: false };
+      }
+      const configured = resolveRuntimeDescriptor({
+        config,
+        chatId,
+        threadId: threadId || null,
+        defaultPm: 'sdk',
+        logger: console,
+      });
+      const eff = fallbackController.resolveEffectiveProvider(configured.provider);
+      if (eff.provider === provider) return { shouldRetryOnFallback: false };
+      const targetBackend = eff.provider === 'codex' ? 'codex' : resolveClaudeFallbackBackend();
+      if (targetBackend !== 'cli' && targetBackend !== 'codex') {
+        return { shouldRetryOnFallback: false };
+      }
+      const elig = fallbackController.isFallbackEligible(chatId, threadId || null, {
+        targetProvider: eff.provider,
+        hasCodexController: Boolean(codexRuntimeController),
+      });
+      if (!elig.eligible) {
+        logEvent('provider-fallback-ineligible', {
+          chat_id: String(chatId),
+          thread_id: threadId || null,
+          session_key: sessionKey,
+          from_provider: provider,
+          to_provider: eff.provider,
+          reason: elig.reason || 'ineligible',
+        });
+        return { shouldRetryOnFallback: false };
+      }
+      if (replaySafe === true && !job.fallbackReplayed) {
+        logEvent('provider-fallback-replay', {
+          chat_id: String(chatId),
+          session_key: sessionKey,
+          from_provider: provider,
+          to_provider: eff.provider,
+          reason: fbFailure.reason || 'provider_error',
+          replay_safe: true,
+        });
+        return { shouldRetryOnFallback: true };
+      }
+      logEvent('provider-fallback-replay-skipped-side-effects', {
+        chat_id: String(chatId),
+        session_key: sessionKey,
+        from_provider: provider,
+        to_provider: eff.provider,
+        reason: fbFailure.reason || 'provider_error',
+        replay_safe: replaySafe === true,
+      });
+      return { shouldRetryOnFallback: false };
     },
     getOrSpawnForChat, sendToProcess, logEvent, logger: console,
   });
@@ -4825,7 +5391,7 @@ async function main() {
       // from gets the status reactions a human message gets.
       getPresence: () => jobPresence,
       // The job-turn rule is worded for what the target's backend posts.
-      getBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
+      getBackend: ({ chatId, threadId }) => resolveEffectiveRuntime({ chatId, threadId }).effective.backend,
       logger: console, logEvent,
     })),
     checkInactive: externalRuntime.checkInactive,
@@ -5237,6 +5803,7 @@ async function main() {
     // 5. Remaining shutdown: approvals sweeper, IPC, resolve hook waiters,
     //    kill pm subprocesses, close DB.
     if (approvalSweepTimer) clearInterval(approvalSweepTimer);
+    fallbackController?.stop();
     authDisabledHeartbeat?.stop();  // null if we shut down before main() armed it
     if (ipcCloser) ipcCloser.close().catch(() => {});
     try { fs.unlinkSync(ipcServer.secretPathFor(BOT_NAME)); } catch {}
