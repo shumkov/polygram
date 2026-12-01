@@ -164,6 +164,8 @@ describe('name sanitization, transliteration and validation', () => {
     assert.deepEqual(validateSpeakerPayload({ kind: 'caller' }), { kind: 'caller' });
     assert.deepEqual(validateSpeakerPayload({ kind: 'caller', claimed: false }), { kind: 'caller' });
     assert.deepEqual(validateSpeakerPayload({ kind: 'caller', claimed: true }), { kind: 'caller', claimed: true });
+    assert.deepEqual(validateSpeakerPayload({ kind: 'caller', degraded: false }), { kind: 'caller' });
+    assert.deepEqual(validateSpeakerPayload({ kind: 'caller', degraded: true }), { kind: 'caller', degraded: true });
     assert.deepEqual(validateSpeakerPayload({ kind: 'unknown' }), { kind: 'unknown' });
     assert.deepEqual(validateSpeakerPayload({ kind: 'named', name: 'Дина' }), { kind: 'named', name: 'Дина' });
     for (const bad of [
@@ -172,7 +174,9 @@ describe('name sanitization, transliteration and validation', () => {
       { kind: 'named', name: 'Dina', userId: String(DINA_ID) },
       { kind: 'caller', userId: String(IVAN_ID) },
       { kind: 'caller', claimed: 'yes' },
+      { kind: 'caller', degraded: 'yes' },
       { kind: 'unknown', claimed: true },
+      { kind: 'unknown', degraded: true },
       { kind: 'admin' },
       { kind: 'named', name: '' },
       { kind: 'named', name: 'unknown' },
@@ -562,6 +566,23 @@ describe('rights matrix across tasks, dispatch, history-scope and voice framing'
     assert.match(job3.inputBlock, /speaker_unverified="true"/);
     assert.ok(!job3.task.includes('--chat all'));
     assert.deepEqual(noted[2], ['mailbox-job']);
+
+    // 4. Degraded caller fallback (diarizer timeout/rate-cap/error) keeps caller
+    // identity and rights, strips confirmed_by_voice, and marks confirmation_unavailable.
+    f.service.submit({
+      callId: started.callId,
+      taskId: 't4',
+      task: 'Send price list to customer',
+      confirmedByVoice: true,
+      speaker: { kind: 'caller', degraded: true },
+    });
+    await f.jobs.tick();
+    const job4 = f.dispatched[3];
+    assert.match(job4.inputBlock, new RegExp(`user="Ivan" user_id="${IVAN_ID}"`));
+    assert.ok(!job4.inputBlock.includes('confirmed_by_voice'), 'degraded fallback must strip confirmed_by_voice');
+    assert.match(job4.inputBlock, /confirmation_unavailable="true"/);
+    assert.deepEqual(noted[3], ['mailbox-call', String(IVAN_ID)]);
+    assert.match(job4.task, /--chat all/, 'degraded fallback keeps caller rights');
   });
 
   test('daemon-client parses knownSpeakers and forwards speaker in call_submit', async () => {

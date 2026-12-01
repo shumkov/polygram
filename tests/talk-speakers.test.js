@@ -199,10 +199,13 @@ describe('createSpeakerTracker', () => {
       { speakerId: 'speaker_0', text: 'Ага', durationSec: 0.3 },
     ]);
     assert.deepEqual(tracker.taskSpeaker(), { kind: 'named', name: 'Дина' });
-    // Diarizer error resets active speaker to caller so tasks don't stay stuck on Dina.
+    // Diarizer error resets active speaker to caller (degraded: no voice confirmation).
     tracker.noteDiarizerError();
+    assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller', degraded: true });
+    // Next clean caller segment clears degraded status.
+    tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Я здесь', durationSec: 1.0 }]);
     assert.deepEqual(tracker.taskSpeaker(), { kind: 'caller' });
-    // Next clean segment switches back cleanly.
+    // Next clean companion segment switches back cleanly.
     tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Спасибо', durationSec: 1.0 }]);
     assert.equal(switches.at(-1).name, 'Дина');
   });

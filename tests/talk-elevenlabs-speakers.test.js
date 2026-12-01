@@ -245,19 +245,29 @@ describe('submitTask flush/settle, unknown-speaker confirmation stripping, and p
     triggerUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
     triggerUtterance([{ speakerId: 'speaker_1', text: 'Это Дина', durationSec: 1.2 }]);
 
-    // 1. Settle times out -> stale Dina MUST NOT stick; task falls back to caller (speaker omitted).
+    // 1. Settle times out -> falls back to caller identity WITHOUT confirmedByVoice.
     settleResult = { settled: false, timedOut: true };
-    const r1 = await h.post('/api/task', { callId: CALL_ID, task: 'Caller request during slow diarize' });
+    const r1 = await h.post('/api/task', {
+      callId: CALL_ID,
+      task: 'Caller request during slow diarize',
+      confirmedByVoice: true,
+    });
     assert.equal(r1.status, 200);
-    assert.equal(h.submitted[0].speaker, undefined, 'settle timeout must fall back to caller default');
+    assert.deepEqual(h.submitted[0].speaker, { kind: 'caller', degraded: true }, 'settle timeout must fall back to degraded caller');
+    assert.equal(h.submitted[0].confirmedByVoice, undefined, 'settle timeout fallback must strip confirmedByVoice');
 
-    // 2. Dina speaks again, then diarizer skips due to rate cap (onError) -> falls back to caller default.
+    // 2. Dina speaks again, then diarizer skips due to rate cap (onError) -> caller identity WITHOUT confirmedByVoice.
     settleResult = { settled: true, timedOut: false };
     triggerUtterance([{ speakerId: 'speaker_1', text: 'Ещё вопрос', durationSec: 1.2 }]);
     triggerError('OPENAI_DIARIZE_SKIPPED');
-    const r2 = await h.post('/api/task', { callId: CALL_ID, task: 'Caller request during rate cap' });
+    const r2 = await h.post('/api/task', {
+      callId: CALL_ID,
+      task: 'Caller request during rate cap',
+      confirmedByVoice: true,
+    });
     assert.equal(r2.status, 200);
-    assert.equal(h.submitted[1].speaker, undefined, 'rate-cap skip must fall back to caller default');
+    assert.deepEqual(h.submitted[1].speaker, { kind: 'caller', degraded: true }, 'rate-cap skip must fall back to degraded caller');
+    assert.equal(h.submitted[1].confirmedByVoice, undefined, 'rate-cap skip fallback must strip confirmedByVoice');
   });
 
   test('second voice claiming caller name gets { kind: caller, claimed: true } and stripped confirmedByVoice', async (t) => {

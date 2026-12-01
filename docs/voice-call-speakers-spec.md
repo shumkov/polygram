@@ -125,7 +125,8 @@ Shared by both engines:
 - **Active speaker & `taskSpeaker()`:**
   - Each diarized utterance updates `activeSpeakerId` to the segment with the **most voiced duration** (tie-break: most words, then latest segment) so a 1-word backchannel (`"ага"`) after a companion's full question does not steal attribution, while a standalone `"да"` confirmation still attributes to whoever said it.
   - `taskSpeaker()` returns:
-    - `{ kind: 'caller' }` when no diarized segment has arrived yet, diarizer erred/skipped/timed out (`noteDiarizerError()`), or `activeSpeakerId`'s record is `kind: 'caller'`;
+    - `{ kind: 'caller' }` when no diarized segment has arrived yet (healthy/no diarizer) or `activeSpeakerId`'s record is `kind: 'caller'`;
+    - `{ kind: 'caller', degraded: true }` after `noteDiarizerError()` (diarizer error, rate/call cap skip, cooldown, or `settle()` timeout) until the next clean diarized utterance lands;
     - `{ kind: 'caller', claimed: true }` when `activeSpeakerId`'s record is `kind: 'claimedCaller'`;
     - `{ kind: 'named', name: record.name }` when `activeSpeakerId`'s record is `kind: 'named'`;
     - `{ kind: 'unknown' }` immediately for **any** `unknown` non-caller `activeSpeakerId` (persistence never relaxes the unknown-speaker restriction).
@@ -181,13 +182,14 @@ Shared by both engines:
   1. Calls `call.diarizer?.commit?.()` and `const settled = await call.diarizer?.settle?.(3000)` (bounded 3 s wait; 0 ms when already settled; never fails the task). If `settled?.timedOut === true` or `settle` throws, calls `call.speakers?.noteDiarizerError?.()` so a stale non-caller speaker never sticks onto a caller request.
   2. Re-checks `registry.peek(call.callId) === call` and `call.taskCount < MAX_TASKS_PER_CALL` after the await (never submits for an ended call).
   3. Snapshots `const speaker = call.speakers ? call.speakers.taskSpeaker() : { kind: 'caller' }` once before IPC.
-  4. Forces `confirmedByVoice = false` unless `speaker.kind === 'caller' && !speaker.claimed` (also enforced authoritatively in the daemon).
-  5. Stores `speakerName` on the task entry and passes `speaker` to `daemon.submitTask` (omitted only when `speaker.kind === 'caller' && !speaker.claimed`).
+  4. Forces `confirmedByVoice = false` unless `speaker.kind === 'caller' && !speaker.claimed && !speaker.degraded` (also enforced authoritatively in the daemon).
+  5. Stores `speakerName` on the task entry and passes `speaker` to `daemon.submitTask` (omitted only when `speaker.kind === 'caller' && !speaker.claimed && !speaker.degraded`).
 
 #### IPC contract (`lib/ipc/handlers.js`, `lib/talk/daemon-client.js`)
 - `call_validate` returns optional `knownSpeakers: string[]` (strictly scoped first names, validated `^[\p{L}][\p{L}'-]{0,31}$`, max 16, NEVER returned to the page in `POST /api/call/start`).
 - `call_submit` accepts optional `speaker`:
-  - `undefined` or `{ kind: 'caller' }` → un-claimed caller (backwards compatible)
+  - `undefined` or `{ kind: 'caller' }` → un-claimed caller with healthy diarization (backwards compatible)
+  - `{ kind: 'caller', degraded: true }` → caller fallback after diarizer timeout/skip/error (keeps caller identity and rights, strips `confirmed_by_voice`, marks `confirmation_unavailable="true"`)
   - `{ kind: 'caller', claimed: true }` → second voice that claimed the caller's name by speech (unverified, never gets `confirmed_by_voice` or caller grants)
   - `{ kind: 'unknown' }` → unnamed speaker
   - `{ kind: 'named', name: string }` → named companion (validated via `cleanSpeakerName`, no extra keys; if resolved to `call.user_id`, downgraded to claimed/unverified rather than promoted to caller)
@@ -218,7 +220,8 @@ The daemon NEVER accepts a `userId` from the talk service. Given `{ config, db, 
 
 | Resolved speaker | `<channel>` `user` and `user_id` | Extra `<channel>` attrs | `confirmed_by_voice` | Mailbox grant | History scope |
 |---|---|---|---|---|---|
-| **Caller** (un-claimed first-voice default) | `user="<callerName>" user_id="<call.user_id>"` | `via="voice-call" call_task="<n>"` | Allowed (`"true"` when confirmed) | `noteCallSend(job, { callerId: call.user_id })` | `noteCallSend(job)` |
+| **Caller** (un-claimed first-voice default, healthy diarization) | `user="<callerName>" user_id="<call.user_id>"` | `via="voice-call" call_task="<n>"` | Allowed (`"true"` when confirmed) | `noteCallSend(job, { callerId: call.user_id })` | `noteCallSend(job)` |
+| **Caller fallback (diarizer degraded)** (`{ kind: 'caller', degraded: true }` after timeout/skip/error) | `user="<callerName>" user_id="<call.user_id>"` | `via="voice-call" call_task="<n>" confirmation_unavailable="true"` | **Forced false (stripped)** — agent asks in chat | `noteCallSend(job, { callerId: call.user_id })` | `noteCallSend(job)` |
 | **Claimed caller** (`{ kind: 'caller', claimed: true }` or named speaker resolving to `call.user_id`) | `user="<callerName> (unverified voice in <callerName>'s call)" user_id=""` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice" speaker_unverified="true"` | **Forced false (stripped)** | `noteJobSend(job)` | `noteJobSend(job)` |
 | **Named & verified in group/topic** (`userId !== call.user_id`, group member) | `user="<resolvedName>" user_id="<resolvedUserId>"` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice"` | **Forced false (stripped)** — spoken name is no proof for risky steps | `noteCallSend(job, { callerId: resolvedUserId })` | `noteJobSend(job)` (narrowed) |
 | **Named & verified in private DM** (`isPrivateChat`, `userId !== call.user_id`) | `user="<resolvedName>" user_id="<resolvedUserId>"` | `via="voice-call" call_task="<n>" call_caller="<callerName>" call_caller_id="<call.user_id>" speaker_via="voice"` | **Forced false (stripped)** | `noteJobSend(job)` (maxDepth + taints DM, safe even when `assistant === null`) | `noteJobSend(job)` (narrowed) |
@@ -262,10 +265,13 @@ The daemon NEVER accepts a `userId` from the talk service. Given `{ config, db, 
 
 ## Security and privacy
 
+- **Known design limits (explicit):**
+  1. **First voice holds the caller slot for the whole call:** Because diarization is session-only (no enrolled voiceprints) and being the caller is never established by speech, the first voice heard in a call holds the caller slot (`speaker_0`) for the entire call (Ivan accepted first-voice-defaults-to-caller). A later *"I'm `<caller>`"* from a second voice is marked `claimedCaller` (`{ kind: 'caller', claimed: true }`) and treated as unverified (`user_id=""`, `speaker_unverified="true"`, no `confirmed_by_voice`, narrowed grants) without demoting the first voice.
+  2. **Fail-closed confirmation when diarization degrades:** When attribution falls back to the caller because diarization timed out (`settle(3000)`), was skipped (rate/call caps or cooldown), or errored, the task keeps the caller's identity, mailbox scope, and history rights, **but without `confirmed_by_voice`** (marked `confirmation_unavailable="true"`). This ensures a second voice cannot exhaust diarizer limits to gain voice confirmation; the agent instead asks for confirmation in chat, and normal caller voice confirmation resumes on the next clean diarized utterance.
 - **Attribution vs. cryptographic identity:** Acoustic diarization plus a self-reported name ("Это Иван") is attribution, not cryptographic voice authentication. Mitigations:
   - The naming tool can **never** rebind the caller's own voice record to another person (blocking single-voice caller impersonation).
-  - **`confirmed_by_voice` is allowed strictly for the Telegram-verified caller.** A named group companion gets their own per-user rules and mailbox scope, but can never confirm outward-facing, paid, or destructive steps by voice (those require written confirmation in chat from an authorized person, or voice confirmation from the caller).
-  - Daemon-only name resolution + group membership checks; `call_caller` / `call_caller_id` audit attributes on every non-caller task; `user_id=""` + `speaker_unverified="true"` + `noteJobSend` for unknown/unverified speakers; DM companion isolation (`noteJobSend` + stripped `confirmed_by_voice` + narrowed history).
+  - **`confirmed_by_voice` is allowed strictly for the Telegram-verified caller when diarization is healthy.** A named group companion gets their own per-user rules and mailbox scope, but can never confirm outward-facing, paid, or destructive steps by voice (those require written confirmation in chat from an authorized person, or voice confirmation from the caller).
+  - Daemon-only name resolution + group membership checks; `call_caller` / `call_caller_id` audit attributes on every non-caller task; `user_id=""` + `speaker_unverified="true"` + `noteJobSend` for unknown/unverified/claimed-caller speakers; DM companion isolation (`noteJobSend` + stripped `confirmed_by_voice` + narrowed history).
 - **No audio stored locally:** Reference WAV clips (2.0–2.5 s per speaker, max 2) live only in process RAM for the duration of the call and are wiped on `close()`.
 - **Third-party audio & OpenAI retention (requires Ivan's sign-off for ElevenLabs calls):**
   - Under `POLYGRAM_TALK_DIARIZER=auto` when `POLYGRAM_TALK_OPENAI_KEY_FILE` is set, voiced microphone clips from **both** GPT-Live **and ElevenLabs** calls are sent to OpenAI `POST /v1/audio/transcriptions` (`gpt-4o-transcribe-diarize`). Previously ElevenLabs calls sent audio only to ElevenLabs (with `record_voice: false`, 1-day retention); with diarization enabled, ElevenLabs call audio also goes to OpenAI.
