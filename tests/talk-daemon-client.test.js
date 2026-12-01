@@ -58,7 +58,10 @@ describe('talk daemon client', () => {
 
   // The talker speaks for the place; a daemon from before places sends
   // none, and its calls were all in private chats.
-  test('the place comes through: its kind, label and role; a malformed one is DAEMON_BAD_RESPONSE', async (t) => {
+  // The daemon has recorded the call (and used its link) by the time the
+  // place arrives: an odd place only changes the talker's wording, to the
+  // more careful one, never refuses the call.
+  test('the place comes through: its kind, label and role; a malformed one falls back instead of refusing', async (t) => {
     const options = fixture(t);
     let answer = null;
     await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'UMI markebot · Instagram', callerName: 'Dina', context: '', superseded: [], ...answer }));
@@ -68,9 +71,15 @@ describe('talk daemon client', () => {
       { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic' } });
     answer = {};
     assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place, { kind: 'private', label: 'UMI markebot · Instagram', role: null });
-    for (const place of [{ kind: 'channel', label: 'x', role: null }, { kind: 'topic', label: 'x', role: { name: 'Bad Name', about: '' } }, 'topic']) {
+    answer = { place: { kind: 'topic', label: 'x', role: { name: `r${'x'.repeat(100)}`, about: 'Long' } } };
+    assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).place.role.name.length, 101, 'a mailbox role name has no length limit');
+    for (const [place, expected] of [
+      [{ kind: 'channel', label: 'x', role: null }, { kind: 'group', label: 'x', role: null }],
+      [{ kind: 'topic', label: 'x', role: { name: 'Bad Name', about: '' } }, { kind: 'topic', label: 'x', role: null }],
+      ['topic', { kind: 'group', label: 'UMI markebot · Instagram', role: null }],
+    ]) {
       answer = { place };
-      await assert.rejects(client.validateCall({ initData: 'i', startToken: 's' }), (err) => err.code === 'DAEMON_BAD_RESPONSE', JSON.stringify(place));
+      assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place, expected, JSON.stringify(place));
     }
   });
 
