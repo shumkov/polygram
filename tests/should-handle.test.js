@@ -101,3 +101,27 @@ describe('shouldHandle — requireMention groups', () => {
     assert.equal(sh(msg, chatCfg, 'mybot'), false);
   });
 });
+
+// /talk from a group's command menu arrives bare when the group has one bot.
+// Where calls are on, it is addressed to the bot even in a chat that needs a
+// mention; anywhere else, and any other bare command, still needs one.
+describe('shouldHandle — /talk in a mention-gated group', () => {
+  const chats = {
+    '-100': { requireMention: true, voiceCall: true },
+    '-200': { requireMention: true, isolateTopics: true, topics: { 5: { voiceCall: true }, 6: 'Plain' } },
+    '-300': { requireMention: true },
+  };
+  const msg = (chatId, text, threadId) => ({ chat: { id: Number(chatId), type: 'supergroup' }, text, ...(threadId ? { message_thread_id: threadId } : {}) });
+  test('a bare /talk passes where calls are on in that place', () => {
+    const sh = makeShouldHandle({ chats });
+    assert.equal(sh(msg('-100', '/talk'), chats['-100'], 'bot'), true);
+    assert.equal(sh(msg('-200', '/talk', 5), chats['-200'], 'bot'), true);
+  });
+  test('elsewhere, and for anything else, the mention is still needed', () => {
+    const sh = makeShouldHandle({ chats });
+    assert.equal(sh(msg('-200', '/talk', 6), chats['-200'], 'bot'), false);
+    assert.equal(sh(msg('-300', '/talk'), chats['-300'], 'bot'), false);
+    assert.equal(sh(msg('-100', '/talk to me'), chats['-100'], 'bot'), false);
+    assert.equal(sh(msg('-100', '/stop'), chats['-100'], 'bot'), false);
+  });
+});
