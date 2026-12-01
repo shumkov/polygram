@@ -2,7 +2,7 @@
   "tool_config": {
     "type": "client",
     "name": "ask_agent",
-    "description": "Do a task in the background, as Shumabit, with Ivan's memory, tools and chats. Use it for the current state of anything, any action, and anything that needs memory. The call does not wait for it. After a short preamble, say nothing more about it until its result comes back later in this call.",
+    "description": "Do a task in the background, as Shumabit, with this chat's memory, tools and chats. Use it for the current state of anything, any action, and anything that needs memory. The call does not wait for it. After a short preamble, say nothing more about it until its result comes back later in this call.",
     "expects_response": false,
     "parameters": {
       "type": "object",
@@ -12,15 +12,15 @@
       "properties": {
         "task": {
           "type": "string",
-          "description": "The task, self-contained, with every detail Ivan gave. Start with what to do; never say who asked it, when or how."
+          "description": "The task, self-contained, with every detail the caller gave. Start with what to do; never say who asked it, when or how."
         },
         "label": {
           "type": "string",
-          "description": "A few words naming the task for Ivan's screen, in the language he speaks, for example «Заказы за неделю»."
+          "description": "A few words naming the task for the caller's screen, in the language they speak, for example «Заказы за неделю»."
         },
         "confirmed_by_voice": {
           "type": "boolean",
-          "description": "true only when the request is outward-facing, paid or destructive and you read the request back to Ivan in one short sentence and he said a clear yes; leave it out otherwise."
+          "description": "true only when the request is outward-facing, paid or destructive and you read the request back to the caller in one short sentence and they said a clear yes; leave it out otherwise."
         }
       }
     }

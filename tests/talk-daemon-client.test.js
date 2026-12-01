@@ -50,9 +50,28 @@ describe('talk daemon client', () => {
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
     assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
       callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600, maxDurationS: 3600,
+      place: { kind: 'private', label: 'Ivan DM', role: null },
       engine: 'elevenlabs',
     });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
+  });
+
+  // The talker speaks for the place; a daemon from before places sends
+  // none, and its calls were all in private chats.
+  test('the place comes through: its kind, label and role; a malformed one is DAEMON_BAD_RESPONSE', async (t) => {
+    const options = fixture(t);
+    let answer = null;
+    await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'UMI markebot · Instagram', callerName: 'Dina', context: '', superseded: [], ...answer }));
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    answer = { place: { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic', extra: 'dropped' } } };
+    assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place,
+      { kind: 'topic', label: 'UMI markebot · Instagram', role: { name: 'instagram', about: 'Instagram organic' } });
+    answer = {};
+    assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).place, { kind: 'private', label: 'UMI markebot · Instagram', role: null });
+    for (const place of [{ kind: 'channel', label: 'x', role: null }, { kind: 'topic', label: 'x', role: { name: 'Bad Name', about: '' } }, 'topic']) {
+      answer = { place };
+      await assert.rejects(client.validateCall({ initData: 'i', startToken: 's' }), (err) => err.code === 'DAEMON_BAD_RESPONSE', JSON.stringify(place));
+    }
   });
 
   test('the voice engine and its settings come through; a malformed engine answer is DAEMON_BAD_RESPONSE', async (t) => {

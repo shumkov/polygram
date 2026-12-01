@@ -4807,6 +4807,7 @@ async function main() {
     getBotUsername: () => { try { return bot?.botInfo?.username ?? null; } catch { return null; } },
     getJobs: () => externalJobService,
     tg, bot, botName: BOT_NAME,
+    getRole: (sessionKey) => mailboxService?.roleInfo?.(sessionKey) ?? null,
     logEvent, logger: console,
   });
   const jobPresence = createJobPresence({

@@ -60,14 +60,14 @@ describe('voice-call/agent.json', () => {
     // Ivan, 2026-11-29: asked about his tasks, the talker said it was
     // writing them to him and gave no gist.
     const prompt = cc.agent.prompt.prompt;
-    assert.match(prompt, /say its substance out loud in one or two short sentences, in the language Ivan is speaking/);
+    assert.match(prompt, /say its substance out loud in one or two short sentences, in the language the caller is speaking/);
     assert.match(prompt, /for a list, name the top two or three items by their key words and say how many more there are/);
     assert.match(prompt, /Then add that the details are in the chat\./);
     assert.match(prompt, /Never answer a result with only "I'm sending it to you" or "it's in the chat"\./);
     assert.doesNotMatch(prompt, /Tell Ivan the result in one or two sentences and say the details are in the chat/, 'the old rule, which allowed no gist');
   });
 
-  test('only Ivan ends a call: the agent has no end_call, no silence hang-up, and the prompt never tells it to end the call', () => {
+  test('only the caller ends a call: the agent has no end_call, no silence hang-up, and the prompt never tells it to end the call', () => {
     // Ivan, 2026-11-29: the talker wished him luck after a task and hung up.
     // A call ends on his End button, on leaving the app, or on the talk
     // service's own limits; never because the model decided so.
@@ -76,7 +76,7 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.turn.silence_end_call_timeout, -1);
     const prompt = cc.agent.prompt.prompt;
     assert.doesNotMatch(prompt, /\band end the call\b|\bend the call\.|hang up\b(?! yourself)/i);
-    assert.match(prompt, /Only Ivan ends the call/);
+    assert.match(prompt, /Only the caller ends the call/);
     assert.match(prompt, /never hang up yourself/);
   });
 
@@ -98,24 +98,26 @@ describe('voice-call/agent.json', () => {
     assert.deepEqual(cc.agent.prompt.built_in_tools.skip_turn.params, { system_tool_type: 'skip_turn', wait_timeout_secs: -1 });
   });
 
-  test('the prompt: one short preamble for a task, then quiet until the result or Ivan; "..." is silence', () => {
+  test('the prompt: one short preamble for a task, then quiet until the result or the caller; "..." is silence', () => {
     const prompt = cc.agent.prompt.prompt;
     assert.match(prompt, /say one short preamble such as "Let me check", once/);
     assert.match(prompt, /Then stay quiet while it runs: no fillers such as "I'll be right back" or "still working"/);
-    assert.match(prompt, /until its result arrives or Ivan asks about it/);
-    assert.match(prompt, /A user message of only "\.\.\." is silence, not Ivan speaking: use skip_turn and say nothing\./);
+    assert.match(prompt, /until its result arrives or the caller asks about it/);
+    assert.match(prompt, /A user message of only "\.\.\." is silence, not the caller speaking: use skip_turn and say nothing\./);
     // The tool description is read by the model too: "keep talking" asked
     // it to fill the wait.
     assert.doesNotMatch(tool.tool_config.description, /keep talking/);
     assert.match(tool.tool_config.description, /After a short preamble, say nothing more about it until its result comes back/);
   });
 
-  test('Ivan\'s name is stressed on its second syllable: the greeting and the prompt write Ива́н, and the voice reads every case form so', () => {
+  test('Ivan\'s name is stressed on its second syllable: the call block writes Ива́н for him, and the voice reads every case form so', () => {
     // Ivan, 2026-11-30: the voice said И́ван, stressed on the first syllable.
     // An alias rule changes the text before the voice reads it, so it works
-    // with every TTS model; phoneme rules in Russian need a v4 model.
-    assert.equal(cc.agent.first_message, `Привет, Ива${STRESS}н, слушаю.`);
-    assert.ok(cc.agent.prompt.prompt.includes(`In Russian, write Ivan's name with its stress mark: Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
+    // with every TTS model; phoneme rules in Russian need a v4 model. The
+    // greeting serves every caller, so the stress lives in the call block,
+    // only when the caller is Ivan (lib/talk/llm-shim.js callLines).
+    const { callLines } = require('../lib/talk/llm-shim');
+    assert.ok(callLines({ callerName: 'Ivan', chatLabel: 'DM' }).includes(`In Russian, write and stress the caller's name as Ива${STRESS}н (Ива${STRESS}на, Ива${STRESS}ну, Ива${STRESS}ном, Ива${STRESS}не).`));
     const forms = ['Иван', 'Ивана', 'Ивану', 'Иваном', 'Иване'];
     assert.deepEqual(pronunciation, { rules: forms.map((form) => ({ string_to_replace: form, type: 'alias', alias: `Ива${STRESS}${form.slice(3)}` })) });
   });
@@ -129,7 +131,7 @@ describe('voice-call/agent.json', () => {
     const visible = [cc.agent.prompt.prompt, tool.tool_config.description, emotionTool.tool_config.description, ...notes].join('\n')
       .replace(/ask_agent/g, '').replace('Never mention an agent, a tool', 'Never mention a tool');
     assert.doesNotMatch(visible, /\bagents?\b/i);
-    assert.match(cc.agent.prompt.prompt, /Never mention an agent, a tool, a system, notes or markers to Ivan: the background work is yours\./);
+    assert.match(cc.agent.prompt.prompt, /Never mention an agent, a tool, a system, notes or markers to the caller: the background work is yours\./);
     assert.match(cc.agent.prompt.prompt, /never say you are waiting for anyone/);
   });
 
@@ -146,7 +148,7 @@ describe('voice-call/agent.json', () => {
     assert.equal(cc.agent.language, 'ru');
     assert.deepEqual(Object.keys(cc.language_presets), ['en']);
     assert.equal(cc.language_presets.en.overrides.agent.language, 'en');
-    assert.match(cc.language_presets.en.overrides.agent.first_message, /^Hi Ivan/);
+    assert.equal(cc.language_presets.en.overrides.agent.first_message, 'Hi, I\'m listening.');
     assert.equal(cc.agent.prompt.built_in_tools.language_detection.params.system_tool_type, 'language_detection');
   });
 
@@ -173,7 +175,7 @@ describe('voice-call/agent.json', () => {
     // voice call (Mon 30 Nov 202…". The screen gets a short label of its
     // own, and the task starts with what to do.
     assert.equal(cfg.parameters.properties.label.type, 'string');
-    assert.match(cfg.parameters.properties.label.description, /A few words naming the task for Ivan's screen/);
+    assert.match(cfg.parameters.properties.label.description, /A few words naming the task for the caller's screen/);
     assert.match(cfg.parameters.properties.task.description, /Start with what to do; never say who asked it, when or how\./);
   });
 
@@ -195,6 +197,16 @@ describe('voice-call/agent.json', () => {
     assert.match(prompt, /Only after a clear yes call ask_agent, with confirmed_by_voice true/);
     assert.match(prompt, /never act on a guess/);
     assert.doesNotMatch(prompt, /A yes said in this call is not that confirmation/);
+  });
+
+  // One agent serves every caller: its fixed texts name no one; the caller
+  // and the place come in the call block the talk service adds.
+  test('the prompt, greetings and tools name no caller', () => {
+    assert.doesNotMatch(cc.agent.prompt.prompt, /Ivan|Иван|Ива́н/);
+    assert.equal(cc.agent.first_message, 'Привет, слушаю.');
+    assert.equal(agent.conversation_config.language_presets.en.overrides.agent.first_message, 'Hi, I\'m listening.');
+    assert.doesNotMatch(JSON.stringify(tool), /Ivan|Иван/);
+    assert.doesNotMatch(JSON.stringify(emotionTool), /Ivan|Иван/);
   });
 
   test('show_emotion is a client tool that does not wait, with one emotion out of four', () => {

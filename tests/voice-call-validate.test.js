@@ -54,7 +54,7 @@ function baseConfig(keyFile, overrides = {}) {
   };
 }
 
-function fixture(t, { configOverrides, dbPath: reuse, getChatMember = null } = {}) {
+function fixture(t, { configOverrides, dbPath: reuse, getChatMember = null, getRole = () => null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-call-validate-'));
   const keyFile = path.join(dir, 'voice-call.key');
   const config = baseConfig(keyFile, configOverrides);
@@ -66,6 +66,7 @@ function fixture(t, { configOverrides, dbPath: reuse, getChatMember = null } = {
     resolveBackend: ({ chatId, threadId }) => resolvePromptBackend({ config, chatId, threadId }),
     getBotUsername: () => 'shumobot',
     getChatMember,
+    getRole,
     now: () => clock,
     logEvent: (kind, detail) => events.push({ kind, detail }),
   });
@@ -97,7 +98,8 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'maxDurationS', 'silenceEndS', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'maxDurationS', 'place', 'silenceEndS', 'superseded']);
+    assert.deepEqual(out.place, { kind: 'private', label: 'Ivan DM', role: null });
     assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(out.chatLabel, 'Ivan DM');
@@ -194,6 +196,17 @@ describe('call_validate', () => {
     assert.deepEqual([row.chat_id, row.thread_id, row.user_id], [FORUM, '24', '43']);
     assert.equal(out.callerName, 'Dina');
     assert.equal(out.chatLabel, 'Shumabit@HOME · Music');
+  });
+
+  // The talker speaks for the place: a role's topic gets the role's name and
+  // its one-line about, from the mailbox config.
+  test('a call in a role\'s topic names the role for the talker', (t) => {
+    const roles = { [`${FORUM}:24`]: { name: 'instagram', about: 'Instagram organic' } };
+    const f = fixture(t, { getRole: (sessionKey) => roles[sessionKey] ?? null });
+    const { url } = f.service.createStartLink({ chatId: FORUM, threadId: '24', userId: 43 });
+    const startToken = new URL(url).searchParams.get('startapp');
+    const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
+    assert.deepEqual(out.place, { kind: 'topic', label: 'Shumabit@HOME · Music', role: { name: 'instagram', about: 'Instagram organic' } });
   });
 
   test('topics inherit voiceCall from their chat, and a forum General takes calls too', (t) => {
@@ -361,6 +374,15 @@ describe('call_validate', () => {
     const lines = context.split('\n');
     assert.equal(lines.length, 3);
     assert.match(lines[0], /^\[2026-11-29 11:59 UTC\] Ivan Shumkov: Play something calm$/);
+    // In a group someone else may share the caller's first name: the
+    // caller's own lines are marked by user id.
+    f.db.insertMessage({ chat_id: DM, thread_id: null, msg_id: 7, direction: 'in', ts: NOW - 30_000, user: 'Ivan Shumkov',
+      user_id: String(OPERATOR), text: 'Mine', reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null });
+    f.setNow(NOW + 1000);
+    const next = f.token(DM);
+    const marked = f.service.validate({ initData: f.initData({ startParam: next }), startToken: next }).context.split('\n');
+    assert.match(marked.at(-1), /\] Ivan Shumkov \(caller\): Mine$/);
+    assert.ok(!marked[0].includes('(caller)'), 'a line without the caller\'s user id is not theirs');
     assert.match(lines[1], /shumobot: Done: a calm playlist is on\.$/);
     assert.ok(!context.includes('ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij'), 'a secret never reaches the talker');
     assert.ok(!context.includes('Another chat'));

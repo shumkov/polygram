@@ -2,7 +2,7 @@
   "tool_config": {
     "type": "client",
     "name": "show_emotion",
-    "description": "Change the face Ivan sees on the call screen. Call it at most once per reply and only when your mood clearly changes: laughing at something funny, shocked at surprising news, back to happy or neutral when that has passed. It does not wait and returns nothing. Never mention it.",
+    "description": "Change the face the caller sees on the call screen. Call it at most once per reply and only when your mood clearly changes: laughing at something funny, shocked at surprising news, back to happy or neutral when that has passed. It does not wait and returns nothing. Never mention it.",
     "expects_response": false,
     "parameters": {
       "type": "object",

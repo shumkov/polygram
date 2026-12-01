@@ -659,3 +659,11 @@ test('a person\'s call while another turn of their assistant is open does not cl
   assert.throws(() => f.service.send(token, { to: 'ops', kind: 'tell', body: 'x' }), coded('MAILBOX_NOT_ALLOWED'));
 });
 
+
+test('roleInfo: a role\'s session gives its name and about line, for a voice call\'s talker; any other session none', async (t) => {
+  const f = await fixture(t);
+  assert.deepEqual(f.service.roleInfo(OPS), { name: 'ops', about: 'Operations' });
+  assert.deepEqual(f.service.roleInfo(`${MARK}`), { name: 'cmo', about: 'Marketing' });
+  assert.equal(f.service.roleInfo(DINA), null);
+  assert.equal(f.service.roleInfo(GROUP), null);
+});
