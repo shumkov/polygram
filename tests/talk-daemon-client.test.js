@@ -64,11 +64,12 @@ describe('talk daemon client', () => {
     let link = null;
     await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'L', callerName: 'I', context: '', superseded: [], chatLink: link }));
     const client = createDaemonClient({ botName: BOT, ipcOptions: options });
-    for (const good of ['https://t.me/shumobot', 'https://t.me/c/3369922517/24']) {
+    // A topic, a message in a chat (a forum's General), a message in a topic.
+    for (const good of ['https://t.me/shumobot', 'https://t.me/c/3369922517/24', 'https://t.me/c/4462674958/812', 'https://t.me/c/3369922517/24/9001']) {
       link = good;
       assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).chatLink, good);
     }
-    for (const bad of ['https://evil.example/c/1/2', 'http://t.me/shumobot', 'https://t.me/c/1/2?x=y', 'https://t.me/+invite', 'javascript:alert(1)', 7, null]) {
+    for (const bad of ['https://evil.example/c/1/2', 'http://t.me/shumobot', 'https://t.me/c/1/2?x=y', 'https://t.me/c/1/2/3/4', 'https://t.me/c/1', 'https://t.me/+invite', 'javascript:alert(1)', 7, null]) {
       link = bad;
       assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).chatLink, undefined, String(bad));
     }

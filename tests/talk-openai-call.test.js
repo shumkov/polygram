@@ -958,3 +958,20 @@ describe('asking a role from the call', () => {
     assert.equal(resultTurn?.role, 'ops');
   });
 });
+
+// Ivan, 2026-12-02: an experiment on phones. While the page is hidden
+// (the Mini App minimized), the service counts the microphone audio Live
+// still reflects, to learn whether the microphone works behind the chat.
+describe('a hidden page', () => {
+  test('the microphone audio Live reflects while the page is hidden is counted and logged, counts only', () => {
+    const f = fixture();
+    f.live.noteHidden(true);
+    f.emit({ type: 'session.input_audio.append', audio: VOICED });
+    f.emit({ type: 'session.input_audio.append', audio: SILENT });
+    f.emit({ type: 'session.input_audio.append', audio: VOICED });
+    f.live.noteHidden(false);
+    f.emit({ type: 'session.input_audio.append', audio: VOICED });
+    assert.ok(f.logs.some((m) => /^\[talk\] openai input while hidden ref=AbCdEf s=\d+ chunks=3 voiced=2$/.test(m)), f.logs.join('\n'));
+    assert.equal(f.logs.filter((m) => /input while hidden/.test(m)).length, 1);
+  });
+});

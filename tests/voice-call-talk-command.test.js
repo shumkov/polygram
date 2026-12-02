@@ -47,8 +47,8 @@ function harness(t, { voiceCalls: withService = true, botOverrides = {} } = {}) 
     logEvent: () => {}, logger: { log: () => {}, error: () => {} }, voiceCalls,
   });
   const replies = [];
-  const run = (text, { chatId = DM, threadIdStr = null, userId = OPERATOR, user = 'Ivan', senderChat = false, isBot = false } = {}) => dispatch({
-    text, msgId: 1, sessionKey: chatId, chatId, threadIdStr, chatConfig: config.chats[chatId] || {},
+  const run = (text, { chatId = DM, threadIdStr = null, userId = OPERATOR, user = 'Ivan', senderChat = false, isBot = false, msgId = 1 } = {}) => dispatch({
+    text, msgId, sessionKey: chatId, chatId, threadIdStr, chatConfig: config.chats[chatId] || {},
     cmdUser: user, cmdUserId: userId, cmdSenderChat: senderChat, cmdIsBot: isBot, label: 'L',
     sendReply: (replyText, meta) => { replies.push({ text: replyText, meta }); },
   });
@@ -75,6 +75,15 @@ describe('/talk', () => {
     assert.equal(await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 43 }), true);
     const target = verifyStartToken(new URL(buttonUrl(h.replies[0])).searchParams.get('startapp'), { key: loadOrCreateKey(h.keyFile) });
     assert.deepEqual([target.chatId, target.threadId, target.userId], [FORUM, '24', '43']);
+  });
+
+  // Ivan, 2026-12-02: the call screen's chat button links the /talk
+  // message (a forum's General has no topic to link).
+  test('the link carries the /talk message, for the call screen\'s chat button', async (t) => {
+    const h = harness(t);
+    await h.run('/talk', { chatId: FORUM, threadIdStr: '24', userId: 43, msgId: 812 });
+    const target = verifyStartToken(new URL(buttonUrl(h.replies[0])).searchParams.get('startapp'), { key: loadOrCreateKey(h.keyFile) });
+    assert.equal(target.messageId, '812');
   });
 
   test('in a group the link message says whom it is for and where answers go', async (t) => {

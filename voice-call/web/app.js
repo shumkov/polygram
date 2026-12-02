@@ -138,7 +138,7 @@
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
-    el.openChat.hidden = !s.chatPath;
+    el.openChat.hidden = !s.chatPath || !L.showsChatButton(launch.platform);
     el.end.disabled = !(live || s.phase === 'connecting');
     el.mute.classList.toggle('on', s.muted);
     el.mute.setAttribute('aria-pressed', String(s.muted));
@@ -491,7 +491,7 @@
       render();
       scheduleTasksPoll();
       // The user left while the session was connecting.
-      if (document.visibilityState === 'hidden') leftApp('hidden');
+      if (document.visibilityState === 'hidden') leftApp('page');
     };
     const gptLive = started.engine === 'openai';
     s.engine = gptLive ? 'openai' : 'elevenlabs';
@@ -627,41 +627,41 @@
     if (s.phase === 'live' || s.phase === 'connecting') finish('', undefined, trigger);
   }
 
-  // A phone takes the microphone from an app in the background: leaving
-  // Telegram there ends a live call. On Desktop the Mini App is a panel
-  // whose focus and visibility change while the microphone keeps working,
-  // so only End, a closing WebView, or HIDDEN_END_MS hidden ends it
-  // (L.endsWhenHidden). While connecting, the microphone prompt may hide
-  // the page, so a hidden page is checked once the session is up instead
-  // (goLive).
-  const leftApp = (trigger) => {
+  // A hidden page (L.hiddenPolicy): on Desktop only End, a closing
+  // WebView, or HIDDEN_END_MS hidden ends the call; on a phone (an
+  // experiment) the call goes on while the page lives. Each change is
+  // reported to the talk service, which logs what kept working while hidden
+  // (counts only). While connecting, the microphone prompt may hide the
+  // page, so a hidden page is checked once the session is up instead
+  // (goLive). `source`: the page's own visibility, or Telegram's
+  // visibility_changed (a Mini App minimized inside Telegram, or another
+  // tab: its protocol never sends "deactivated" itself).
+  const reportVisibility = (hidden, source) => {
+    if (s.phase !== 'live' || !s.callId) return;
+    api('api/call/visibility', { callId: s.callId, hidden, source, platform: launch.platform }).catch(() => {});
+  };
+  const leftApp = (source) => {
     if (s.phase !== 'live') return;
-    if (L.endsWhenHidden(launch.platform)) { endCall(trigger); return; }
+    reportVisibility(true, source);
+    if (L.hiddenPolicy(launch.platform) !== 'timer') return;
     if (!s.hiddenTimer) s.hiddenTimer = setTimeout(() => { s.hiddenTimer = null; endCall('hidden-timeout'); }, HIDDEN_END_MS);
   };
-  const cameBack = () => { if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; } };
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); else cameBack(); });
+  const cameBack = (source) => {
+    reportVisibility(false, source);
+    if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; }
+  };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('page'); else cameBack('page'); });
   window.addEventListener('pagehide', () => endCall('pagehide'));
-  // A Mini App minimized inside Telegram, or another tab selected, reaches
-  // the page as visibility_changed false (Telegram's Mini App protocol; its
-  // telegram-web-app.js turns that into "deactivated", which native clients
-  // never send themselves). On a phone that ends the call like leaving
-  // Telegram: Telegram's docs promise nothing about the microphone of a
-  // minimized Mini App.
   tg.onEvent((type, data) => {
     if (type !== 'visibility_changed' || !data) return;
-    if (data.is_visible === false) leftApp('hidden'); else if (data.is_visible === true) cameBack();
+    if (data.is_visible === false) leftApp('telegram'); else if (data.is_visible === true) cameBack('telegram');
   });
 
-  // The chat button opens the call's chat in Telegram to read the answers.
-  // On a phone the call ends first (L.openChatPlan) and the screen says so.
+  // The chat button (Desktop and the web clients) opens the call's chat in
+  // Telegram beside the call, to read the answers.
   el.openChat.addEventListener('click', () => {
     if (!s.chatPath) return;
-    if (s.phase === 'live' || s.phase === 'connecting') {
-      const plan = L.openChatPlan(launch.platform);
-      if (plan === 'end-call') endCall('open-chat');
-      notice(L.OPEN_CHAT_NOTICE[plan]);
-    }
+    if (s.phase === 'live' || s.phase === 'connecting') notice(L.OPEN_CHAT_NOTICE);
     tg.postEvent('web_app_open_tg_link', { path_full: s.chatPath });
   });
 

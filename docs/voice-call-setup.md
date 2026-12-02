@@ -387,11 +387,17 @@ On iOS and Android Telegram, in the enabled chat:
 4. Say goodbye: it says goodbye and keeps listening (only you end a call);
    press End. Nothing is posted to the chat; type a follow-up that needs
    the call ("the second one, in detail"): the agent has the transcript.
-5. Swipe down: the app must not close. On a phone, lock the screen or leave
-   the app: the call ends, and its transcript reaches the session within
-   about two minutes. On Telegram Desktop, switch windows or take a
-   screenshot: the call goes on (it ends after five minutes hidden). Mute,
-   Captions, End.
+5. Swipe down: the app must not close. On a phone (an experiment since
+   2026-12-02), minimize the Mini App to the bar and read the chat, then
+   lock the screen or leave the app: the call is not ended by the page;
+   if the system suspends it, the talk service ends the call when the
+   heartbeat stops (about two minutes) and the transcript reaches the
+   session. The talk service log tells what kept working while hidden:
+   `call visibility`, `call was hidden … pings= audio=` and, on GPT-Live,
+   `openai input while hidden … chunks= voiced=`. On Telegram Desktop,
+   switch windows or take a screenshot: the call goes on (it ends after
+   five minutes hidden), and Open chat opens the call's chat beside it.
+   Mute, Pause, Captions, End.
 6. An old or already used link: "This link has expired. Send /talk in the
    chat again." A call that stood down to the orb before it talked (a
    WebView that wants a tap for the microphone) does not use the link up:

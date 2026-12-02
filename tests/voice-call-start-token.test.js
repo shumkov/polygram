@@ -25,8 +25,35 @@ describe('voice call start token', () => {
     const { token, expiresAt } = createStartToken({ key: KEY, chatId: '-1003369922517', threadId: '24', userId: '451328391', now: NOW });
     assert.equal(expiresAt, NOW + DEFAULT_TTL_MS);
     assert.deepEqual(verifyStartToken(token, { key: KEY, now: NOW }), {
-      chatId: '-1003369922517', threadId: '24', userId: '451328391', expiresAt,
+      chatId: '-1003369922517', threadId: '24', userId: '451328391', expiresAt, messageId: null,
     });
+  });
+
+  // Ivan, 2026-12-02: the call screen's chat button links the message that
+  // asked for the call (a forum's General has no topic to link).
+  test('a token carries the message that asked for it', () => {
+    const { token } = createStartToken({ key: KEY, chatId: '-1004462674958', userId: '451328391', messageId: 1234, now: NOW });
+    assert.equal(verifyStartToken(token, { key: KEY, now: NOW }).messageId, '1234');
+    for (const messageId of [-1, 0.5, 'x', 2 ** 48]) {
+      assert.throws(() => createStartToken({ key: KEY, chatId: '1', userId: '1', messageId, now: NOW }), TypeError, String(messageId));
+    }
+  });
+
+  // A link /talk posted before this version still opens its call while it
+  // lives (ten minutes), with no message to link.
+  test('a version 2 token (no message) is still accepted, with messageId null', () => {
+    const body = Buffer.alloc(25);
+    body.writeUInt8(2, 0);
+    body.writeBigInt64BE(BigInt('-1004462674958'), 1);
+    body.writeUInt32BE(0, 9);
+    body.writeBigInt64BE(BigInt('451328391'), 13);
+    body.writeUInt32BE(Math.floor((NOW + DEFAULT_TTL_MS) / 1000), 21);
+    const v2 = Buffer.concat([body, crypto.createHmac('sha256', KEY).update(body).digest()]).toString('base64url');
+    assert.equal(v2.length, 76);
+    assert.deepEqual(verifyStartToken(v2, { key: KEY, now: NOW }), {
+      chatId: '-1004462674958', threadId: null, userId: '451328391', expiresAt: Math.floor((NOW + DEFAULT_TTL_MS) / 1000) * 1000, messageId: null,
+    });
+    rejectsWith(() => verifyStartToken(flipChar(v2, 10), { key: KEY, now: NOW }), 'VOICE_CALL_TOKEN_INVALID');
   });
 
   // In a group anyone may tap the link /talk posts: the token says who asked
@@ -70,12 +97,13 @@ describe('voice call start token', () => {
     rejectsWith(() => verifyStartToken(token, { key: KEY, now: NOW }), 'VOICE_CALL_TOKEN_INVALID');
   });
 
-  // 57 bytes are a whole number of base64 groups: every character carries
-  // data, so a token has exactly one spelling (no unused low bits to vary).
+  // 63 bytes (57 before message ids) are a whole number of base64 groups:
+  // every character carries data, so a token has exactly one spelling (no
+  // unused low bits to vary).
   test('a token has one spelling: every character carries data', () => {
     const { token } = createStartToken({ key: KEY, chatId: '1', userId: '1', now: NOW });
     assert.equal(token.length, TOKEN_CHARS);
-    assert.equal(TOKEN_CHARS, 76);
+    assert.equal(TOKEN_CHARS, 84);
     assert.equal(Buffer.from(token, 'base64url').length * 4, TOKEN_CHARS * 3);
   });
 
