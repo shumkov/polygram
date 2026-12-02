@@ -471,7 +471,13 @@ describe('question handler — photo questions', () => {
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:1`));
     const deletes = sendsOf('deleteMessage');
     assert.deepEqual(deletes.map((d) => d.params.message_id), [firstMsg], 'the answered frame is deleted');
-    assert.equal(H.edits().length, 0, 'no receipt left behind in place of the frame');
+    // The receipt goes on the caption first, so a failure before the next frame
+    // is up still has a visible card to annotate; the delete comes only after.
+    const order = H.tgCalls.map((c) => c.method);
+    const receiptAt = H.tgCalls.findIndex((c) => c.method === 'editMessageCaption' && c.params.message_id === firstMsg && c.params.caption === '✓ плохая стена');
+    assert.ok(receiptAt >= 0, 'receipt written to the caption');
+    assert.ok(receiptAt < order.lastIndexOf('sendPhoto'), 'before the next frame is sent');
+    assert.ok(order.lastIndexOf('sendPhoto') < order.indexOf('deleteMessage'), 'deleted only once the next frame is up');
     const photos = sendsOf('sendPhoto');
     assert.equal(photos.length, 2);
     assert.equal(photos[1].params.photo.source, qs[1].photo, 'the next frame follows without an agent turn');
@@ -483,13 +489,35 @@ describe('question handler — photo questions', () => {
     await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: qs });
     const row = H.store.getOpenForSession('s:1');
     const base = `q:${row.id}:${row.callback_token}`;
+    const m1 = JSON.parse(H.store.getById(row.id).message_ids_json)[0];
     await H.h.handleQuestionCallback(cbCtx(`${base}:opt:0`));
+    const m2 = JSON.parse(H.store.getById(row.id).message_ids_json)[0];
     await H.h.handleQuestionCallback(cbCtx(`${base}:opt:2`));
-    assert.equal(sendsOf('deleteMessage').length, 2, 'both frames removed');
+    assert.notEqual(m1, m2);
+    assert.deepEqual(sendsOf('deleteMessage').map((d) => d.params.message_id), [m1, m2], 'each frame removed, in order');
     assert.deepEqual(H.answers[0].result, { answers: [
       { header: 'Frame 1', selected: ['принять'] },
       { header: 'Frame 2', selected: ['плохая тень'] },
     ] });
+  });
+
+  test('a failed next frame leaves the answered photo on screen with an interrupted notice', async () => {
+    const H2 = harness({ failSendAfter: 1 });   // the first frame goes out, the second does not
+    try {
+      const files = [1, 2].map((i) => {
+        const f = path.join(H2.photoDir, `f${i}.png`);
+        fs.writeFileSync(f, 'png');
+        return { header: `F${i}`, question: `ok ${i}?`, photo: f, options: VERDICTS };
+      });
+      await H2.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: files });
+      const row = H2.store.getOpenForSession('s:1');
+      const m1 = JSON.parse(H2.store.getById(row.id).message_ids_json)[0];
+      await H2.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`));
+      assert.deepEqual(H2.tgCalls.filter((c) => c.method === 'deleteMessage'), [], 'the answered photo stays');
+      const captions = H2.tgCalls.filter((c) => c.method === 'editMessageCaption' && c.params.message_id === m1);
+      assert.match(captions.at(-1).params.caption, /interrupted/i, 'its caption says the set was interrupted');
+      assert.equal(H2.answers[0].result.cancelled, true);
+    } finally { try { H2.db.close(); fs.rmSync(H2.dir, { recursive: true, force: true }); fs.rmSync(H2.photoDir, { recursive: true, force: true }); } catch {} }
   });
 
   test('a frame that cannot be deleted keeps a receipt on its caption instead', async () => {
