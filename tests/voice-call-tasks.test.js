@@ -24,7 +24,6 @@ const { createStartToken, loadOrCreateKey } = require('../lib/voice-call/start-t
 const { callKeyOf } = require('../lib/voice-call/request-ids');
 const { createExternalJobService } = require('../lib/external-jobs/service');
 const { createExternalJobTargetResolver, buildExternalJobPrompt } = require('../lib/external-jobs/runtime');
-const { MAX_PENDING_MS } = require('../lib/voice-call/tasks');
 
 const BOT_TOKEN = '123456:synthetic-bot-token';
 const OPERATOR = 42;
@@ -276,7 +275,7 @@ describe('call_status', () => {
     const f = fixture(t);
     const callId = f.open();
     f.service.submit({ callId, taskId: 't1', task: 'orders' });
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending', progress: { label: 'Waiting to start', elapsedS: 0 } });
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending', phase: 'queued', position: 1, progress: { label: 'Waiting to start', elapsedS: 0 } });
     f.service.status({ callId, taskId: 't1' });
     f.setNow(NOW + 2_000);
     f.service.status({ callId, taskId: 't1' });
@@ -284,18 +283,33 @@ describe('call_status', () => {
     refusedWith(() => f.service.status({ callId, taskId: 't9' }), 'VOICE_CALL_UNKNOWN_TASK');
   });
 
-  test('pending past ten minutes, a paused session or a missing job read lost: it may still run', (t) => {
+  // Ivan's call on 0.71.0 (ref bgcyix): t3, t4 and t5 waited in the queue
+  // behind a 410 s task and were each reported lost at 600 s, while their
+  // jobs were still queued. A task is lost only when its job is gone; while
+  // it waits it says where it is in its session's queue.
+  test('a queued task stays pending past ten minutes with its place in the queue; a paused session waits; only a missing job is lost', (t) => {
     const f = fixture(t);
+    // Another chat's job, submitted first, is not in this session's queue.
+    const other = f.open(PRIVATE_CLI);
+    f.service.submit({ callId: other, taskId: 't1', task: 'elsewhere' });
     const callId = f.open();
-    f.service.submit({ callId, taskId: 't1', task: 'a' });
-    f.setNow(NOW + MAX_PENDING_MS);
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'lost' });
-    f.setNow(NOW);
+    for (const n of [1, 2, 3]) f.service.submit({ callId, taskId: `t${n}`, task: `task ${n}` });
+    const status = (n) => f.service.status({ callId, taskId: `t${n}` });
+    assert.deepEqual(status(1), { state: 'pending', phase: 'queued', position: 1, progress: { label: 'Waiting to start', elapsedS: 0 } });
+    assert.deepEqual(status(3), { state: 'pending', phase: 'queued', position: 3, progress: { label: 'Waiting to start', elapsedS: 0 } });
+    f.setNow(NOW + 11 * 60_000);
+    assert.deepEqual(status(3), { state: 'pending', phase: 'queued', position: 3, progress: { label: 'Waiting to start', elapsedS: 660 } });
+    // The first one runs: the others move up.
+    f.db.raw.prepare("UPDATE external_jobs SET state='running' WHERE request_id=?").run(`voice-call:${callKeyOf(callId)}:1`);
+    assert.equal(status(1).phase, 'running');
+    assert.equal(status(1).position, undefined);
+    assert.deepEqual([status(2).position, status(3).position], [1, 2]);
+    // A paused session's task waits for the session, it is not lost.
     f.jobs.pauseSession(DM, true);
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'lost' });
+    assert.deepEqual(status(3), { state: 'pending', phase: 'queued', position: 2, progress: { label: 'Waiting: the chat is paused', elapsedS: 660 } });
     f.jobs.pauseSession(DM, false);
     f.db.raw.prepare('DELETE FROM external_jobs').run();
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'lost' });
+    assert.deepEqual(status(3), { state: 'lost' });
   });
 
   test('a job that ended without a captured result: succeeded is done with nothing to read, unknown is lost', (t) => {
@@ -551,7 +565,7 @@ describe('result capture', () => {
 
   test('a deferred dispatch stores nothing: the job runs again later', async (t) => {
     const { f, status } = await runTask(t, async () => ({ deferred: true, reason: 'Session is busy' }));
-    assert.deepEqual(status, { state: 'pending', progress: { label: 'Waiting to start', elapsedS: 0 } });
+    assert.deepEqual(status, { state: 'pending', phase: 'queued', position: 1, progress: { label: 'Waiting to start', elapsedS: 0 } });
     assert.equal(f.db.raw.prepare('SELECT settled_at FROM voice_call_tasks').get().settled_at, null);
   });
 
@@ -592,6 +606,6 @@ describe('result capture', () => {
     f.jobs.submit = () => { throw Object.assign(new Error('full'), { code: 'EXTERNAL_JOB_QUEUE_FULL' }); };
     assert.throws(() => f.service.submit({ callId, taskId: 't1', task: 'x' }), (err) => err.code === 'VOICE_CALL_TASK_FAILED');
     f.jobs.submit = submit;
-    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending', progress: { label: 'Waiting to start', elapsedS: 0 } });
+    assert.deepEqual(f.service.status({ callId, taskId: 't1' }), { state: 'pending', phase: 'queued', position: 1, progress: { label: 'Waiting to start', elapsedS: 0 } });
   });
 });
