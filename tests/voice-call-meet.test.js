@@ -54,7 +54,7 @@ function config(overrides = {}) {
   };
 }
 
-function fixture(t, { cfg = config() } = {}) {
+function fixture(t, { cfg = config(), getRole = () => null } = {}) {
   const { db, dbPath } = freshDb('voice-call-meet');
   const jobs = [];
   const lines = [];
@@ -66,6 +66,7 @@ function fixture(t, { cfg = config() } = {}) {
     getJobs: () => ({ submit: (job) => { jobs.push(job); return { duplicate: false }; }, wake() {} }),
     tg: async (_bot, method, params) => { lines.push({ method, params }); return {}; },
     bot: {},
+    getRole,
     now: () => clock,
   });
   t.after(() => cleanupDb(dbPath, db));
@@ -156,6 +157,26 @@ describe('handing a meeting to the talk service', () => {
     assert.deepEqual(f.meet.poll().requests, []);
   });
 
+  test('the talker starts knowing its home place: recent text with the starter marked, and the role, as a /talk call', (t) => {
+    const roles = { [`${OPS}:732`]: { name: 'ops', about: 'Operations' } };
+    const f = fixture(t, { getRole: (sessionKey) => roles[sessionKey] ?? null });
+    const insert = (thread, msgId, text, userId) => f.db.insertMessage({
+      chat_id: OPS, thread_id: thread, msg_id: msgId, direction: 'in', ts: NOW - 60_000 + msgId, user: userId === IVAN ? 'Ivan Shumkov' : 'Dina Shumkova',
+      user_id: String(userId), text, reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null,
+    });
+    insert('732', 1, 'December plan: winter collection launch', DINA);
+    insert('732', 2, 'and the stock count on the 20th', IVAN);
+    insert('148', 3, 'Another topic entirely', IVAN);
+    f.command(`/meet ${LINK}`, { chatId: OPS, threadId: '732' });
+    const claimed = f.meet.claim({ requestId: f.meet.poll().requests[0].requestId });
+    const lines = claimed.context.split('\n');
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /\] Dina Shumkova: December plan: winter collection launch$/);
+    assert.match(lines[1], /\] Ivan Shumkov \(caller\): and the stock count on the 20th$/, 'the starter is the caller');
+    assert.ok(!claimed.context.includes('Another topic'), 'only the home topic\'s own text');
+    assert.deepEqual(claimed.place.role, { name: 'ops', about: 'Operations' });
+  });
+
   test('/meet <mode> and /meet stop from the home place reach the talk service through poll', (t) => {
     const f = fixture(t);
     f.command(`/meet ${LINK}`);
@@ -209,13 +230,16 @@ describe('calendar invitations', () => {
 
   test('anyone else\'s event goes to the calendar home, listen-only, no tasks, mode locked', (t) => {
     const f = fixture(t);
+    f.db.insertMessage({ chat_id: IVAN_DM, thread_id: null, msg_id: 1, direction: 'in', ts: NOW - 60_000, user: 'Ivan Shumkov',
+      user_id: String(IVAN), text: 'my private plans', reply_to_id: null, bot_name: 'shumabit', source: 'telegram', session_id: null, model: null, effort: null });
     f.meet.requestFromCalendar({ eventKey: 'evt2', link: LINK, organizerEmail: 'partner@example.com' });
     const [row] = f.rows();
     assert.equal(row.chat_id, IVAN_DM);
     assert.equal(row.mode, 'listen');
     assert.equal(row.tasks_allowed, 0);
     assert.equal(row.mode_locked, 1);
-    const { callId } = f.meet.claim({ requestId: row.request_id });
+    const { callId, context } = f.meet.claim({ requestId: row.request_id });
+    assert.equal(context, '', 'a meeting the home did not start never gets its chat text');
     refusedWith(() => f.service.submit({ callId, taskId: 't1', task: 'send the price list' }), 'MEET_NO_TASKS');
     assert.equal(f.command('/meet talk'), 'This meeting is listen-only: its organizer did not bring Shumabit.');
   });

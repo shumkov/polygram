@@ -88,6 +88,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
       return {
         callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode, modeLocked: false, tasksAllowed: true,
         chatLabel: 'Ivan DM', callerName: 'Ivan', place: { kind: 'private', label: 'Ivan DM', role: null },
+        context: '[2026-12-02 08:55 UTC] Ivan (caller): план на декабрь',
         silenceEndS: 600, maxDurationS: 3600, engine: 'openai', openai: { voice: 'cinder', idleTimeoutS: 30 },
       };
     },
@@ -151,12 +152,13 @@ test('a meeting from request to "Shumabit, leave"', async (t) => {
   assert.equal((await h.post('/api/meet/token', { token })).status, 404);
   const { pageKey } = traded.body;
 
-  // A meeting session: meeting prompts, no topic history, ask_agent only, the call's voice.
+  // A meeting session: meeting prompts, the home chat's recent text, ask_agent only, the call's voice.
   const connected = await h.post('/api/meet/connect', { pageKey, sdp: OFFER });
   assert.deepEqual(connected.body, { answer: ANSWER });
   const [session] = h.sessions;
   assert.match(session.session.instructions, /## This meeting/);
-  assert.deepEqual(session.session.input, []);
+  assert.equal(session.session.input.length, 1);
+  assert.match(session.session.input[0].content[0].text, /Ivan \(caller\): план на декабрь/);
   assert.deepEqual(session.session.delegation.responses.tools.map((x) => x.name), ['ask_agent']);
   assert.equal(session.session.audio.output.voice, 'cinder');
   await waitFor(() => h.sideband.connections.length === 1);

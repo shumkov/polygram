@@ -58,10 +58,12 @@ describe('talk daemon client: meet ops', () => {
       return {
         callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode: 'chat', modeLocked: false, tasksAllowed: true,
         chatLabel: 'Ivan DM', callerName: 'Ivan', place: { kind: 'private', label: 'Ivan DM', role: null },
+        context: '[2026-12-02 09:00 UTC] Ivan (caller): hi',
         maxDurationS: 3600, silenceEndS: 600, engine: 'openai', openai: { voice: 'cinder', idleTimeoutS: 30 }, requestId,
       };
     } });
     const meeting = await client.meetClaim({ requestId: REQ });
+    assert.equal(meeting.context, '[2026-12-02 09:00 UTC] Ivan (caller): hi', 'the home place\'s text, as a call\'s');
     assert.equal(meeting.callId, CALL_ID);
     assert.equal(meeting.link, 'https://meet.google.com/abc-defg-hij');
     assert.equal(meeting.mode, 'chat');
