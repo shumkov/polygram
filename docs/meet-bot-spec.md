@@ -454,8 +454,12 @@ speaker's language; delegate anything that needs data, tools or an action;
 answer follow-ups from results you hold; read an outward-facing, paid or
 destructive request back to the starter and delegate it only after their
 clear yes; never claim such a step happened. The engine builds a meet session from its own prompts: none of
-the call's place lines (a DM's "you are their personal assistant…"),
-startup `input` empty (no topic messages), backend tools `ask_agent` only
+the call's caller lines (a DM's "you are their personal assistant…"); the
+home place's role line and recent text as a `/talk` call gets them
+(`meet_claim` builds both as `call_validate` does, the starter as the
+caller, the same caps; a meeting someone else organized gets none), with a
+line that everyone in the meeting hears the voice, so it never reads those
+messages out; backend tools `ask_agent` only
 (no `name_speaker`, no ask-who), voice and standby from `voiceCallOpenAI`.
 
 ### 7. Who is speaking
@@ -564,7 +568,8 @@ hard stop).
   names are typed by participants, so someone who renames themselves to the
   starter's first name could confirm; Ivan accepted this (the starter runs
   the meeting and sees who is in it). The home session decides what
-  its reply may say to this audience; GPT-Live gets no topic messages; the
+  its reply may say to this audience; GPT-Live gets the home place's recent
+  text as background and is told never to read it out; the
   delegation guard; starters limited; anyone can remove the bot. The
   participant list is information, not a guard.
 - **Webhooks** are verified before parsing; nothing in an event can name a
@@ -630,7 +635,8 @@ webhook verification (signature, timestamp, bot id, size, unknown segment,
 the bot itself); the start: a single-use page token, the callId never in
 the page URL, meet calls refused on `/api/task`, `/api/call/tasks`,
 `/api/call/audio`; a meet session's configuration (meet instructions,
-empty startup `input`, no `name_speaker`, no place lines); the gate: name
+the home place's text as startup `input` and its role line, no
+`name_speaker`, no caller lines); the gate: name
 detection on transcript deltas (RU/EN, variants, word boundaries, ignored
 while the bot is audible), `arm` → open at the next onset, `busy` → one
 restart instruction, the addressed window, `listen` never opens, `talk`

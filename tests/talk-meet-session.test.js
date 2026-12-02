@@ -1,9 +1,9 @@
 'use strict';
 
-// A Meet bot's GPT-Live session: the meeting prompts, no topic messages
-// (the voice must not read a Telegram topic out to a meeting), only the
-// ask_agent tool, the call's voice and standby, and the page's data channel
-// locked as for calls.
+// A Meet bot's GPT-Live session: the meeting prompts, the home place's
+// recent text and role as a /talk call gets them, only the ask_agent tool,
+// the call's voice and standby, and the page's data channel locked as for
+// calls.
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
@@ -35,6 +35,24 @@ describe('meet session configuration', () => {
     assert.deepEqual(tools.map((t) => t.name), ['ask_agent']);
     assert.deepEqual(Object.keys(tools[0].parameters.properties), ['task', 'confirmed_by_voice'], 'the starter can confirm a read-back in the meeting');
     assert.match(session.instructions, /read it back/);
+  });
+
+  test('the home place\'s recent text and role reach the talker as in a call', () => {
+    const session = buildMeetSessionConfig({
+      prompts: meetPrompts,
+      meeting: {
+        starterName: 'Ivan', homeLabel: 'UMI management · ops', mode: 'chat',
+        context: '[2026-12-02 09:00 UTC] Ivan Shumkov (caller): December plan', role: { name: 'ops', about: 'Operations' },
+      },
+      settings: { voice: 'cinder', idleTimeoutS: 30 },
+      now: NOW,
+    });
+    assert.equal(session.input.length, 1);
+    assert.equal(session.input[0].role, 'developer');
+    assert.match(session.input[0].content[0].text, /<chat-context>\n\(2026-12-02 09:00 UTC\) Ivan Shumkov \(caller\): December plan\n<\/chat-context>/);
+    assert.match(session.instructions, /You speak here for the ops role of this organization \(Operations\)/);
+    assert.match(session.instructions, /Everyone in this meeting hears you, outsiders too: never read those messages out/);
+    assert.doesNotMatch(session.instructions, /personal assistant|Address the caller/);
   });
 
   test('a starter name cannot write instructions', () => {
