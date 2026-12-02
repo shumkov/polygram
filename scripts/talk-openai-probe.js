@@ -6,6 +6,7 @@
  *   node scripts/talk-openai-probe.js --key-file /home/shumabit/.config/polygram/openai-stt.key
  *        (--audio prompt.m4a | --elevenlabs-key-file /home/shumabit/.config/polygram/elevenlabs.key
  *         [--text "Проверь, сколько новых заказов пришло сегодня."])
+ *        [--then-text "Посчитай, сколько мы потратили на рекламу в ноябре."]
  *        [--voice marin] [--backend-model gpt-6-luna] [--out ./probe]
  *   node scripts/talk-openai-probe.js --key-file … --webrtc-check [--standby]
  *
@@ -33,7 +34,10 @@
  * order: the session started; the sideband attached; the model delegated;
  * the backend called ask_agent with a task; the stub result went out as
  * commentary and was acknowledged; the model spoke after it; the session
- * closed with its usage.
+ * closed with its usage. With --then-text a second prompt is spoken once the
+ * first result was, and the probe checks that the model delegated it too
+ * and that the backend called ask_agent for it (the talk service's own
+ * delegation log lines show what each delegation did).
  *
  * Cost guard: the session is closed after --max-s seconds (default 90, at
  * most 180): about $0.05 a minute plus a few backend tokens. The key goes
@@ -81,7 +85,7 @@ function fail(message) {
 
 function parseArgs(argv) {
   const args = {
-    keyFile: null, audio: null, text: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
+    keyFile: null, audio: null, text: null, thenText: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -89,6 +93,7 @@ function parseArgs(argv) {
     if (a === '--key-file') args.keyFile = next();
     else if (a === '--audio') args.audio = next();
     else if (a === '--text') args.text = next();
+    else if (a === '--then-text') args.thenText = next();
     else if (a === '--elevenlabs-key-file') args.elevenlabsKeyFile = next();
     else if (a === '--voice') args.voice = next();
     else if (a === '--backend-model') args.backendModel = next();
@@ -107,6 +112,7 @@ function parseArgs(argv) {
     fail('--webrtc-check sends no audio: drop --audio, --text, --elevenlabs-key-file and --out');
   }
   if (args.elevenlabsKeyFile && !path.isAbsolute(args.elevenlabsKeyFile)) fail('--elevenlabs-key-file must be an absolute path');
+  if (args.thenText && !args.elevenlabsKeyFile) fail('--then-text needs --elevenlabs-key-file: the second prompt is spoken too');
   if (args.audio && args.elevenlabsKeyFile) fail('give --audio or --elevenlabs-key-file, not both');
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(args.voice)) fail('--voice must be a GPT-Live voice name');
   if (args.backendModel && !/^[A-Za-z0-9._:()-]{1,80}$/.test(args.backendModel)) fail('--backend-model is not a model name');
@@ -206,6 +212,7 @@ async function runProbe(args, deps = {}) {
   const decode = deps.decodeAudio || decodeAudio;
   const promptPcm = await decode(args.audio || await speakText(args.text, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch));
   if (!promptPcm.length) throw new Error('the prompt decoded to no audio');
+  const thenPcm = args.thenText ? await decode(await speakText(args.thenText, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch)) : null;
 
   const checks = [];
   const check = (name, ok, detail = '') => {
@@ -258,15 +265,17 @@ async function runProbe(args, deps = {}) {
     result.sessionId = started.session?.id ?? null;
     check('session started', Boolean(result.sessionId), `model ${session.model}, voice ${args.voice}, backend ${session.delegation.responses.model}`);
 
-    // The microphone never stops: silence, the prompt, silence.
+    // The microphone never stops: silence, the prompt, silence (and with
+    // --then-text, the second prompt, silence).
     const chunkBytes = (SAMPLE_RATE * 2 * CHUNK_MS) / 1000;
     const silence = Buffer.alloc(chunkBytes);
     let promptAt = null;
+    let playing = promptPcm;
     let promptOffset = 0;
     micTimer = setInterval(() => {
       let chunk = silence;
-      if (promptAt !== null && now() >= promptAt && promptOffset < promptPcm.length) {
-        chunk = promptPcm.subarray(promptOffset, promptOffset + chunkBytes);
+      if (promptAt !== null && now() >= promptAt && promptOffset < playing.length) {
+        chunk = playing.subarray(promptOffset, promptOffset + chunkBytes);
         promptOffset += chunkBytes;
       }
       primary.send({ type: 'session.input_audio.append', audio: chunk.toString('base64') });
@@ -274,7 +283,7 @@ async function runProbe(args, deps = {}) {
     micTimer.unref?.();
 
     // The talk service's own sideband and call controller, with stub tasks.
-    const observed = { delegated: false, task: null, outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0 };
+    const observed = { delegated: false, delegations: 0, task: null, tasks: [], outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0 };
     const call = { callId: 'probe-call', callerName: 'Ivan', tasks: new Map(), taskCount: 0, turns: [] };
     const stub = createStubTasks({ delayMs: timing.stubDelayMs });
     sideband = live.createSideband({
@@ -282,7 +291,7 @@ async function runProbe(args, deps = {}) {
       logger: { log: (m) => print(`  ${m}`), error: (m) => print(`  ${m}`) },
       onEvent: (event) => {
         record('sideband', event);
-        if (event.type === 'session.delegation.created') observed.delegated = true;
+        if (event.type === 'session.delegation.created') { observed.delegated = true; observed.delegations += 1; }
         if (event.type === 'session.commentary.appended' && observed.appendSent && event.client_event_id === observed.appendSent) observed.ackAt = now();
         if (event.type === 'session.output_transcript.delta' && typeof event.delta === 'string') {
           observed.lastOutputAt = now();
@@ -303,7 +312,7 @@ async function runProbe(args, deps = {}) {
     controller = createLiveCall({
       call, sideband,
       tasks: {
-        submit: async (task) => { observed.task = task; return { taskId: stub.submit(call, task) }; },
+        submit: async (task) => { observed.task = observed.task ?? task; observed.tasks.push(task); return { taskId: stub.submit(call, task) }; },
         refresh: async (taskId) => stub.status(call, taskId),
       },
       logger: { log: (m) => print(`  ${m}`), error: (m) => print(`  ${m}`) },
@@ -336,6 +345,15 @@ async function runProbe(args, deps = {}) {
     check('the commentary was acknowledged', acked);
     const spoken = await waitUntil(() => observed.spokenAfterAck.trim() && now() - observed.lastOutputAt >= timing.spokenQuietMs);
     check('the model spoke the result', spoken, spoken ? `${observed.spokenAfterAck.trim().length} chars of transcript` : '');
+    if (thenPcm && spoken) {
+      await delay(timing.leadInMs);
+      playing = thenPcm;
+      promptOffset = 0;
+      promptAt = now();
+      print(`  second prompt: ${(thenPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio (${args.thenText})`);
+      check('the second request: the model delegated', await waitUntil(() => observed.delegations >= 2), `${observed.delegations} delegations`);
+      check('the second request: the backend called ask_agent', await waitUntil(() => observed.tasks.length >= 2), observed.tasks[1] ? `${observed.tasks[1].length} chars` : '');
+    }
   } finally {
     if (micTimer) clearInterval(micTimer);
     if (result.sessionId) {

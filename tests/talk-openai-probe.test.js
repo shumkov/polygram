@@ -51,11 +51,13 @@ function fakeTts() {
 const spokenPrompt = (tts) => ({ fetch: tts.fetchImpl, decodeAudio: async () => SPOKEN });
 
 /** A fake Live API that delegates, takes the task id back and speaks the result. */
-async function fakeLive(t, { delegate = true, startError = null } = {}) {
+async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () => true } = {}) {
   const seen = { primary: [], sideband: [] };
   let sideband = null;
   let primary = null;
-  let heard = false;
+  // Each new run of voiced microphone audio is a turn the model delegates.
+  let inSpeech = false;
+  let turn = 0;
   const server = await startFakeWsServer((conn) => {
     if (conn.req.url === '/v1/live/sessions') {
       primary = conn;
@@ -64,14 +66,25 @@ async function fakeLive(t, { delegate = true, startError = null } = {}) {
         if (msg.type === 'session.start') {
           conn.send(startError ? { type: 'error', event_id: 'err', error: startError } : { type: 'session.started', event_id: 's1', session: { id: 'live_probe' } });
         }
-        // GPT-Live delegates from speech: the first voiced microphone chunk.
-        if (msg.type === 'session.input_audio.append' && delegate && !heard && Buffer.from(msg.audio, 'base64').some((b) => b !== 0)) {
-          heard = true;
-          sideband?.send({ type: 'session.delegation.created', event_id: 'd1', delegation: { id: 'item_1', target: 'responses', type: 'delegation' } });
-          sideband?.send({
-            type: 'response.event', event_id: 'r1', delegation_id: 'item_1',
-            event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_1', name: 'ask_agent', arguments: '{"task":"Check the new orders today"}' } },
-          });
+        // GPT-Live delegates from speech: the first voiced chunk of each
+        // turn. A turn whose backend does not ask (askOnTurn false) ends with
+        // text only.
+        if (msg.type === 'session.input_audio.append') {
+          const voiced = Buffer.from(msg.audio, 'base64').some((b) => b !== 0);
+          if (voiced && !inSpeech && delegate) {
+            turn += 1;
+            const id = `item_${turn}`;
+            sideband?.send({ type: 'session.delegation.created', event_id: `d${turn}`, delegation: { id, target: 'responses', type: 'delegation' } });
+            sideband?.send({ type: 'response.event', event_id: `rc${turn}`, delegation_id: id, event: { type: 'response.created', response: { id: `resp_${turn}` } } });
+            if (askOnTurn(turn)) {
+              sideband?.send({
+                type: 'response.event', event_id: `r${turn}`, delegation_id: id,
+                event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: `call_${turn}`, name: 'ask_agent', arguments: JSON.stringify({ task: `Check the new orders today (${turn})` }) } },
+              });
+            }
+            sideband?.send({ type: 'response.event', event_id: `rd${turn}`, delegation_id: id, event: { type: 'response.completed', response: { id: `resp_${turn}` } } });
+          }
+          inSpeech = voiced;
         }
         if (msg.type === 'session.close') conn.send({ type: 'session.closed', event_id: 'closed', reason: 'close_requested', usage: { seconds: 31 } });
       });
@@ -80,6 +93,13 @@ async function fakeLive(t, { delegate = true, startError = null } = {}) {
     sideband = conn;
     conn.onMessage((msg) => {
       seen.sideband.push(msg);
+      // After a tool's output the backend answers in text, which ends the
+      // delegation, as Live's does.
+      if (msg.type === 'response.create') {
+        const id = `item_${turn}`;
+        conn.send({ type: 'response.event', event_id: `tc${turn}`, delegation_id: id, event: { type: 'response.created', response: { id: `resp_${turn}_text` } } });
+        conn.send({ type: 'response.event', event_id: `td${turn}`, delegation_id: id, event: { type: 'response.completed', response: { id: `resp_${turn}_text` } } });
+      }
       if (msg.type === 'session.commentary.append') {
         conn.send({ type: 'session.commentary.appended', event_id: 'a1', client_event_id: msg.event_id, start_ms: 5000, end_ms: 5000 });
         conn.send({ type: 'session.output_transcript.delta', event_id: 'o1', delta: 'This is a test result.', start_ms: 5100, end_ms: 6000 });
@@ -136,6 +156,33 @@ describe('talk-openai-probe', () => {
     assert.ok(!fs.readFileSync(path.join(out, 'events.jsonl'), 'utf8').includes(KEY));
   });
 
+  // Ivan's call on 0.68.1 broke on a second request, after a delivered
+  // result: --then-text speaks one more prompt once the first result was
+  // spoken, and checks that it too reached ask_agent.
+  test('--then-text: a second request after the first result is checked to reach ask_agent too', async (t) => {
+    const fake = await fakeLive(t);
+    const keys = keyFile(t);
+    const lines = [];
+    const tts = fakeTts();
+    const args = parseArgs(['--key-file', keys.file, '--elevenlabs-key-file', keys.elevenlabs, '--then-text', 'Посчитай расходы на рекламу за ноябрь', '--max-s', '30']);
+    const result = await runProbe(args, { ...fake.deps, ...spokenPrompt(tts), print: (l) => lines.push(l) });
+    assert.equal(result.ok, true, lines.join('\n'));
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-3), ['the second request: the model delegated', 'the second request: the backend called ask_agent', 'the session closed']);
+    assert.deepEqual(tts.requests.map((r) => r.body.text), ['Проверь, пожалуйста, сколько новых заказов пришло сегодня.', 'Посчитай расходы на рекламу за ноябрь']);
+    assert.ok(lines.some((l) => /openai delegation ref=probe n=2 tools=ask_agent outcome=task/.test(l)), lines.join('\n'));
+  });
+
+  test('--then-text: a second delegation that starts nothing fails its check', async (t) => {
+    const fake = await fakeLive(t, { askOnTurn: (turn) => turn === 1 });
+    const keys = keyFile(t);
+    const lines = [];
+    const args = parseArgs(['--key-file', keys.file, '--elevenlabs-key-file', keys.elevenlabs, '--then-text', 'Посчитай', '--max-s', '20']);
+    const result = await runProbe(args, { ...fake.deps, ...spokenPrompt(fakeTts()), print: (l) => lines.push(l) });
+    assert.equal(result.ok, false);
+    assert.equal(result.checks.find((c) => c.name === 'the second request: the backend called ask_agent')?.ok, false, lines.join('\n'));
+    assert.ok(lines.some((l) => /openai delegation ref=probe n=2 tools=none outcome=none/.test(l)), lines.join('\n'));
+  });
+
   test('a model that never delegates fails that step, and the session is still closed', async (t) => {
     const fake = await fakeLive(t, { delegate: false });
     const { file, elevenlabs } = keyFile(t);
@@ -181,6 +228,8 @@ describe('talk-openai-probe', () => {
     assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e']).text, 'Проверь, пожалуйста, сколько новых заказов пришло сегодня.');
     assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--text', 'Hi']).text, 'Hi');
     assert.equal(parseArgs(['--key-file', '/k', '--audio', '/a.m4a']).text, null);
+    assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--then-text', 'Ещё']).thenText, 'Ещё');
+    assert.throws(() => parseArgs(['--key-file', '/k', '--audio', '/a.m4a', '--then-text', 'Ещё']), /--then-text needs --elevenlabs-key-file/);
   });
 });
 
