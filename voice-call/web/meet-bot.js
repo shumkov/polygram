@@ -19,6 +19,10 @@
   const API = new URL('../../api/meet/', location.href);
   const LEVEL_EVERY_MS = 50;
   const RETRY_MS = 1000;
+  // The service holds a poll at most 20 s: one unanswered for this long is
+  // stuck, and the gate shuts.
+  const NEXT_TIMEOUT_MS = 30_000;
+  const MAX_PENDING = 50;
   const orb = document.getElementById('orb');
   const stateLine = document.getElementById('state');
 
@@ -55,7 +59,13 @@
       sending = true;
       const events = pending;
       pending = [];
-      try { await post('report', { pageKey, events }); } catch (e) { if (gate) gate.fail(); }
+      try { await post('report', { pageKey, events }); } catch (e) {
+        // Kept for the next report; the gate shuts meanwhile.
+        pending = events.concat(pending).slice(-MAX_PENDING);
+        if (gate) gate.fail();
+        sending = false;
+        return;
+      }
       sending = false;
       if (pending.length) flushReports();
     }
@@ -71,12 +81,19 @@
       gated: true,
       connect: async (sdp) => (await post('connect', { pageKey, sdp })).answer,
       onConnect: () => { show("UMI's assistant · listening"); report({ type: 'connected' }); },
-      onDisconnect: () => { ended = true; if (gate) gate.fail(); show('disconnected'); report({ type: 'lost' }); },
+      onDisconnect: () => {
+        if (gate) gate.fail();
+        show('disconnected');
+        post('report', { pageKey, events: [{ type: 'lost', at: Date.now() }] }).catch(() => {});
+        ended = true;
+      },
     });
     gate = MeetGate.createMeetGate({ now: Date.now, setOpen: (on) => session.setGate(on), report });
 
+    let lastNextAt = Date.now();
     setInterval(() => {
       if (!gate) return;
+      if (Date.now() - lastNextAt > NEXT_TIMEOUT_MS) gate.fail();
       const level = session.getOutputVolume();
       gate.level(level);
       const open = gate.state() === 'open';
@@ -87,7 +104,8 @@
 
     while (!ended) {
       try {
-        const { commands = [] } = await post('next', { pageKey, gate: gate.state() });
+        const { commands = [] } = await post('next', { pageKey, gate: gate.state() }, AbortSignal.timeout(NEXT_TIMEOUT_MS));
+        lastNextAt = Date.now();
         for (const cmd of commands) {
           if (cmd === 'end') { ended = true; gate.command('close'); await session.endSession(); show('left'); break; }
           gate.command(cmd);

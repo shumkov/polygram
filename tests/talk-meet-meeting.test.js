@@ -254,3 +254,18 @@ describe('results', () => {
     assert.equal(b.isPause(), true);
   });
 });
+
+describe('the window cannot be kept open by the bot itself', () => {
+  test('a minute after the name was last heard the gate closes, however much the bot talks', () => {
+    const { b, out, advance } = brain();
+    b.inputDelta('Shumabit, tell us a long story');
+    for (let i = 0; i < 10; i += 1) {
+      b.outputAudible(true);
+      advance(1000);
+      b.outputAudible(false);
+      advance(8000);
+    }
+    assert.ok(out.gate.includes('close'));
+    assert.equal(b.allowDelegation(), false);
+  });
+});

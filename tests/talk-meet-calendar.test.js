@@ -18,7 +18,8 @@ const CREDS = JSON.stringify({ client_id: 'cid.apps.googleusercontent.com', clie
 function event(overrides = {}) {
   return {
     id: 'evt1', status: 'confirmed', start: { dateTime: iso(NOW + 30_000) },
-    hangoutLink: 'https://meet.google.com/abc-defg-hij', organizer: { email: 'ivan@umi.store' },
+    hangoutLink: 'https://meet.google.com/abc-defg-hij', organizer: { email: 'ivan@umi.store' }, creator: { email: 'ivan@umi.store' },
+    iCalUID: 'evt1@google.com',
     attendees: [{ email: 'shumabit@umi.store', self: true, responseStatus: 'needsAction' }],
     ...overrides,
   };
@@ -49,7 +50,7 @@ describe('calendar reader', () => {
     const { r, requests, asked } = reader();
     await r.tick();
     await r.tick();
-    assert.deepEqual(asked, [{ eventKey: `evt1@${iso(NOW + 30_000)}`, link: 'https://meet.google.com/abc-defg-hij', organizerEmail: 'ivan@umi.store' }]);
+    assert.deepEqual(asked, [{ eventKey: `evt1@${iso(NOW + 30_000)}`, link: 'https://meet.google.com/abc-defg-hij', organizerEmail: 'ivan@umi.store', verified: true }]);
     const tokenCalls = requests.filter((q) => q.url.startsWith('https://oauth2.googleapis.com/token'));
     assert.equal(tokenCalls.length, 1, 'the access token is reused until it expires');
     const list = requests.find((q) => q.url.startsWith('https://www.googleapis.com/calendar/v3/calendars/primary/events'));
@@ -76,6 +77,14 @@ describe('calendar reader', () => {
     assert.equal(meetLinkOf({ conferenceData: { entryPoints: [{ entryPointType: 'video', uri: 'https://meet.google.com/abc-defg-hij' }] } }), 'https://meet.google.com/abc-defg-hij');
     assert.equal(meetLinkOf({ hangoutLink: 'https://meet.google.com/abc-defg-hij?pli=1' }), 'https://meet.google.com/abc-defg-hij');
     assert.equal(meetLinkOf({ hangoutLink: 'https://evil.example/abc-defg-hij' }), null);
+  });
+
+  test('an organizer is trusted only for an event made in Google Calendar by that account', () => {
+    const { organizerVerified } = require('../lib/talk/meet/calendar');
+    assert.equal(organizerVerified(event()), true);
+    assert.equal(organizerVerified(event({ iCalUID: 'abc@outlook.com' })), false, 'an imported invite names any organizer');
+    assert.equal(organizerVerified(event({ creator: { email: 'partner@example.com' } })), false);
+    assert.equal(organizerVerified(event({ creator: undefined })), false);
   });
 
   test('a token refusal is logged and asks for nothing', async () => {

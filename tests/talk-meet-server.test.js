@@ -123,7 +123,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
     const res = await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  return { base, post, daemonCalls, recallCalls, sessions, sideband, setPoll: (a) => { pollAnswer = a; } };
+  return { base, post, daemonCalls, recallCalls, sessions, sideband, shutdown, setPoll: (a) => { pollAnswer = a; } };
 }
 
 const event = (name, inner) => JSON.stringify({ event: name, data: { data: inner, bot: { id: BOT_ID, metadata: {} } } });
@@ -240,4 +240,36 @@ test('the call page\'s API never reaches a meeting', async (t) => {
   assert.equal((await h.post('/api/task', { callId: CALL_ID, task: 'x' })).status, 404);
   assert.equal((await h.post('/api/call/end', { callId: CALL_ID })).status, 404);
   assert.ok(h.daemonCalls.end.every((e) => e.reason !== 'page-end'));
+});
+
+test('a service stop waits for the bots to leave, without a goodbye line', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.daemonCalls.update.length === 1);
+  const chatsBefore = h.recallCalls.chat.length;
+  await h.shutdown(2000);
+  assert.ok(h.recallCalls.leave.includes(BOT_ID), 'the bot has left before the stop resolves');
+  assert.ok(!h.recallCalls.chat.slice(chatsBefore).some((c) => /Leaving/.test(c.text)));
+});
+
+test('a mode switched in the meeting is not undone by the next poll; a Telegram switch still applies', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.daemonCalls.update.length === 1);
+  const hook = `/meet/events/${h.recallCalls.create[0].eventsUrl.split('/').pop()}`;
+  const talk = event('participant_events.chat_message', { participant: { id: 9, name: 'Ivan' }, data: { text: 'Shumabit, join the conversation', to: 'everyone' } });
+  await h.post(hook, talk, signed(talk));
+  await waitFor(() => h.daemonCalls.mode.some((x) => x.mode === 'talk'));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.ok(!h.daemonCalls.mode.some((x) => x.mode === 'chat'), 'the poll still said chat: no switch back');
+  h.setPoll({ requests: [], active: [{ requestId: REQ, mode: 'listen' }], stops: [] });
+  await waitFor(() => h.daemonCalls.mode.some((x) => x.mode === 'listen'));
+});
+
+test('the bot\'s own chat lines coming back under another name are not questions', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.recallCalls.chat.some((c) => c.opts?.pin === true));
+  const hook = `/meet/events/${h.recallCalls.create[0].eventsUrl.split('/').pop()}`;
+  const echo = event('participant_events.chat_message', { participant: { id: 3, name: 'Shumabit (AI) (Guest)' }, data: { text: h.recallCalls.chat.find((c) => c.opts?.pin).text, to: 'everyone' } });
+  await h.post(hook, echo, signed(echo));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(h.daemonCalls.submit, []);
 });
