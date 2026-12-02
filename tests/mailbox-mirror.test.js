@@ -40,7 +40,12 @@ function fixture(t, { mirror, send, turn, jobs: jobSettings = {}, systemSenders,
       ...(params.message_thread_id == null ? {} : { message_thread_id: Number(params.message_thread_id) }) })))(params);
   };
   const sendRich = rich ? createRichSender({ tg, botName: 'test', insertSentRow: (row) => db.insertMessage(row) }) : undefined;
-  f.mailbox = createMailboxService({ config, db, botName: 'test', jobs, resolveTarget, bot, tg, sendRich, logger: { error: (m) => errors.push(m), warn() {} } });
+  const make = () => createMailboxService({ config, db, botName: 'test', jobs, resolveTarget, bot, tg, sendRich, logger: { error: (m) => errors.push(m), warn() {} } });
+  f.mailbox = make();
+  // A daemon restart: the old mailbox stops and a new one over the same
+  // database starts.
+  f.restart = () => { f.mailbox.stop(); f.mailbox = make(); f.mailbox.start(); };
+  f.row = (id) => db.raw.prepare('SELECT * FROM mailbox_messages WHERE id=?').get(id);
   f.jobs = jobs; jobs.start();
   t.after(() => { f.mailbox.stop(); jobs.stop(); cleanupDb(dbPath, db); });
   f.token = (role) => { f.mailbox.noteHumanPrompt(session(role)); return f.mailbox.scope(session(role)); };
@@ -305,6 +310,95 @@ test('a failed sender line is logged, never blocks delivery, and does not stop t
   await settle();
   assert.equal(g.posts.length, 2, 'a failed target mirror does not suppress the sender line');
   assert.equal(g.errors.length, 2);
+});
+
+// 2026-12-02 11:26: a tell to the photoroom role committed while the daemon
+// was shutting down for a deploy. Its card met the delivery fence and nothing
+// posted it later, so the role's topic never showed the message. Once
+// shutdown has begun (the mailbox stops before the fence goes up), the card is
+// left owed to the next daemon, which posts it with its sender's copy.
+const fence = () => Object.assign(new Error('reply-bearing Telegram delivery is fenced'), { code: 'DELIVERY_FENCED' });
+const landed = (params) => ({ message_id: 7, chat: { id: Number(params.chat_id) }, message_thread_id: Number(params.message_thread_id) });
+
+test('a card committed during shutdown is posted once by the next daemon', async (t) => {
+  let fenced = false;
+  const f = fixture(t, { mirror: 'both', send: async (params) => { if (fenced) throw fence(); return landed(params); } });
+  const token = f.token('orchestrator');
+  f.mailbox.stop(); fenced = true;
+  const sent = f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'The drop is ready' });
+  await f.mailbox.cardsSettled();
+  assert.equal(f.posts.length, 0, 'nothing is sent into the fence');
+  assert.equal(f.row(sent.id).target_card, null);
+  fenced = false;
+  f.restart(); await f.mailbox.cardsSettled();
+  assert.deepEqual(f.posts.map((post) => post.params.message_thread_id), ['12', '11'],
+    'nothing meets the fence; the next daemon posts the owed card, then the sender\'s copy');
+  assert.equal(f.row(sent.id).target_card, 'https://t.me/c/1/12/7');
+  f.restart(); await f.mailbox.cardsSettled();
+  assert.equal(f.posts.length, 2, 'a posted card is never posted again');
+});
+
+// A target post that started before shutdown is not owed again, so its
+// sender's copy still goes out from this daemon: nothing else would post it.
+test('a sender copy follows a target post that started before shutdown', async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const f = fixture(t, { mirror: 'both', send: async (params) => { if (params.message_thread_id === '12') await gate; return landed(params); } });
+  f.mailbox.send(f.token('orchestrator'), { to: 'marketing', kind: 'tell', body: 'The drop is ready' });
+  await settle();
+  f.mailbox.stop();
+  release(); await f.mailbox.cardsSettled();
+  assert.deepEqual(f.posts.map((post) => post.params.message_thread_id), ['12', '11']);
+});
+
+// The IPC server opens before the mailbox starts, so a message can be
+// accepted, and its card queued, first. That card is this daemon's own and
+// goes out once.
+test('a card queued before start is not posted again as owed', async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const f = fixture(t, { send: async (params) => { await gate; return landed(params); } });
+  const token = f.token('orchestrator');
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'First' });
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'Second' });
+  await settle();
+  f.mailbox.start();
+  release(); await f.mailbox.cardsSettled();
+  assert.deepEqual(f.posts.map((post) => post.params.text.match(/First|Second/)[0]), ['First', 'Second']);
+});
+
+// Any other failure may have reached Telegram (a lost receipt), so retrying
+// it could post the card twice.
+test('a card that failed any other way is not posted again by the next daemon', async (t) => {
+  let failing = true;
+  const f = fixture(t, { send: async (params) => {
+    if (failing) throw Object.assign(new Error('Call to sendMessage failed!'), { error_code: 502, description: 'Bad Gateway' });
+    return landed(params);
+  } });
+  f.mailbox.send(f.token('orchestrator'), { to: 'marketing', kind: 'tell', body: 'The drop is ready' });
+  await f.mailbox.cardsSettled();
+  failing = false;
+  f.restart(); await f.mailbox.cardsSettled();
+  assert.equal(f.posts.length, 1);
+});
+
+// A card still queued when the daemon stops was never sent, so the next
+// daemon owes it; one whose post had started may have landed, so it is not
+// posted twice.
+test('a queued card the stopped daemon never sent is posted by the next one; a started one is not', async (t) => {
+  let hang = true;
+  const f = fixture(t, { send: (params) => (hang ? new Promise(() => {}) : Promise.resolve(landed(params))) });
+  const token = f.token('orchestrator');
+  const started = f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'First' });
+  const queued = f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'Second' });
+  await settle();
+  assert.equal(f.posts.length, 1, 'the first post never returns, so the second never starts');
+  hang = false;
+  f.restart(); await f.mailbox.cardsSettled();
+  assert.equal(f.posts.length, 2);
+  assert.match(f.posts[1].params.text, /Second/);
+  assert.equal(f.row(queued.id).target_card, 'https://t.me/c/1/12/7');
+  assert.equal(f.row(started.id).target_card, null);
 });
 
 test('deferred dispatch never posts the sender line again', async (t) => {

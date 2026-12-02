@@ -349,6 +349,12 @@ Cards go out one at a time, in the order their messages committed, so each
 topic reads in commit order. A card's own link is recorded only when
 Telegram's receipt proves the chat and topic it landed in; a card that landed
 anywhere else is never linked.
+Once a daemon's shutdown has begun, it posts no more cards (its delivery
+fence would refuse them). A card queued then, or one the daemon never
+reached, stays owed (`card_owed`), and the next daemon posts it, with the
+sender's copy as configured, when its mailbox starts; the delivery, still
+queued, waits for it. A card whose post started is never posted again, since
+it may have landed.
 In an `open` bot, a card links only into its own chat, since an open bot may
 span unrelated chats. Rich and HTML cards carry the same links. A header that
 would exceed 512 UTF-16 units renders without links. A failure to compute a
