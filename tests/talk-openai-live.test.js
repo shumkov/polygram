@@ -131,6 +131,18 @@ describe('the session configuration', () => {
     assert.doesNotMatch(text, /Answer in the language the caller just spoke, and switch when they switch/);
   });
 
+  // Ivan (0.72.x): the talker jumped in at any short pause and talked over
+  // him. Live has no turn-taking settings, so the instructions carry it.
+  test('turn-taking: a pause inside an unfinished thought is not the end of a turn; no backchannels; stop when interrupted', () => {
+    const { instructions } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'openai-live.json'), 'utf8'));
+    assert.match(instructions, /Turn-taking policy: Callers think aloud and pause in the middle of a sentence\. A pause is not the end of their turn\./);
+    assert.match(instructions, /Never answer while a thought is unfinished: it trails off on «и…», «ну…», «а…», «так вот…», "and…", "so…", "but…", an unfinished list, or a rising tone\./);
+    assert.match(instructions, /Wait for a complete question or statement\. When you are not sure they have finished, stay silent a little longer rather than jump in\./);
+    assert.match(instructions, /Backchannel policy: No backchannels: never «угу», «ага», "mm-hmm" or similar while the caller speaks or pauses\./);
+    assert.match(instructions, /Interruption policy: When the caller starts speaking while you speak, stop at once, mid-sentence if needed, and listen until they finish/);
+    assert.doesNotMatch(instructions, /Use few backchannels/);
+  });
+
   test('tasks go through Responses delegation to gpt-6-luna with ask_agent and name_speaker, one call at a time', () => {
     const { delegation } = config();
     assert.equal(delegation.type, 'responses');

@@ -210,6 +210,15 @@ describe('voice-call/agent.json', () => {
     assert.doesNotMatch(text, /Answer in the language the caller just spoke, and switch when they switch/);
   });
 
+  // Ivan (0.72.x): the talker jumped in at short pauses. ElevenLabs passes
+  // a turn at a pause; the talker skips a turn that is an unfinished thought.
+  test('turn-taking: an unfinished thought gets skip_turn; no backchannels', () => {
+    const prompt = cc.agent.prompt.prompt;
+    assert.match(prompt, /Callers think aloud and pause in the middle of a sentence: a pause is not the end of their turn\./);
+    assert.match(prompt, /When the caller's words are an unfinished thought \(they trail off on «и…», «ну…», «а…», «так вот…», "and…", "so…", "but…", or an unfinished list\), use skip_turn and say nothing until they finish\./);
+    assert.match(prompt, /When you are not sure they have finished, wait rather than jump in\. No backchannels such as «угу» or "mm-hmm"\./);
+  });
+
   test('a question about a delivered result is answered from its note, not handed over', () => {
     const prompt = cc.agent.prompt.prompt;
     assert.match(prompt, /and questions about a result already delivered in this call \(what it says, an item or a detail of it\), from that result's note as it stands: never hand those over, and never say to look in the chat when the answer is in the note\./);
