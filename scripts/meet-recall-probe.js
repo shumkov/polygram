@@ -44,7 +44,7 @@ const { readSmallFile } = require('../lib/talk/llm-config');
 
 const WEB_DIR = path.join(__dirname, '..', 'voice-call', 'web');
 const PAGE_FILES = new Map([
-  ['', 'meet-bot.html'], ['meet-bot.js', 'meet-bot.js'], ['meet-gate.js', 'meet-gate.js'], ['openai-engine.js', 'openai-engine.js'],
+  ['', 'meet-bot.html'], ['meet-bot.css', 'meet-bot.css'], ['meet-bot.js', 'meet-bot.js'], ['meet-gate.js', 'meet-gate.js'], ['openai-engine.js', 'openai-engine.js'],
 ]);
 const POLL_HOLD_MS = 20_000;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -274,7 +274,7 @@ async function main() {
       if (req.method === 'GET' && url.pathname.startsWith('/meet/bot/')) {
         const file = PAGE_FILES.get(url.pathname.slice('/meet/bot/'.length));
         if (!file) return send(res, 404, { error: 'not-found' });
-        const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8';
+        const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8';
         return send(res, 200, fs.readFileSync(path.join(WEB_DIR, file)), type);
       }
       if (req.method !== 'POST') return send(res, 405, { error: 'method' });

@@ -1,0 +1,7 @@
+/* The Meet bot page: what Recall shows as Shumabit's camera. */
+html, body { margin: 0; height: 100%; background: #0b1020; color: #e8ecff; font: 600 28px/1.2 system-ui, sans-serif; overflow: hidden; }
+main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
+.orb { width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #8fb4ff, #3557d6 60%, #1a2a6b); box-shadow: 0 0 60px #3557d6; transform: scale(1); transition: transform 80ms linear, filter 200ms; }
+.orb.closed { filter: grayscale(0.6) brightness(0.7); }
+.orb.open { box-shadow: 0 0 90px #ffb35c; background: radial-gradient(circle at 35% 35%, #ffd9a8, #ff8a3d 60%, #8a3a12); }
+.sub { font-weight: 400; font-size: 20px; opacity: 0.7; }
