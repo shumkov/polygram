@@ -51,7 +51,7 @@ function fakeTts() {
 const spokenPrompt = (tts) => ({ fetch: tts.fetchImpl, decodeAudio: async () => SPOKEN });
 
 /** A fake Live API that delegates, takes the task id back and speaks the result. */
-async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () => true } = {}) {
+async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () => true, answerOnTurn = () => null } = {}) {
   const seen = { primary: [], sideband: [] };
   let sideband = null;
   let primary = null;
@@ -83,6 +83,8 @@ async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () 
               });
             }
             sideband?.send({ type: 'response.event', event_id: `rd${turn}`, delegation_id: id, event: { type: 'response.completed', response: { id: `resp_${turn}` } } });
+            const answer = answerOnTurn(turn);
+            if (answer) sideband?.send({ type: 'session.output_transcript.delta', event_id: `ans${turn}`, delta: answer, start_ms: 9000, end_ms: 9500 });
           }
           inSpeech = voiced;
         }
@@ -183,6 +185,41 @@ describe('talk-openai-probe', () => {
     assert.ok(lines.some((l) => /openai delegation ref=probe n=2 tools=none outcome=none/.test(l)), lines.join('\n'));
   });
 
+  // Ivan, 2026-12-02: "there is no dialogue". --result-file gives the stub
+  // a long answer, and --follow-up-text asks about it once it was spoken:
+  // the answer must hold the --expect text (only in the whole answer) and
+  // start no task.
+  test('--follow-up-text: a question about the delivered result is answered from it, with no new task', async (t) => {
+    const fake = await fakeLive(t, { askOnTurn: (turn) => turn === 1, answerOnTurn: (turn) => (turn === 2 ? 'Пятая кампания — Songkran Promo.' : null) });
+    const keys = keyFile(t);
+    const resultFile = path.join(keys.dir, 'result.txt');
+    fs.writeFileSync(resultFile, 'Кампании за ноябрь: 1. Loy Krathong, 2. Black Friday, 3. Rainy Days, 4. Summer Sale, 5. Songkran Promo.');
+    const lines = [];
+    const tts = fakeTts();
+    const args = parseArgs(['--key-file', keys.file, '--elevenlabs-key-file', keys.elevenlabs, '--result-file', resultFile,
+      '--follow-up-text', 'А какая была пятая кампания?', '--expect', 'Songkran', '--max-s', '30']);
+    const result = await runProbe(args, { ...fake.deps, ...spokenPrompt(tts), print: (l) => lines.push(l) });
+    assert.equal(result.ok, true, lines.join('\n'));
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-4), [
+      'the follow-up: the model answered', 'the follow-up: the answer has the expected text', 'the follow-up: no new task', 'the session closed',
+    ]);
+    // The stub's result is the file's, so the whole answer went in as reference.
+    const reference = fake.seen.sideband.filter((m) => m.type === 'session.thinking.append').map((m) => m.content).join(' ');
+    assert.match(reference, /5\. Songkran Promo\./);
+    assert.deepEqual(tts.requests.map((r) => r.body.text).slice(-1), ['А какая была пятая кампания?']);
+  });
+
+  test('--follow-up-text: a follow-up that starts a new task, or misses the expected text, fails', async (t) => {
+    const fake = await fakeLive(t, { answerOnTurn: (turn) => (turn === 2 ? 'Сейчас уточню.' : null) });
+    const keys = keyFile(t);
+    const lines = [];
+    const args = parseArgs(['--key-file', keys.file, '--elevenlabs-key-file', keys.elevenlabs, '--follow-up-text', 'А какая была пятая?', '--expect', 'Songkran', '--max-s', '20']);
+    const result = await runProbe(args, { ...fake.deps, ...spokenPrompt(fakeTts()), print: (l) => lines.push(l) });
+    assert.equal(result.ok, false);
+    assert.equal(result.checks.find((c) => c.name === 'the follow-up: no new task')?.ok, false, lines.join('\n'));
+    assert.equal(result.checks.find((c) => c.name === 'the follow-up: the answer has the expected text')?.ok, false, lines.join('\n'));
+  });
+
   test('a model that never delegates fails that step, and the session is still closed', async (t) => {
     const fake = await fakeLive(t, { delegate: false });
     const { file, elevenlabs } = keyFile(t);
@@ -230,6 +267,11 @@ describe('talk-openai-probe', () => {
     assert.equal(parseArgs(['--key-file', '/k', '--audio', '/a.m4a']).text, null);
     assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--then-text', 'Ещё']).thenText, 'Ещё');
     assert.throws(() => parseArgs(['--key-file', '/k', '--audio', '/a.m4a', '--then-text', 'Ещё']), /--then-text needs --elevenlabs-key-file/);
+    const followUp = parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--follow-up-text', 'Какая пятая?', '--expect', 'Songkran', '--result-file', '/r.txt']);
+    assert.deepEqual([followUp.followUpText, followUp.expect, followUp.resultFile], ['Какая пятая?', 'Songkran', '/r.txt']);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--follow-up-text', 'Какая?']), /--follow-up-text needs --expect/);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--follow-up-text', 'А?', '--expect', 'x', '--then-text', 'Б']), /--then-text or --follow-up-text, not both/);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--result-file', 'r.txt']), /--result-file must be an absolute path/);
   });
 });
 

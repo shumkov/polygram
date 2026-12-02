@@ -6,7 +6,9 @@
  *   node scripts/talk-openai-probe.js --key-file /home/shumabit/.config/polygram/openai-stt.key
  *        (--audio prompt.m4a | --elevenlabs-key-file /home/shumabit/.config/polygram/elevenlabs.key
  *         [--text "Проверь, сколько новых заказов пришло сегодня."])
- *        [--then-text "Посчитай, сколько мы потратили на рекламу в ноябре."]
+ *        [--then-text "Посчитай, сколько мы потратили на рекламу в ноябре."
+ *         | --follow-up-text "А какая была пятая кампания?" --expect Songkran]
+ *        [--result-file /tmp/result.txt]
  *        [--voice marin] [--backend-model gpt-6-luna] [--out ./probe]
  *   node scripts/talk-openai-probe.js --key-file … --webrtc-check [--standby]
  *
@@ -37,7 +39,13 @@
  * closed with its usage. With --then-text a second prompt is spoken once the
  * first result was, and the probe checks that the model delegated it too
  * and that the backend called ask_agent for it (the talk service's own
- * delegation log lines show what each delegation did).
+ * delegation log lines show what each delegation did). --result-file makes
+ * every stub task return that text (at most 3,000 characters, what the
+ * daemon keeps) instead of the canned line. With --follow-up-text a
+ * question about the result is spoken once the result was, and the probe
+ * checks that the model answered, that the answer holds the --expect text
+ * (pick one that only the whole answer has, not the spoken gist), and that
+ * no new task was started.
  *
  * Cost guard: the session is closed after --max-s seconds (default 90, at
  * most 180): about $0.05 a minute plus a few backend tokens. The key goes
@@ -64,6 +72,7 @@ const SAMPLE_RATE = 24_000;
 const CHUNK_MS = 40;
 const HARD_MAX_S = 180;
 const DEFAULT_TEXT = 'Проверь, пожалуйста, сколько новых заказов пришло сегодня.';
+const MAX_RESULT_CHARS = 3_000;
 const TTS_TIMEOUT_MS = 30_000;
 
 // The standby the WebRTC check asks for: the largest idle timeout Live takes.
@@ -85,7 +94,7 @@ function fail(message) {
 
 function parseArgs(argv) {
   const args = {
-    keyFile: null, audio: null, text: null, thenText: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
+    keyFile: null, audio: null, text: null, thenText: null, followUpText: null, expect: null, resultFile: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -94,6 +103,9 @@ function parseArgs(argv) {
     else if (a === '--audio') args.audio = next();
     else if (a === '--text') args.text = next();
     else if (a === '--then-text') args.thenText = next();
+    else if (a === '--follow-up-text') args.followUpText = next();
+    else if (a === '--expect') args.expect = next();
+    else if (a === '--result-file') args.resultFile = next();
     else if (a === '--elevenlabs-key-file') args.elevenlabsKeyFile = next();
     else if (a === '--voice') args.voice = next();
     else if (a === '--backend-model') args.backendModel = next();
@@ -113,6 +125,10 @@ function parseArgs(argv) {
   }
   if (args.elevenlabsKeyFile && !path.isAbsolute(args.elevenlabsKeyFile)) fail('--elevenlabs-key-file must be an absolute path');
   if (args.thenText && !args.elevenlabsKeyFile) fail('--then-text needs --elevenlabs-key-file: the second prompt is spoken too');
+  if (args.thenText && args.followUpText) fail('give --then-text or --follow-up-text, not both: each is the second prompt');
+  if (args.followUpText && !args.elevenlabsKeyFile) fail('--follow-up-text needs --elevenlabs-key-file: the follow-up is spoken too');
+  if (args.followUpText && !args.expect) fail('--follow-up-text needs --expect: the text its answer must hold');
+  if (args.resultFile && !path.isAbsolute(args.resultFile)) fail('--result-file must be an absolute path');
   if (args.audio && args.elevenlabsKeyFile) fail('give --audio or --elevenlabs-key-file, not both');
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(args.voice)) fail('--voice must be a GPT-Live voice name');
   if (args.backendModel && !/^[A-Za-z0-9._:()-]{1,80}$/.test(args.backendModel)) fail('--backend-model is not a model name');
@@ -212,7 +228,13 @@ async function runProbe(args, deps = {}) {
   const decode = deps.decodeAudio || decodeAudio;
   const promptPcm = await decode(args.audio || await speakText(args.text, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch));
   if (!promptPcm.length) throw new Error('the prompt decoded to no audio');
-  const thenPcm = args.thenText ? await decode(await speakText(args.thenText, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch)) : null;
+  const second = args.thenText || args.followUpText;
+  const thenPcm = second ? await decode(await speakText(second, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch)) : null;
+  let resultText = null;
+  if (args.resultFile) {
+    resultText = fs.readFileSync(args.resultFile, 'utf8').trim();
+    if (!resultText || resultText.length > MAX_RESULT_CHARS) throw new Error(`--result-file must hold 1 to ${MAX_RESULT_CHARS} characters`);
+  }
 
   const checks = [];
   const check = (name, ok, detail = '') => {
@@ -283,7 +305,10 @@ async function runProbe(args, deps = {}) {
     micTimer.unref?.();
 
     // The talk service's own sideband and call controller, with stub tasks.
-    const observed = { delegated: false, delegations: 0, task: null, tasks: [], outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0 };
+    const observed = {
+      delegated: false, delegations: 0, task: null, tasks: [], outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0,
+      secondAt: null, spokenAfterSecond: '',
+    };
     const call = { callId: 'probe-call', callerName: 'Ivan', tasks: new Map(), taskCount: 0, turns: [] };
     const stub = createStubTasks({ delayMs: timing.stubDelayMs });
     sideband = live.createSideband({
@@ -296,6 +321,7 @@ async function runProbe(args, deps = {}) {
         if (event.type === 'session.output_transcript.delta' && typeof event.delta === 'string') {
           observed.lastOutputAt = now();
           if (observed.ackAt || observed.appendSent) observed.spokenAfterAck += event.delta;
+          if (observed.secondAt !== null) observed.spokenAfterSecond += event.delta;
         }
         if (event.type === 'session.output_audio.delta' && speechLevel(event.delta) >= SPEECH_RMS) observed.lastOutputAt = now();
         controller?.handleEvent(event);
@@ -313,7 +339,10 @@ async function runProbe(args, deps = {}) {
       call, sideband,
       tasks: {
         submit: async (task) => { observed.task = observed.task ?? task; observed.tasks.push(task); return { taskId: stub.submit(call, task) }; },
-        refresh: async (taskId) => stub.status(call, taskId),
+        refresh: async (taskId) => {
+          const status = stub.status(call, taskId);
+          return status?.state === 'done' && resultText ? { ...status, result: resultText } : status;
+        },
       },
       logger: { log: (m) => print(`  ${m}`), error: (m) => print(`  ${m}`) },
       ref: 'probe',
@@ -350,9 +379,18 @@ async function runProbe(args, deps = {}) {
       playing = thenPcm;
       promptOffset = 0;
       promptAt = now();
-      print(`  second prompt: ${(thenPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio (${args.thenText})`);
-      check('the second request: the model delegated', await waitUntil(() => observed.delegations >= 2), `${observed.delegations} delegations`);
-      check('the second request: the backend called ask_agent', await waitUntil(() => observed.tasks.length >= 2), observed.tasks[1] ? `${observed.tasks[1].length} chars` : '');
+      observed.secondAt = promptAt;
+      print(`  second prompt: ${(thenPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio (${second})`);
+      if (args.thenText) {
+        check('the second request: the model delegated', await waitUntil(() => observed.delegations >= 2), `${observed.delegations} delegations`);
+        check('the second request: the backend called ask_agent', await waitUntil(() => observed.tasks.length >= 2), observed.tasks[1] ? `${observed.tasks[1].length} chars` : '');
+      } else {
+        const answered = await waitUntil(() => observed.spokenAfterSecond.trim() && now() - observed.lastOutputAt >= timing.spokenQuietMs);
+        check('the follow-up: the model answered', answered, answered ? `${observed.spokenAfterSecond.trim().length} chars of transcript` : '');
+        const heard = observed.spokenAfterSecond.toLowerCase().includes(args.expect.toLowerCase());
+        check('the follow-up: the answer has the expected text', heard, heard ? '' : `not in: ${observed.spokenAfterSecond.trim().slice(0, 200)}`);
+        check('the follow-up: no new task', observed.tasks.length === 1, `${observed.tasks.length} tasks, ${observed.delegations} delegations`);
+      }
     }
   } finally {
     if (micTimer) clearInterval(micTimer);
@@ -459,7 +497,8 @@ async function main(argv = process.argv.slice(2)) {
   let args;
   try { args = parseArgs(argv); } catch (err) {
     console.error(err.message);
-    console.error('usage: talk-openai-probe.js --key-file <file> (--audio <file> | --elevenlabs-key-file <file> [--text "<prompt>"]) [--voice marin] [--backend-model gpt-6-luna] [--out <dir>] [--max-s 90]');
+    console.error('usage: talk-openai-probe.js --key-file <file> (--audio <file> | --elevenlabs-key-file <file> [--text "<prompt>"]'
+      + ' [--then-text "<prompt>" | --follow-up-text "<question>" --expect "<text>"]) [--result-file <file>] [--voice marin] [--backend-model gpt-6-luna] [--out <dir>] [--max-s 90]');
     console.error('       talk-openai-probe.js --key-file <file> --webrtc-check [--standby] [--voice marin] [--backend-model gpt-6-luna]');
     process.exitCode = 2;
     return;
