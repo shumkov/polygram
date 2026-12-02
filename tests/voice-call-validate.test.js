@@ -528,16 +528,16 @@ describe('/talk start link', () => {
       return f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
     };
 
-    test('a chat set to openai gets GPT-Live with voice marin and standby on (60 s) by default', (t) => {
-      // Ivan's call on 0.63.1 with standby off connected but GPT-Live heard
-      // nothing for 53 s; the same chat with idleTimeoutS 60 heard him, ran
-      // a task and spoke its result. A chat without the setting gets the
-      // shape that works.
+    test('a chat set to openai gets GPT-Live with voice marin, waking on speech and never pausing, by default', (t) => {
+      // Ivan's call on 0.63.1 with no wake policy connected but GPT-Live
+      // heard nothing for 53 s; on 0.70.2 a result that finished while the
+      // session was paused (idleTimeoutS 60) was never spoken. null: wake
+      // on speech, no pause.
       const f = fixture(t);
       f.config.chats[DM].voiceCallEngine = 'openai';
       const out = openCall(f);
       assert.equal(out.engine, 'openai');
-      assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 60 });
+      assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: null });
       const started = f.events.find((e) => e.kind === 'voice-call-started');
       assert.equal(started.detail.provider, 'openai');
     });
@@ -549,6 +549,9 @@ describe('/talk start link', () => {
       const first = openCall(f);
       assert.equal(first.engine, 'openai');
       assert.deepEqual(first.openai, { voice: 'cedar', idleTimeoutS: 0 });
+      // null in the chat undoes the bot's pause.
+      f.config.chats[DM].voiceCallOpenAI = { idleTimeoutS: null };
+      assert.deepEqual(openCall(f).openai, { voice: 'cedar', idleTimeoutS: null });
       f.config.chats[DM].voiceCallEngine = 'elevenlabs';
       const out = openCall(f);
       assert.equal(out.engine, 'elevenlabs');

@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 
 const { createLiveCall, MEET_QUIET_MS } = require('../lib/talk/openai-call');
 
-function setup({ allow = true, speak = true, confirmable = false } = {}) {
+function setup({ allow = true, speak = true, confirmable = false, mode = 'chat' } = {}) {
   let t = 1_000_000;
   const timers = [];
   const sent = [];
@@ -30,6 +30,7 @@ function setup({ allow = true, speak = true, confirmable = false } = {}) {
     delegationStarted: () => brainCalls.push(['delegation']),
     allowDelegation: () => allow,
     speakResults: () => speak,
+    mode: () => mode,
   };
   const live = createLiveCall({
     call,
@@ -151,5 +152,41 @@ describe('confirmation in a meeting', () => {
     other.askAgent('send Nastya the price list', 'd1', { confirmed_by_voice: true });
     await flush();
     assert.deepEqual(other.options[0], {});
+  });
+});
+
+describe('a paused meeting session', () => {
+  test('a result ready while paused is posted to the Meet chat at once and spoken only after someone speaks', async () => {
+    const h = setup();
+    h.emit({ type: 'session.paused' });
+    h.askAgent('what is the plan');
+    await flush();
+    h.states.set('t1', { state: 'done', result: 'Winter collection launch.' });
+    await h.advance(10_000);
+    assert.equal(h.posted.length, 1, 'the chat does not wait for the voice');
+    const appends = () => h.sent.filter((e) => e.type === 'session.commentary.append');
+    assert.equal(appends().length, 0);
+    h.emit({ type: 'session.resumed' });
+    await h.advance(5_000);
+    assert.equal(appends().length, 1);
+    assert.equal(h.posted.length, 1, 'posted once');
+  });
+});
+
+describe('the "still on it" line in a meeting', () => {
+  const lines = (h) => h.sent.filter((e) => e.type === 'session.commentary.append' && /still running/.test(e.content));
+  test('said only in talk mode; in chat mode nothing is said or posted', async () => {
+    const chat = setup({ mode: 'chat' });
+    chat.askAgent('what is the plan');
+    await flush();
+    await chat.advance(45_000);
+    assert.equal(lines(chat).length, 0);
+    assert.equal(chat.posted.length, 0);
+    const talk = setup({ mode: 'talk' });
+    talk.askAgent('what is the plan');
+    await flush();
+    await talk.advance(45_000);
+    assert.equal(lines(talk).length, 1);
+    assert.equal(talk.posted.length, 0, 'a line is spoken, never posted');
   });
 });

@@ -98,7 +98,8 @@ what will be done before it is handed over.
   sender; a call task gets a typed message's mailbox grant.
 - The talker speaks for the place: role, topic, recent messages.
 - Daily minute caps per place and a monthly total per bot.
-- GPT-Live with standby (60 s, default since 0.63.2) for role calls.
+- GPT-Live for role calls: waits for the first words, then no pause (a
+  pause lost a result on 0.70.2).
 - Private chats: dropping the operator check lets anyone call in their own
   private chat where `voiceCall` resolves true (decision 4 turns it on in
   the people's DMs; keep it off at bot and `defaults` level, or every
@@ -323,7 +324,8 @@ enough to front it. Tasks go to the topic's own session through
 
 ### 6. Cost caps
 
-GPT-Live bills Ivan's OpenAI key per minute ($0.05 active, $0.02 standby);
+GPT-Live bills Ivan's OpenAI key per minute ($0.05 active for the whole call,
+$0.02 only in an opt-in pause);
 ElevenLabs is about $0.08 a minute. Two caps count call minutes (wall clock,
 either engine):
 
@@ -356,8 +358,9 @@ rounded up; a call that ended `not-started` counts zero; live calls count.
 
 Role calls use GPT-Live: `voiceCallEngine: "openai"` at bot level for
 `shumabit` (Ivan's DM already sets it; the code default stays `elevenlabs`,
-which needs no OpenAI key). Standby is on by default since 0.63.2
-(`idleTimeoutS` 60; the 0.63.1 call without a wake policy heard nothing).
+which needs no OpenAI key). A call waits for the caller's first words (the
+0.63.1 call without a wake policy heard nothing) and then never pauses (a
+result that finished during a pause was lost on 0.70.2).
 Voice `marin` until an audition picks another. Russian works in practice;
 other languages the team speaks (Thai) are unverified, and a chat can switch
 to `elevenlabs` if one disappoints.

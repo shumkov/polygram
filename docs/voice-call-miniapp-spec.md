@@ -600,10 +600,13 @@ identity to the system prompt, so the talker prompt states who it is.
    `quiet=<kind>`): a request that ends on a user message of only dots (`...`,
    `…`) or on the talker's own words (no tool call) is a turn timeout. It
    gets a `skip_turn` call (its required string arguments filled in; an empty
-   answer if the agent offers no `skip_turn`), except once per task: when a
-   task has been pending for 25 s or more and has not had it, it says "Всё
-   ещё работаю над этим." / "Still working on it." (the language of the
-   caller's last words) and marks the task. A
+   answer if the agent offers no `skip_turn`), except twice per task at
+   most (Ivan, 2026-12-02: a long task should not be silent the whole time,
+   nor bring back the repeated fillers): once the task has been pending
+   30 s it says "Всё ещё работаю над этим." / "Still working on it." (the
+   language of the caller's last words), and once more at 90 s, at least a
+   minute after the first, "Всё ещё над этим, это занимает время." / "Still
+   on it; this one takes a while."; each is counted on the task. A
    request that ends on the result of a `skip_turn`, or on an `ask_agent`
    hand-over the talker said its preamble for since the caller last spoke
    (with the call or, as ElevenLabs records it, in a message of its own),

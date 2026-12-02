@@ -132,8 +132,11 @@ next to ours, switchable by a setting.
    `function_call`, token billing $32/$64 per 1M audio tokens, mini $10/$20).
 2. **Pricing:** $0.05/min active, $0.02/min standby, billed per second; no
    session-create surcharge. Standby only with `wake_policy:{type:"speech",
-   idle_timeout_s}`; Ivan's calls on 0.63.1 showed that a result appended
-   in standby is still spoken.
+   idle_timeout_s}`. A result appended in standby is NOT spoken: Ivan's
+   `/talk` call on 0.70.2 (a 101 s task, the session paused after 60 s of
+   silence) appended its result into the paused session, which never
+   acknowledged it. Since then calls send `wake_policy` alone (see
+   Settings), and an opt-in pause holds results until the wake.
 3. **No "working on it" thinking append:** any append cancels pending
    automatic acknowledgements. Rely on `acknowledgement_delay_ms`.
 4. **Task source:** `delegation.created` carries no task text. Use Responses
@@ -189,10 +192,12 @@ facts the code relies on (OpenAI's Live reference and guides, read
 - `session.commentary.append` takes `delegation_id: null` (a non-null id is
   refused with Responses delegation) and at most 500 tokens; it is
   acknowledged by `session.commentary.appended` with `client_event_id`.
-- Standby: `wake_policy: { type: "speech" }` plus `idle_timeout_s` (5–60),
-  on WebRTC and SIP sessions only (a WebSocket `session.start` refuses
-  them); the sideband gets `session.paused` / `session.resumed`. With a
-  wake policy the model waits for speech, so it does not greet first.
+- Standby: `wake_policy: { type: "speech" }`, optionally with
+  `idle_timeout_s` (5–60), on WebRTC and SIP sessions only (a WebSocket
+  `session.start` refuses them); the sideband gets `session.paused` /
+  `session.resumed`. With a wake policy the model waits for speech, so it
+  does not greet first. Without `idle_timeout_s`, inference stays active
+  after the first wake until the session ends (Live guide).
 - The sideband reflects output audio (`session.output_audio.delta`, PCM16
   24 kHz, with `start_ms`/`end_ms`) and input audio; it replays the last
   3 s on attach, and replayed events keep their `event_id`.
@@ -218,14 +223,17 @@ facts the code relies on (OpenAI's Live reference and guides, read
   channel with the empty allowlists above, and the page never reads it.
 - **Settings.** Per chat, then bot, then `defaults`: `voiceCallEngine`
   (`elevenlabs` | `openai`) and `voiceCallOpenAI: { voice, idleTimeoutS }`
-  (`marin`, 60). Standby is on by default: Ivan's call on 0.63.1 without a
-  wake policy (no `wake_policy`, no `idle_timeout_s`) connected over
-  WebRTC, but Live heard nothing and said nothing for 53 s; the same chat
-  with `idleTimeoutS` 60 heard him, ran a task and spoke its result, which
-  was appended during standby. `idleTimeoutS` 5–60 sets the pause; 0 turns
-  standby off and is not recommended (that call was left unheard). An
-  unknown value refuses the call and `/talk` with
-  `VOICE_CALL_NOT_CONFIGURED`.
+  (`marin`, unset). Unset (null), a call sends `wake_policy` alone: it waits
+  for the caller's first words (Ivan's call on 0.63.1 with no wake policy
+  connected over WebRTC but Live heard nothing for 53 s) and then never
+  pauses, so every result is spoken (on 0.70.2 a result that finished
+  during a pause was lost). Cost: active $0.05/min for the whole call; the
+  10-minute silence end bounds it. `idleTimeoutS` 5–60 opts into pauses:
+  a result ready while paused is not appended (Live drops it) but held
+  until `session.resumed`, which the caller's next words bring, and the
+  page's status line says "Result ready — say something". 0 sends no wake
+  policy and is not recommended (that call was left unheard). An unknown
+  value refuses the call and `/talk` with `VOICE_CALL_NOT_CONFIGURED`.
 - **Pause timing** on the server: a result goes out when 600 ms have passed
   since Ivan's last voiced reflected input audio or input transcript delta
   and since the last voiced reflected output audio or output transcript
@@ -250,8 +258,8 @@ facts the code relies on (OpenAI's Live reference and guides, read
   reflected audio levels do not (room noise must not keep a call alive).
   After `voiceCallSilenceEndS` (600) with none and no task pending, the
   call ends with reason `silence`: `session.close`, the hand-over, and a
-  line in the chat. Standby does not change this: a paused session hears
-  no words.
+  line in the chat. A pause (opt-in) does not change this: a paused
+  session hears no words.
 - **Page:** a reply the WebView will not play without a tap asks for one;
   End while connecting releases the microphone at once and cancels
   `call/connect`; a lost peer asks the service before saying the
@@ -261,8 +269,30 @@ facts the code relies on (OpenAI's Live reference and guides, read
   (a recording, or text read by ElevenLabs: an appended instruction does
   not make GPT-Live delegate), and checks that `ask_agent` runs, its stub result is spoken,
   and the session closes with usage. `--webrtc-check [--standby]` sends the
-  engine's WebRTC create with a synthetic audio-only offer and closes the
+  engine's WebRTC create (`wake_policy` alone; with `--standby` also
+  `idle_timeout_s` 60) with a synthetic audio-only offer and closes the
   session at once (standby cannot be tried over WebSocket).
+
+## A rare "still on it" line (2026-12-02)
+
+Ivan: during a long task the voice should not stay silent the whole time,
+but not with the repeated fillers he rejected ("I'll be right back" every
+few seconds). The service queues one commentary for a task pending 30 s,
+and one more at 90 s, never more, and at least 30 s after any earlier
+line. The commentary names the task and its current progress label, if it
+has one, and asks the talker for ONE short natural line that it is still
+on it ("Ещё смотрю заказы" / "Still going through the orders"). A line is
+queued only when:
+
+- the caller (or, in a meeting, anyone) has been silent 10 s;
+- the talker is quiet;
+- no result or other commentary is queued or in flight;
+- the session is not paused.
+
+In a meeting it is said only in talk mode; chat and listen mode say and
+post nothing. A line whose task finished before it went out is dropped.
+The ElevenLabs path keeps its fixed sentence on the turn timeout at the
+same cadence (miniapp spec, step 3a).
 
 ## Dialogue about results (2026-12-02)
 
