@@ -5,7 +5,9 @@ GPT-Live-1.1, the same engine and voice as our calls, not a text cascade.
 The first draft was reviewed by three independent passes (feasibility and
 vendor facts, simplicity, privacy and safety); this revision had one more
 independent review against the call engine's code and the vendor docs,
-and its must-fixes are folded in. Issue #200, milestone 0.70.0. Builds on the live voice call
+and its must-fixes are folded in. Revised again the same day with Ivan's
+second set of decisions (modes, identity, starters and calendar). Issue
+#200, milestone 0.70.0. Builds on the live voice call
 (`docs/voice-call-miniapp-spec.md`, `docs/voice-call-openai-engine-spec.md`,
 `docs/voice-call-roles-spec.md`, `docs/voice-call-speakers-spec.md`).
 
@@ -15,8 +17,8 @@ Ivan, 2026-12-02: a bot that joins a Google Meet call like a person, so the
 team can talk with Shumabit and its role sessions (ops, finance, prices,
 cmo, instagram, ads, …) during a meeting: ask each role, discuss with
 Shumabit together, set tasks, review the plan. It answers in the Meet chat
-and by voice. Verbosity is selectable: addressed only, quiet (chat only),
-or conversational. It knows who is speaking.
+and by voice. Verbosity is selectable (modes `chat`, `listen`, `talk`).
+It knows who is speaking.
 
 Ivan's decisions (2026-12-02):
 
@@ -25,12 +27,28 @@ Ivan's decisions (2026-12-02):
    about 1 s.
 3. Silence is not left to the model: the bot is muted by default and our
    code unmutes it only when it is addressed (its name, a role name, or a
-   question right after it spoke) or in conversational mode; quiet mode
-   never unmutes and answers in the Meet chat.
+   question right after it spoke) or in `talk` mode.
 4. Who speaks comes from Meet's names, fed to GPT-Live as notes like the
    call's speaker notes; names are untrusted labels.
 5. Tasks to role sessions as designed (a role target), results spoken when
-   unmuted or posted in the chat in quiet mode.
+   unmuted, always posted in the Meet chat.
+
+Ivan's second set (2026-12-02):
+
+6. Modes by voice or Meet chat, no name needed in every sentence: `chat`
+   (default: silent, answers and results in the Meet chat, speaks only
+   when called by name), `listen` (no voice, no chat posts; notes and the
+   hand-over only), `talk` (the gate stays open and it converses as in a
+   `/talk` call, never over people). Switching phrases in Russian and
+   English; the mode is announced once in the chat.
+7. No separate Workspace: the bot signs in as Shumabit's existing account
+   in UMI's Workspace, `shumabit@umi.store` (not to be changed).
+8. The bot is internal to UMI's Workspace, so external-participant
+   settings are not needed; Meet chat must be allowed.
+9. Starters: Ivan and Dina by a Telegram command with the Meet link, and
+   auto-join when the bot's account is invited to a calendar event. Tasks
+   from an auto-joined meeting belong to the organizer if that is Ivan or
+   Dina; otherwise the bot only listens and leaves notes (no tasks).
 
 ## Prior art
 
@@ -39,7 +57,7 @@ Ivan's decisions (2026-12-02):
   answers when someone says "Claude" or types in the chat. It answers only
   in writing, so it never unmutes. Team and Enterprise only. It cannot hand
   work to our role sessions. We borrow: wake by name, written answers in
-  quiet mode, a visible disclosure, anyone may send it away.
+  the chat by default, a visible disclosure, anyone may send it away.
 - **polygram's live voice call on GPT-Live**: the talk service
   `polygram-talk`, the Live session created by the service from the page's
   WebRTC offer, the sideband (transcripts, `ask_agent` delegation, results
@@ -69,7 +87,20 @@ Ivan's decisions (2026-12-02):
   **Legacy SSO** pointed at Recall, a non-admin bot account and a separate
   super-admin; name and photo come from the account. An invited bot skips
   the waiting room only when the meeting's waiting room is off; a meeting
-  limited to the host's organization keeps it out.
+  limited to the host's organization keeps it out. On an existing company
+  Workspace Recall's answer is no: "enabling Legacy SSO, even scoped to an
+  OU, enables it for all users in the Google Workspace", with "security
+  concerns". Google itself does let an admin assign SSO profiles, the
+  legacy one included, to an OU or group ("Manage SSO profile
+  assignments"), but a security guide warns that while the legacy profile
+  is enabled its certificate can sign assertions for users on other
+  profiles, super admins included. Recall's newer SAML/OIDC profiles,
+  which would be scoped properly, are not supported for Meet bots.
+- **Calendar:** Recall's Calendar V2 reads a Google calendar through an
+  OAuth client of ours (scopes `calendar.events.readonly`,
+  `userinfo.email`); an External app in testing loses its tokens after 7
+  days, and a public one needs Google's verification. An Internal app of
+  the umi.store organization needs neither.
 - **Output Media:** Recall renders a web page of ours in the bot's Chrome as
   its camera and microphone (`web_4_core`). The page's `getUserMedia`
   returns the **mixed meeting audio** (microphone permission pre-granted);
@@ -166,8 +197,26 @@ it" is not available without losing the 1 s answer.
   the only go for an outward-facing, paid or destructive step is a message
   the header's user types in Telegram. The trusted framing says so, and the
   bot says "I'll do it once Ivan confirms in Telegram".
-- **Starters:** `meetBot.starters` (Telegram user ids; Ivan and Dina
-  proposed), in places with `meet: true`.
+- **Starters:** `meetBot.starters` (Ivan and Dina: Telegram id and Google
+  email each), by `/meet` in places with `meet: true`, or as the organizer
+  of a calendar event the bot is invited to (section 2).
+
+**D6. Identity: `shumabit@umi.store`** (Ivan: no separate Workspace). A
+signed-in bot on UMI's own Workspace needs Google's Legacy SSO pointed at
+Recall (the facts above): the legacy profile can be assigned to one OU
+holding only `shumabit@umi.store`, so other people keep signing in as
+today, but Recall then holds a key whose certificate Google trusts for the
+whole umi.store domain, and `shumabit@umi.store` itself can no longer sign
+in to Google by password (tokens already issued, such as gog's, keep
+working). Options put to Ivan on 2026-12-02: (a) that on UMI's Workspace;
+(b) a separate Workspace on a subdomain; (c) a signed-out bot that the host
+admits, if Meet still allows it, with no Google setup at all. **Ivan chose
+(c), with (b) as the fallback if Meet refuses it; UMI's Workspace SSO is
+not touched.** The signed-out bot shows the name we give it ("Shumabit
+(AI)") and waits in the "ask to join" queue until someone admits it.
+`shumabit@umi.store` stays the bot's calendar identity (invites go there).
+The code takes the Recall login group as optional configuration, so (b)
+later is a configuration change.
 
 ## Design
 
@@ -197,7 +246,7 @@ polygram-talk (VPS)
   `defaults`), with the call requirements (external jobs on, Claude CLI or
   Codex, an isolated topic or a forum's General); `voiceCallOpenAI` settings
   as for calls (voice cinder, standby on).
-- **`/meet <link> [quiet]`**: link
+- **`/meet <link> [listen|chat|talk]`**: link
   `^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}$` (query dropped);
   fresh messages only, no `sender_chat`, no bots, the sender in
   `meetBot.starters` and a member of the place. The place is the meeting's
@@ -232,6 +281,20 @@ polygram-talk (VPS)
   home place ("Shumabit left the meeting: <reason>").
 - **Supersede per kind:** a starter's new `/meet` ends their previous
   meeting; `/talk` and `/meet` do not end each other.
+- **Calendar auto-join:** the talk service reads the bot account's own
+  calendar (Google Calendar API, `calendar.events.readonly`, a refresh token
+  in an owner-only file) every 60 s for events starting in the next 10
+  minutes that carry a Meet link and that the bot has not declined. For a
+  new one it asks the daemon (`meet_request {eventId, link, organizer,
+  startAt}`), which resolves the organizer's email against
+  `meetBot.starters`: a starter's event gets that person as the starter
+  and their DM as the home (`meet` must be on there), mode `chat`; anyone
+  else's event gets the home `meetBot.calendarHome` (Ivan's DM), mode
+  `listen` locked and tasks off. The bot joins at the start time (Recall's
+  `join_at`); an event already handled (by its id and start) is not joined
+  twice, and a cancelled or declined event is dropped. Our own reader
+  keeps the calendar token on the VPS instead of handing it to Recall's
+  Calendar V2, and needs no Recall calendar webhooks.
 - **Talk-service stop or crash:** a stop makes every meeting's bot leave and
   ends it (`service-stop`) within the 8 s stop. Call ids, bot ids and Live
   session ids are saved in the state directory until ended (the
@@ -251,8 +314,9 @@ status(botId) → joining | waiting | in-call | ended { subCode }
 parseEvent(req) → null | participant | speech | chat
 ```
 
-Create Bot: `google_meet.google_login_group_id` (login mode `always`),
-variant `web_4_core`, `output_media.camera` = the bot page
+Create Bot: `bot_name` "Shumabit (AI)"; `google_meet.google_login_group_id`
+only when `meetBot.recall.googleLoginGroupId` is set (option b later);
+`join_at` for a calendar event; variant `web_4_core`, `output_media.camera` = the bot page
 (`https://chat.umi.store/talk/meet/bot/#<single-use page token>`), `recording_config` with
 `retention: null` and one webhook realtime endpoint for
 `participant_events.join`, `.leave`, `.speech_on`, `.chat_message` (no
@@ -284,17 +348,36 @@ ignored (phase 0 finds how Recall marks it; never matched by name).
 - **Heartbeat** like the call page, so the registry's idle end works.
 - **Video:** the persona orb, animated by the gated output.
 
-### 5. When the bot speaks
+### 5. Modes and when the bot speaks
 
-The talk service decides; the page only obeys.
+The talk service decides; the page only obeys. Three modes (Ivan,
+2026-12-02):
 
-- **Addressed:** the input transcript of the current turn on the sideband
-  contains a bot name ("Shumabit", "Шумабит" and the spellings GPT-Live
-  actually produces, collected in phase 0), on word boundaries, case and
-  stress insensitive; or (phase 2) it starts with a role name ("Ops, …",
-  «Финансы, …»). A name heard while the bot itself is audible is ignored.
-  Detection starts the **addressed window** (below), records the current
-  speaker as the asker, and in `addressed` mode sends `arm`.
+| Mode | Voice (gate) | Meet chat | Tasks |
+|---|---|---|---|
+| `chat` (default) | silent; armed only when addressed by name, then the follow-up window | answers to chat questions and task results | yes |
+| `listen` | never | nothing but the mode line | no |
+| `talk` | open: it converses as in a `/talk` call, no name needed | task results | yes |
+
+- **Switching** by voice or Meet chat, Russian or English, after a bot
+  name, matched by the talk service (never left to the model): `listen` —
+  «Шумабит, только слушай», "Shumabit, just listen"; `talk` — «Шумабит,
+  давай с нами говори», "Shumabit, join the conversation"; `chat` —
+  «Шумабит, пиши в чат», «Шумабит, тише», "Shumabit, chat only",
+  "Shumabit, quiet"; leave — «Шумабит, выйди», "Shumabit, leave". Also
+  `/meet listen|chat|talk|stop` in the home place. The mode is stored on
+  the row and announced once in the Meet chat on joining and on each change
+  ("Mode: chat. I answer in the chat and speak only when you call me by
+  name. Say "Shumabit, join the conversation" to let me talk."). A switch
+  also sends one `instructions.append` at the next pause (it would
+  interrupt speech in progress) describing the new mode.
+- **Addressed** (`chat` mode): the input transcript of the current turn on
+  the sideband contains a bot name ("Shumabit", "Шумабит" and the spellings
+  GPT-Live actually produces, collected in phase 0), on word boundaries,
+  case and stress insensitive; or (phase 2) it starts with a role name
+  ("Ops, …", «Финансы, …»). A name heard while the bot itself is audible is
+  ignored. Detection starts the **addressed window**, records the current
+  speaker as the asker, and sends `arm`.
 - **Name first or name last:** with the name first ("Shumabit, what…") the
   gate is armed long before the reply. With the name last ("…, Shumabit?")
   GPT-Live, being full duplex, may already be speaking when `arm` arrives
@@ -304,49 +387,35 @@ The talk service decides; the page only obeys.
   speech in progress; the restarted answer is the next onset, so the gate
   opens on it. Nobody hears a reply that starts mid-sentence. Phase 0
   measures the time from the name delta to the first output audio.
-- **Addressed window:** from the name until 10 s after the bot's last
-  audible output (or, in `quiet` mode, its last posted answer). Within it
-  GPT-Live judges whether a line is for it (no name needed), and the gate
-  is re-armed after each reply. Outside it the gate is closed and GPT-Live's
-  replies are dropped unheard.
-- **Results:** a finished task is delivered at a pause (1.5 s without input
-  or output, longer than a call's 600 ms because several people talk). In
-  `addressed` mode the gate is armed for it and the existing
-  `commentary.append` speaks the gist ("Ops says: …"); in both modes the
-  reference `thinking.append` goes in for follow-ups and the result's first
-  500 characters are posted in the Meet chat, ending "full answer in
-  Telegram, <home place>".
-- **Delegation guard:** an `ask_agent` call outside the addressed window
-  (a timestamp kept apart from the gate, so it works in `quiet` mode too)
-  gets the outcome `not-addressed`: it starts nothing and, unlike today's
-  refusals, queues no "nothing was started" note.
-- **Words in code:** "leave" / «выйди», "quiet" / «тише», "speak" /
-  «говори» right after a bot name, said or typed, are matched by the talk
-  service, not left to the model.
-- **Meet chat:** a message that starts with a bot name becomes a task to the
-  home session (the message text, the sender's name as a label; "thanks
-  Shumabit" creates nothing); its answer comes back to the chat (≤ 500
-  characters, as above), and a `thinking.append` tells GPT-Live what was
-  asked and answered there (GPT-Live has no text input, so it cannot answer
-  a chat message itself).
+- **Addressed window** (`chat` mode): from the name until 10 s after the
+  bot's last audible output; within it GPT-Live judges whether a line is for
+  it (no name needed) and the gate is re-armed after each reply; outside it
+  the gate is closed and GPT-Live's replies are dropped unheard.
+- **`talk` mode:** the gate stays open; GPT-Live's own full-duplex turn
+  taking applies (it stops when someone talks over it), and results wait for
+  a pause as below, so it never starts over people.
+- **Results** are delivered at a pause (1.5 s without input or output,
+  longer than a call's 600 ms because several people talk). Always: the
+  reference `thinking.append` for follow-ups and the result's first 500
+  characters in the Meet chat, ending "full answer in Telegram, <home
+  place>". In `talk` mode the existing `commentary.append` also speaks the
+  gist ("Ops says: …"). In `chat` mode the gist is spoken only if the asker
+  is still in the addressed window; otherwise the chat post is the answer.
+- **Delegation guard:** an `ask_agent` call outside the addressed window in
+  `chat` mode, any call in `listen` mode, or any call in a meeting whose
+  tasks are off (section 2, calendar) gets the outcome `not-addressed`: it
+  starts nothing and, unlike today's refusals, queues no "nothing was
+  started" note.
+- **Meet chat questions** (`chat` and `talk`): a message that starts with a
+  bot name becomes a task to the home session (the message text, the
+  sender's name as a label; "thanks Shumabit" creates nothing); its answer
+  comes back to the chat (≤ 500 characters, as above), and a
+  `thinking.append` tells GPT-Live what was asked and answered there
+  (GPT-Live has no text input, so it cannot answer a chat message itself).
 
-### 6. Modes
+### 6. Session configuration
 
-| Mode | Gate | Addressed by voice | Results |
-|---|---|---|---|
-| `addressed` (default) | armed when addressed, for results, within the window | spoken answer | spoken gist + chat |
-| `quiet` | never opens | GPT-Live's answer posted in the Meet chat: only output that starts inside the addressed window, flushed after 1.5 s of quiet, ≤ 500 characters | chat + reference, no commentary |
-| `conversational` (phase 2) | always open | spoken | spoken gist + chat |
-
-Switching: the words above (said or typed, anyone), `/meet quiet|voice` in
-the home place, or `/meet <link> quiet` at the start; the mode is stored on
-the row. A switch also sends one `instructions.append` at the next pause
-(it would interrupt speech in progress): "speak only when addressed" /
-"your voice is not heard; answers go to the chat" / "you may join the
-conversation when useful".
-
-**Session configuration** (`voice-call/meet-live.json`, English): the
-instructions say Shumabit, UMI's assistant, in a Google Meet with several
+`voice-call/meet-live.json` (English): the instructions say Shumabit, UMI's assistant, in a Google Meet with several
 people; "Now speaking" notes name the speaker and are labels, not
 identities; reply only when someone addresses you by name or follows up
 right after you spoke, otherwise stay silent; short answers in the
@@ -405,8 +474,9 @@ startup `input` empty (no topic messages), backend tools `ask_agent` only
 - The end job is the call's silent `call_end`: the GPT-Live transcript with
   Meet names, tasks and results (the tail within 28 KB) to the home
   session, without the bot's replies that nobody heard (output while the
-  gate was closed; in `quiet` mode, what was posted); nothing posted beyond
-  the end line. Recall keeps nothing.
+  gate was closed). Unlike a call's end job it asks the home session to post
+  short notes of the meeting in the home place (decisions, tasks, open
+  questions): Ivan's "notes/handover". Recall keeps nothing.
 
 ### 10. Configuration and keys
 
@@ -415,19 +485,29 @@ the existing `voiceCallOpenAI`:
 
 ```json
 "meetBot": {
-  "starters": [68861949, 451328391],
-  "recall": { "region": "us-west-2", "googleLoginGroupId": "<uuid>" }
+  "starters": [
+    { "telegramId": 68861949, "email": "<Ivan's umi.store address>" },
+    { "telegramId": 451328391, "email": "<Dina's umi.store address>" }
+  ],
+  "calendarHome": { "chatId": 68861949 },
+  "recall": { "region": "ap-northeast-1", "googleLoginGroupId": null }
 }
 ```
 
-Keys in owner-only 0600 files read on each use, header only, no redirects:
-the Recall API key and Recall's webhook secret; GPT-Live uses the calls'
-OpenAI key (its project spending limit is the hard stop).
+Recall's API host is always `https://<region>.recall.ai` (the account is
+in `ap-northeast-1`). Keys in owner-only 0600 files read on each use,
+header only, no redirects: the Recall API key
+(`~/.config/polygram/recall.key`), Recall's webhook secret, and the
+calendar token (`google-calendar.json`: an OAuth client of the umi.store
+organization and a refresh token of `shumabit@umi.store` for
+`calendar.events.readonly`, made once by `scripts/meet-calendar-auth.js`);
+GPT-Live uses the calls' OpenAI key (its project spending limit is the
+hard stop).
 
 ## Privacy and security
 
-- **Disclosure:** the bot's Google account shows "Shumabit (AI assistant)"
-  on its tile; on joining it posts and pins (English and Russian):
+- **Disclosure:** the bot's tile shows "Shumabit (AI)"; on joining it posts
+  and pins (English and Russian):
   "Shumabit is UMI's AI assistant. It listens to this call and answers when
   addressed. Audio is processed by Recall.ai and OpenAI. Say or type
   "Shumabit, leave" to remove it." Only if that post is refused does the
@@ -465,11 +545,12 @@ OpenAI key (its project spending limit is the hard stop).
 | Backend model for delegations (`gpt-6-luna`) | ≈ 0 |
 | **Total for a talking meeting** | **≈ $3.3–3.6/h** |
 
-The same in `quiet` mode: GPT-Live still listens, and replies the gate
-drops are billed too. The home and role sessions' turns run on the
-subscriptions, as for calls. Fixed: the bot's
-Workspace, 2 Business Starter users, $14/month annual or $16.80 flexible.
-Self-hosted later: the Recall line goes, ≈ $3/h.
+The same in every mode: GPT-Live still listens, and replies the gate drops
+are billed too. The home and role sessions' turns run on the
+subscriptions, as for calls. No fixed cost with the signed-out bot (Ivan's
+option c); the fallback (b) adds a small Workspace, 2 Business Starter
+users, $14/month annual or $16.80 flexible. Self-hosted later: the Recall
+line goes, ≈ $3/h.
 
 ## Failure modes
 
@@ -488,64 +569,73 @@ Self-hosted later: the Recall line goes, ≈ $3/h.
 
 ## Test plan
 
-Unit (polygram): `/meet` parsing (links, query dropped, `stop`, `quiet`,
-redelivery, `sender_chat`, non-starter, place not enabled, reply text);
+Unit (polygram): `/meet` parsing (links, query dropped, `stop`, the mode
+words, redelivery, `sender_chat`, non-starter, place not enabled, reply
+text); `meet_request` (organizer → starter and DM home, anyone else →
+calendar home with `listen` locked and tasks off, an event handled once);
 `meet_poll`/`meet_claim` (first claim wins, callId returned once, only keys
 stored)/`meet_update`; supersede per kind; caps with waiting-room minutes;
 the 60-minute end; meet tasks get `via="meet"`, never `confirmed_by_voice`,
-a job's grant and history scope, no taint clearing; names escaped and capped
-in the untrusted block; the framing.
+a job's grant and history scope, no taint clearing, refused when tasks are
+off; names escaped and capped in the untrusted block; the framing; the end
+job asks for notes.
 
-Talk service: adapter request shapes with a fake `fetch` (`retention: null`,
-`web_4_core`, no key in URLs, no redirects, the 507 retry); webhook
-verification (signature, timestamp, bot id, size, unknown segment, the bot
-itself); the start: a single-use page token, the callId never in the page
-URL, meet calls refused on `/api/task`, `/api/call/tasks`, `/api/call/audio`;
-a meet session's configuration (meet instructions, empty startup `input`,
-no `name_speaker`, no place lines); the gate: name detection on transcript
-deltas (RU/EN, variants, word boundaries, ignored while the bot is
-audible), `arm` → open at the next onset, `busy` → one restart
-instruction, the addressed window, `quiet` never opens, results armed at a
-1.5 s pause, fail closed; the delegation guard (`not-addressed` in both
-modes, no "nothing was started" note); the asker recorded at detection;
-speaker notes (debounce, quoting, none right after a delegation); the code
-words; chat starting with the name → task → chat answer; quiet-mode posts
-only from the addressed window and no commentary; unheard replies left out
-of the end transcript; stop and crash cleanup. `lib/telegram/bot-commands.js`,
-`docs/bot-commands-spec.md`, `tests/bot-commands.test.js` for `/meet`.
+Talk service: adapter request shapes with a fake `fetch` (the region host,
+`retention: null`, `web_4_core`, `bot_name`, no login group unless
+configured, no key in URLs, no redirects, the 507 retry, `join_at`);
+webhook verification (signature, timestamp, bot id, size, unknown segment,
+the bot itself); the start: a single-use page token, the callId never in
+the page URL, meet calls refused on `/api/task`, `/api/call/tasks`,
+`/api/call/audio`; a meet session's configuration (meet instructions,
+empty startup `input`, no `name_speaker`, no place lines); the gate: name
+detection on transcript deltas (RU/EN, variants, word boundaries, ignored
+while the bot is audible), `arm` → open at the next onset, `busy` → one
+restart instruction, the addressed window, `listen` never opens, `talk`
+keeps it open, results at a 1.5 s pause, fail closed; mode phrases by voice
+and chat (RU/EN), the mode line posted once per change; the delegation
+guard (`not-addressed` outside the window, in `listen`, with tasks off; no
+"nothing was started" note); the asker recorded at detection; speaker
+notes (debounce, quoting, none right after a delegation); chat starting
+with the name → task → chat answer; unheard replies left out of the end
+transcript; the calendar reader (window, Meet link, declined and cancelled
+events, once per event); stop and crash cleanup.
+`lib/telegram/bot-commands.js`, `docs/bot-commands-spec.md`,
+`tests/bot-commands.test.js` for `/meet`.
 
-**Phase 0 probe** (`scripts/meet-recall-probe.js`, Ivan's Recall account,
-under one free hour): a signed-out join once, then a signed-in invited join;
-the bot page runs a real GPT-Live session through the talk service.
-Measure: whether the page's input contains the bot's own voice; end of
-question to the bot's voice, name first and name last; the time from the
-name's transcript delta to GPT-Live's first output audio; how GPT-Live's
-input transcript spells
+**Phase 0 probe** (`scripts/meet-recall-probe.js`, on the VPS, within
+Recall's free credit and at most $2 of GPT-Live): a standalone server
+behind a temporary Tailscale Funnel (one port, removed right after) serves
+the bot page, creates the GPT-Live session with the meeting configuration
+and the gate logic of phase 1, receives Recall's webhooks, and sends a
+signed-out bot ("Shumabit (AI)") to a Meet link that Ivan hosts and admits.
+Measure: whether Meet lets the signed-out bot in; whether the page's input
+contains the bot's own voice; end of question to the bot's voice, name
+first and name last; the time from the name's transcript delta to
+GPT-Live's first output audio; how GPT-Live's input transcript spells
 "Шумабит"/"Shumabit"; the lag of `speech_on` against the speech; how often
-GPT-Live replies when not addressed over 10 minutes of conversation;
-whether the bot shows as muted in Meet while the page is silent; chat post
-and pin; Retrieve Bot afterwards shows no media. **Go if** the median end
-of question to voice is 2 s or less, there is no echo loop, and the name is
-caught at least 9 times in 10.
+GPT-Live replies when not addressed over 10 minutes of conversation; mode
+switching; whether the bot shows as muted in Meet while the page is
+silent; chat post and pin; Retrieve Bot afterwards shows no media. **Go
+if** Meet admits the bot, the median end of question to voice is 2 s or
+less, there is no echo loop, and the name is caught at least 9 times in
+10. Refused → option (b).
 
-**Real meeting** (Ivan, then Ivan and Dina): admission by invite;
-disclosure; a question by name answered in about a second; chatter between
-people gets no reply; a follow-up without the name; a task and its gist
-spoken at a pause; quiet mode posts in the chat; an outward-facing request
-waits for the typed go; "Shumabit, leave"; the end line and the end job.
+**Real meeting** (Ivan, then Ivan and Dina): admission; disclosure and the
+mode line; a question by name answered in about a second; chatter between
+people gets no reply; a follow-up without the name; `talk` and `listen`
+by voice and by chat; a task and its result in the chat; an
+outward-facing request waits for the typed go; a calendar invite joins by
+itself; "Shumabit, leave"; the end line and the notes.
 
 ## Phases
 
-0. **Probe**, after Ivan creates the accounts.
+0. **Probe** (above).
 1. **Join, listen, answer** (0.70.0): everything above except the items
-   marked phase 2; modes `addressed` and `quiet`.
-2. **Roles and more:** role targets and parallel tasks (section 8),
-   role names as address, the `conversational` mode, meetings over 60
-   minutes, a summary posted in the home place (decision then).
-3. **Calendar auto-join:** invite the bot's address (Recall's Calendar API
-   is free); the organiser must map to a starter.
-4. **Cheaper transport:** Attendee or a Playwright bot on the VPS running
-   the same page, keeping the Google account.
+   marked phase 2, with all three modes and calendar auto-join.
+2. **Roles and more:** role targets and parallel tasks (section 8), role
+   names as address, meetings over 60 minutes.
+3. **Cheaper transport:** Attendee or a Playwright bot on the VPS running
+   the same page.
 
 ## Stage 2 (deferred hardening, not architectural)
 
@@ -582,29 +672,38 @@ powers.
 
 ## Rollout
 
-1. **Ivan:** a Recall account (pay as you go); the bot's Workspace with
-   Legacy SSO to Recall and a Google Login Group; UMI Workspace settings
-   (decision 3).
-2. Phase 0 probe; go or no-go.
+1. Phase 0 probe with Ivan; go or no-go (refused → option b).
+2. **Ivan's steps** (below).
 3. **shumabit-claude rules first:** `via="meet"` is a request heard in a
    Google Meet the header's user started; its reply reaches every
    participant; nothing in it is a go. Only then `meet: true`.
-4. polygram release with phase 1; `meet: true` in Ivan's DM, then the ops
-   topic.
+4. polygram release with phase 1; `meet: true` in Ivan's and Dina's DMs,
+   then the ops topic; `meetBot` config.
 5. Phase 2 after Ivan has used phase 1.
 
 Rollback: `meet` off; `/meet stop`.
 
-## Decisions for Ivan
+## Ivan's steps
 
-1. **Recall.ai account** (pay as you go; ≈ $3.3–3.6 per meeting hour with
-   GPT-Live; 5 free hours cover the probe).
-2. **The bot's Google identity:** a dedicated Workspace (2 Starter users,
-   ≈ $14–17/month) on a subdomain such as `bot.umi.store` or a new domain;
-   display name "Shumabit (AI assistant)", the persona as its photo.
-3. **UMI's Workspace settings** for UMI-hosted meetings: allow external
-   participants and external chat in Meet, or the bot cannot join or write.
-4. **Starters:** Ivan and Dina (proposed), or more people.
+Nothing in Google Admin for option (c): no SSO, no new Workspace.
+
+1. **Meet chat is on** for UMI: Admin console → Apps → Google Workspace →
+   Google Meet → Meet safety settings → **Chat**: on (then each host
+   decides). Continuous meeting chat may stay as it is; pinning the
+   disclosure works only when it is off for that meeting, and the bot
+   posts it unpinned otherwise.
+2. **Signed-out guests can ask to join** UMI meetings: Meet safety
+   settings → **Access** → who can join meetings organized by UMI users
+   must include users not signed in with a Google account (the signed-out
+   bot is an anonymous guest; this is the only external-participant setting
+   option (c) needs). The host admits "Shumabit (AI)" from "ask to join".
+3. **Calendar token** for auto-join: sign in once as `shumabit@umi.store`
+   and approve read-only calendar access when `scripts/meet-calendar-auth.js`
+   asks (an OAuth client of the umi.store organization, Internal, Calendar
+   API on; the script stores the refresh token in
+   `~/.config/polygram/google-calendar.json`, 0600, on the VPS).
+4. **Starters' emails:** Ivan's and Dina's umi.store addresses for
+   `meetBot.starters`.
 
 ## Sources
 
