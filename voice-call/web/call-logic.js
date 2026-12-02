@@ -90,8 +90,9 @@
    * connected, the talker is listening (not speaking, not about to answer
    * the user), and the user has been quiet for QUIET_MS.
    */
-  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now }) {
-    if (!connected || mode !== 'listening') return false;
+  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now, muted = false }) {
+    // Muted, a result waits for unmute: the caller asked for quiet.
+    if (!connected || mode !== 'listening' || muted) return false;
     if (thinkingSince != null && now - thinkingSince < THINKING_TIMEOUT_MS) return false;
     return now - lastUserSoundAt >= QUIET_MS;
   }
@@ -344,8 +345,9 @@
     if (phase === 'idle') return 'Tap to talk';
     if (phase === 'connecting') return 'Connecting…';
     if (phase === 'ended') return 'Call ended · tap to call again';
-    // GPT-Live paused for silence: the caller's voice wakes it to speak.
-    if (resultReady && mode !== 'speaking') return 'Result ready — say something';
+    // A result is held: by mute until unmute, or by GPT-Live's standby until
+    // the caller's voice wakes it.
+    if (resultReady && mode !== 'speaking') return muted ? 'Muted · result ready' : 'Result ready — say something';
     let base;
     if (mode === 'speaking') base = 'Speaking';
     else if (thinking) base = 'Thinking…';

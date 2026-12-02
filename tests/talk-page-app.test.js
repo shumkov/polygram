@@ -876,6 +876,15 @@ describe('voice call page: a chat on GPT-Live', () => {
     const page = await live();
     page.el('mute').click();
     assert.equal(page.micTracks[0].enabled, false);
+    // The talk service hears of it, to mute the session's input and hold
+    // results until unmute (Ivan, 2026-12-02).
+    await settle();
+    page.el('mute').click();
+    await settle();
+    assert.deepEqual(page.requests.filter((r) => r.url === 'api/call/mute').map((r) => r.body),
+      [{ callId: 'call-1', muted: true }, { callId: 'call-1', muted: false }]);
+    assert.equal(page.micTracks[0].enabled, true);
+    page.el('mute').click();
     page.el('end').click();
     await settle();
     assert.equal(page.peers[0].closed, true);

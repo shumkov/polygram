@@ -819,3 +819,31 @@ describe('data in another language', () => {
     assert.match(result, /say its substance in Ivan's language/);
   });
 });
+
+// Ivan, 2026-12-02: Mute on the call screen. While muted the session's
+// input is muted, and nothing is appended: results, still-on-it cues and
+// the task list wait; a held result is spoken after unmute.
+describe('mute', () => {
+  test('mute and unmute go to the session; a result waits while muted and is spoken after unmute', async () => {
+    const f = fixture();
+    f.functionCall({ task: 'Проверь заказы' });
+    await flush();
+    f.live.setMuted(true);
+    assert.deepEqual(f.sent.filter((e) => /^session\.input_audio\./.test(e.type)).map((e) => e.type), ['session.input_audio.mute']);
+    f.states.set('t1', { state: 'done', result: 'Двенадцать заказов.' });
+    await f.clock.advance(40_000);
+    assert.equal(f.sent.filter((e) => e.type === 'session.commentary.append').length, 0, 'nothing is said while muted');
+    assert.equal(f.sent.filter((e) => e.type === 'session.thinking.append').length, 0, 'nor appended silently');
+    assert.equal(f.live.state().muted, true);
+    assert.equal(f.live.state().resultReady, true, 'the page shows a result is held');
+    f.live.setMuted(true);
+    assert.equal(f.sent.filter((e) => e.type === 'session.input_audio.mute').length, 1, 'muting twice sends once');
+    f.live.setMuted(false);
+    assert.equal(f.sent.filter((e) => e.type === 'session.input_audio.unmute').length, 1);
+    await f.clock.advance(1_000);
+    assert.equal(f.sent.filter((e) => e.type === 'session.commentary.append').length, 1, 'spoken after unmute');
+    assert.equal(f.live.state().resultReady, false);
+    f.emit({ type: 'session.input_audio.unmuted', client_event_id: 'x' });
+    assert.ok(f.logs.some((m) => /openai input muted ref=AbCdEf/.test(m)), f.logs.join('\n'));
+  });
+});

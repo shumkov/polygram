@@ -47,6 +47,20 @@ describe('silence end', () => {
     assert.equal(f.registry.ended(CALL_ID), null);
   });
 
+  // Ivan, 2026-12-02: a muted call does not end; the call's maximum
+  // duration still ends it.
+  test('a muted call is not ended for its silence; unmuting restarts the ten minutes', () => {
+    const f = fixture();
+    f.registry.mute(f.call, true);
+    f.advance(30 * MIN);
+    assert.deepEqual(f.dropped, []);
+    f.registry.mute(f.call, false);
+    f.advance(10 * MIN - 30_000);
+    assert.deepEqual(f.dropped, [], 'unmuting restarted the clock');
+    f.advance(30_000);
+    assert.deepEqual(f.dropped, ['silence']);
+  });
+
   test('a word, the talker speaking or a result restarts the ten minutes', () => {
     const f = fixture();
     f.advance(9 * MIN);

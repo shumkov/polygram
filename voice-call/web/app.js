@@ -128,7 +128,9 @@
     const tasks = openTasks();
     el.state.textContent = L.stateLabel({
       phase: s.phase, mode: s.mode, muted: s.muted,
-      thinking: s.thinkingSince != null, pendingTasks: tasks.length, resultReady: s.resultReady,
+      thinking: s.thinkingSince != null, pendingTasks: tasks.length,
+      // ElevenLabs' results wait on the page while muted; GPT-Live's in the service.
+      resultReady: s.resultReady || (s.muted && s.ready.length > 0),
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
@@ -353,7 +355,7 @@
     if (s.ready.length === 0 || !s.conversation) return;
     if (!L.canDeliver({
       connected: s.phase === 'live', mode: s.mode, thinkingSince: s.thinkingSince,
-      lastUserSoundAt: s.lastUserSoundAt, now,
+      lastUserSoundAt: s.lastUserSoundAt, now, muted: s.muted,
     })) return;
     const item = s.ready.shift();
     try {
@@ -650,6 +652,9 @@
     Promise.resolve(s.conversation.setMicMuted(s.muted)).then(() => {
       if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(s.muted);
     }).catch(() => {});
+    // The talk service mutes the session's input too, holds results until
+    // unmute, and does not end a muted call for its silence.
+    if (s.callId) api('api/call/mute', { callId: s.callId, muted: s.muted }).catch(() => {});
     render();
   });
   el.captions.addEventListener('click', () => {
