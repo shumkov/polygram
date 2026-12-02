@@ -106,7 +106,10 @@ async function harness(t) {
   const { server, shutdown } = createTalkServer({
     staticDir: web, daemon, minter: { mint: async () => 'x' }, openai,
     stateDir: path.join(dir, 'state'),
-    meet: { recall, publicBase: 'https://chat.umi.store/talk', webhookSecretFile: secretFile, pollMs: 20, statusMs: { joining: 30, inCall: 1000 } },
+    meet: {
+      recall, publicBase: 'https://chat.umi.store/talk', webhookSecretFile: secretFile, stateDir: path.join(dir, 'state', 'meet-calls'),
+      pollMs: 20, statusMs: { joining: 30, inCall: 1000 },
+    },
     logger: { log() {}, error() {} },
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -184,4 +187,27 @@ test('/meet stop from Telegram ends a running meeting', async (t) => {
   h.setPoll({ requests: [], active: [], stops: [{ requestId: REQ, botId: BOT_ID }] });
   await waitFor(() => h.daemonCalls.end.some((e) => e.reason === 'stopped'));
   assert.ok(h.recallCalls.leave.includes(BOT_ID));
+});
+
+test('after a crash, a restart sends the leftover bots away and ends their calls', async (t) => {
+  const { createMeetManager } = require('../lib/talk/meet/manager');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-meet-resume-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'abc.json'), JSON.stringify({ callId: CALL_ID, botId: BOT_ID }), { mode: 0o600 });
+  const left = [];
+  const ended = [];
+  const manager = createMeetManager({
+    daemon: { endCall: async (input) => { ended.push(input); return {}; }, meetPoll: async () => ({ requests: [], active: [], stops: [] }) },
+    registry: { size: () => 0, sweep() {} },
+    openai: null,
+    recall: { leave: async (botId) => { left.push(botId); } },
+    submitTask: async () => ({}), refreshTask: async () => null,
+    publicBase: 'https://chat.umi.store/talk', stateDir: dir, pollMs: 60_000,
+    logger: { log() {}, error() {} },
+  });
+  await manager.start();
+  manager.stop();
+  assert.deepEqual(left, [BOT_ID]);
+  assert.deepEqual(ended, [{ callId: CALL_ID, transcript: '', reason: 'service-restart' }]);
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
