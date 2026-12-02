@@ -472,6 +472,19 @@ describe('result capture', () => {
     assert.deepEqual(status, { state: 'done', result: 'Twelve orders this week, two unpaid.' });
   });
 
+  // Ivan, 2026-12-02: "there is no dialogue". The talker answers follow-ups
+  // from the task's whole answer, so it gets up to 3,000 characters of it,
+  // with a table's rows as lines.
+  test('a call task\'s result keeps its whole answer, up to 3,000 characters, tables read as lines', async (t) => {
+    const rows = Array.from({ length: 40 }, (_, i) => `| Кампания ${i + 1} | ${(i + 1) * 100} ₽ |`).join('\n');
+    const answer = `Реклама в ноябре: 82 000 ₽.\n\n| Кампания | Сумма |\n|---|---|\n${rows}\n\n${'Подробности по каждой кампании. '.repeat(40)}`;
+    const { status } = await runTask(t, async () => ({ outcome: 'succeeded', backend: 'codex', text: answer }));
+    assert.equal(status.state, 'done');
+    assert.match(status.result, /^Реклама в ноябре: 82 000 ₽\./);
+    assert.match(status.result, /Кампания 2 — 200 ₽/);
+    assert.ok(status.result.length > 1500 && status.result.length <= 3000, String(status.result.length));
+  });
+
   test('Claude CLI: no matched reply is done with nothing to read; the raw turn text is never spoken', async (t) => {
     const { status } = await runTask(t, async (job, hooks) => {
       hooks.onTurnId('turn-job');

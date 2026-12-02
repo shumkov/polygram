@@ -189,3 +189,25 @@ describe('toSpeakable', () => {
     assert.ok(!r.text.includes('redacted'));
   });
 });
+
+// A live call's task result is the talker's reference for a dialogue about
+// it (Ivan, 2026-12-02: "there is no dialogue"): more of it, and a table's
+// rows as plain lines, since "and the second one?" may be about a row.
+describe('toSpeakable for a call\'s reference text', () => {
+  test('maxChars raises the cap; the default stays the voice note\'s', () => {
+    const long = Array.from({ length: 60 }, (_, i) => `Предложение номер ${i + 1} про заказы и деньги.`).join(' ');
+    assert.ok(toSpeakable(long).text.length <= MAX_SPEECH_CHARS);
+    const wide = toSpeakable(long, { maxChars: 3000 });
+    assert.ok(wide.text.length > MAX_SPEECH_CHARS && wide.text.length <= 3000, String(wide.text.length));
+  });
+
+  test('keepTables reads a table\'s rows as plain lines instead of dropping them', () => {
+    const md = 'Расходы на рекламу:\n\n| Канал | Сумма |\n|---|---|\n| Meta | 1 200 |\n| Google | 800 |';
+    assert.doesNotMatch(toSpeakable(md).text, /Meta/);
+    const kept = toSpeakable(md, { keepTables: true }).text;
+    assert.match(kept, /Канал — Сумма/);
+    assert.match(kept, /Meta — 1 200/);
+    assert.match(kept, /Google — 800/);
+    assert.doesNotMatch(kept, /\||---/);
+  });
+});
