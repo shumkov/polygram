@@ -337,6 +337,111 @@ describe('results at a pause', () => {
   });
 });
 
+// Ivan's call on 0.68.1 (ref gkBbnn): after one good task the talker kept
+// saying it was calculating, but no task was ever started, and nothing in
+// the log could tell why. Each delegation is now logged (ids, tools,
+// outcome, timing; no content), and one that ends without starting work
+// leaves the talker a note to say so, instead of a promise hanging.
+describe('delegations: what each one did', () => {
+  const appends = (f) => f.sent.filter((e) => e.type === 'session.commentary.append');
+  const created = (f, id) => f.emit({ type: 'session.delegation.created', delegation: { id, type: 'delegation', response_id: `resp_${id}`, target: 'responses' } });
+  const nested = (f, id, event) => f.emit({ type: 'response.event', delegation_id: id, event });
+  const responseStart = (f, id, n) => nested(f, id, { type: 'response.created', response: { id: `${id}_r${n}`, status: 'in_progress' } });
+  const responseEnd = (f, id, n, type = 'response.completed') => nested(f, id, { type, response: { id: `${id}_r${n}`, status: type.slice('response.'.length) } });
+  const textOnly = (f, id, n) => {
+    responseStart(f, id, n);
+    nested(f, id, { type: 'response.output_item.done', item: { type: 'message', content: [{ type: 'output_text', text: 'Работа началась, ответ будет позже.' }] } });
+    responseEnd(f, id, n);
+  };
+  const delegationLogs = (f) => f.logs.filter((m) => /openai delegation /.test(m));
+
+  test('a delegation that starts nothing is logged as such and the talker is told nothing was started', async () => {
+    const f = fixture();
+    created(f, 'd1');
+    await f.clock.advance(1_200);
+    textOnly(f, 'd1', 1);
+    await flush();
+    assert.equal(f.calls.submit.length, 0);
+    assert.ok(delegationLogs(f).some((m) => /n=1 created/.test(m)), f.logs.join('\n'));
+    assert.ok(delegationLogs(f).some((m) => /n=1 tools=none outcome=none end=completed ms=1200$/.test(m)), f.logs.join('\n'));
+    await f.clock.advance(2_500);
+    const [append] = appends(f);
+    assert.ok(append, 'a note goes to the talker');
+    assert.equal(append.delegation_id, null);
+    assert.match(append.content, /Nothing was started/);
+    assert.match(append.content, /ask .* to repeat or rephrase/);
+    assert.match(append.content, /never say you are working on it/i);
+  });
+
+  test('a name introduction alone (name_speaker) is a complete delegation: no note', async () => {
+    const f = fixture();
+    created(f, 'd1');
+    responseStart(f, 'd1', 1);
+    f.functionCall({ name: 'Дина', previous_name: null }, { delegationId: 'd1', name: 'name_speaker' });
+    responseEnd(f, 'd1', 1);
+    await flush();
+    textOnly(f, 'd1', 2);
+    await flush();
+    await f.clock.advance(2_500);
+    assert.ok(delegationLogs(f).some((m) => /tools=name_speaker outcome=named end=completed/.test(m)), f.logs.join('\n'));
+    assert.equal(appends(f).length, 0);
+  });
+
+  test('a name and a task in one delegation: both tools logged, the task started, no note', async () => {
+    const f = fixture();
+    created(f, 'd1');
+    responseStart(f, 'd1', 1);
+    f.functionCall({ name: 'Дина', previous_name: null }, { delegationId: 'd1', name: 'name_speaker', callId: 'c1' });
+    responseEnd(f, 'd1', 1);
+    await flush();
+    responseStart(f, 'd1', 2);
+    f.functionCall({ task: 'Посчитай расходы на рекламу за ноябрь', confirmed_by_voice: false }, { delegationId: 'd1', callId: 'c2' });
+    responseEnd(f, 'd1', 2);
+    await flush();
+    textOnly(f, 'd1', 3);
+    await flush();
+    assert.deepEqual(f.calls.submit, ['Посчитай расходы на рекламу за ноябрь']);
+    assert.ok(delegationLogs(f).some((m) => /tools=name_speaker,ask_agent outcome=task end=completed/.test(m)), f.logs.join('\n'));
+    await f.clock.advance(2_500);
+    assert.ok(!appends(f).some((a) => /Nothing was started/.test(a.content)));
+  });
+
+  test('a task the service refused, or a backend that failed, also leaves the note', async () => {
+    const f = fixture({ submit: async () => ({ error: 'too-many-tasks' }) });
+    created(f, 'd1');
+    responseStart(f, 'd1', 1);
+    f.functionCall({ task: 'Посчитай', confirmed_by_voice: false }, { delegationId: 'd1' });
+    responseEnd(f, 'd1', 1);
+    await flush();
+    textOnly(f, 'd1', 2);
+    await flush();
+    assert.ok(delegationLogs(f).some((m) => /tools=ask_agent outcome=refused end=completed/.test(m)), f.logs.join('\n'));
+    await f.clock.advance(2_500);
+    assert.match(appends(f)[0]?.content || '', /could not be handed over/);
+
+    const g = fixture();
+    created(g, 'd2');
+    responseStart(g, 'd2', 1);
+    responseEnd(g, 'd2', 1, 'response.failed');
+    await flush();
+    assert.ok(delegationLogs(g).some((m) => /tools=none outcome=none end=failed/.test(m)), g.logs.join('\n'));
+    await g.clock.advance(2_500);
+    assert.match(appends(g)[0]?.content || '', /Nothing was started/);
+  });
+
+  test('the delegation logs carry no task, name or backend text', async () => {
+    const f = fixture();
+    created(f, 'd1');
+    responseStart(f, 'd1', 1);
+    f.functionCall({ name: 'Дина', previous_name: null }, { delegationId: 'd1', name: 'name_speaker', callId: 'c1' });
+    responseEnd(f, 'd1', 1);
+    await flush();
+    textOnly(f, 'd1', 2);
+    await flush();
+    for (const line of f.logs) assert.ok(!/Дина|Работа началась|d1/.test(line), line);
+  });
+});
+
 describe('transcript and lifecycle', () => {
   test('deltas become turns by speaker and gap; tasks and results are lines; the finaliser renders it', async () => {
     const f = fixture();
