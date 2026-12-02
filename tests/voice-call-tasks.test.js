@@ -450,6 +450,28 @@ describe('result capture', () => {
     assert.ok(!status.result.includes('typed meanwhile') && !status.result.includes('private recap'));
   });
 
+  // Production, 2026-12-02 (shumabit, role topic -1004292131077:142): every
+  // Claude CLI call task settled "done" with nothing to read, because the
+  // channels reply tool arrived with turn_id undefined, so no reply matched
+  // the job's turn. The session's head turn (its dispatch origin names the
+  // job's request) says whose reply it is.
+  test('Claude CLI: a reply naming no turn is the task\'s when its turn is the session\'s head; the result is spoken', async (t) => {
+    const reported = [];
+    const { status } = await runTask(t, async (job, hooks, service) => {
+      hooks.onTurnId('turn-job');
+      const report = (info) => service.onFinalReplyDelivered({ sessionKey: PRIVATE_CLI, text: 'Twelve orders this week, two unpaid.', ...info });
+      reported.push(report({ turnId: null, requestId: job.requestId }));
+      // Another job's turn, or another session, never claims it.
+      reported.push(report({ turnId: null, requestId: 'voice-call:BbCdEfGhIjKlMnOpQrStUv:1', text: 'not ours' }));
+      reported.push(service.onFinalReplyDelivered({ sessionKey: DM, turnId: null, requestId: job.requestId, text: 'other session' }));
+      // A reply naming another turn is not claimed by the head turn either.
+      reported.push(report({ turnId: 'turn-human', requestId: job.requestId, text: 'a person\'s turn' }));
+      return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'private recap', channelsAcknowledged: true };
+    }, { chatId: PRIVATE_CLI });
+    assert.deepEqual(reported, [true, false, false, false]);
+    assert.deepEqual(status, { state: 'done', result: 'Twelve orders this week, two unpaid.' });
+  });
+
   test('Claude CLI: no matched reply is done with nothing to read; the raw turn text is never spoken', async (t) => {
     const { status } = await runTask(t, async (job, hooks) => {
       hooks.onTurnId('turn-job');

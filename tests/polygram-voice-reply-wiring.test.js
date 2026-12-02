@@ -139,7 +139,9 @@ describe('voice reply wiring in main', () => {
     assert.match(wired, /onFinalReplyDelivered: \(info\) => \{[\s\S]*?try \{ voiceReplies\?\.onFinalReplyDelivered\(info\); \} catch/);
     // A live voice call's task captures the reply that answers its turn,
     // whatever the voice-reply consumer does.
-    assert.match(wired, /try \{ voiceCallService\?\.onFinalReplyDelivered\(info\); \} catch/);
+    // A channels reply often names no turn: the head turn's request id goes
+    // along, so the task's own reply is still found.
+    assert.match(wired, /try \{ voiceCallService\?\.onFinalReplyDelivered\(\{ \.\.\.info, requestId: headRequestIdOf\(pm\?\.get\(info\.sessionKey\)\) \}\); \} catch/);
   });
 
   test('a message folded into a running turn marks that session\'s voice-call tasks as mixed', () => {

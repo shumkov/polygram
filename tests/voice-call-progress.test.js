@@ -54,6 +54,14 @@ test('progress is the label and the whole seconds since the turn or the hand-ove
   assert.equal(progressOf('thinking', 10_000, 9_000).elapsedS, 0);
 });
 
+// A Claude CLI reply often names no turn (the channels reply tool's
+// turn_id is undefined): the final-reply hook gives the voice call service
+// the head turn's request id, so the task's own reply is captured.
+test('the final-reply hook passes the session head turn\'s request id to the voice call service', () => {
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'polygram.js'), 'utf8');
+  assert.match(src, /voiceCallService\?\.onFinalReplyDelivered\(\{ \.\.\.info, requestId: headRequestIdOf\(pm\?\.get\(info\.sessionKey\)\) \}\)/);
+});
+
 test('the daemon feeds progress from the reactions\' own events, wired before pm copies the callbacks', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'polygram.js'), 'utf8');
   const pmAt = src.indexOf('pm = new ProcessManager({');
@@ -63,7 +71,8 @@ test('the daemon feeds progress from the reactions\' own events, wired before pm
   }
   assert.match(src, /noteCallActivity\(sessionKey, \{ tool: toolName \}, entry\);\n\s+return reactToToolUse\(sessionKey, toolName, entry\);/);
   // Only the head turn's own job request: a person's turn has no voice-call origin.
-  assert.match(src, /const requestId = entry\?\.pendingQueue\?\.\[0\]\?\.context\?\.origin\?\.requestId;\n\s+if \(typeof requestId !== 'string' \|\| !requestId\.startsWith\('voice-call:'\)\) return;/);
+  assert.match(src, /const requestId = headRequestIdOf\(entry\);\n\s+if \(typeof requestId !== 'string' \|\| !requestId\.startsWith\('voice-call:'\)\) return;/);
+  assert.match(src, /const headRequestIdOf = \(entry\) => entry\?\.pendingQueue\?\.\[0\]\?\.context\?\.origin\?\.requestId;/);
   assert.match(src, /voiceCallService\?\.noteActivity\(sessionKey, \{ \.\.\.activity, requestId \}\)/);
 });
 
