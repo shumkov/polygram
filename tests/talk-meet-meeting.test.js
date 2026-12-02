@@ -68,6 +68,15 @@ describe('commands', () => {
     assert.deepEqual(matchCommand('Shumabit, you can leave now'), { command: 'leave' });
   });
 
+  test('"можешь" with the infinitive, and the name said twice', () => {
+    assert.deepEqual(matchCommand('Шумабит, можешь уйти?'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Шумабит, можешь выйти из звонка'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Шумабит, отключайся'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Шумабит, Шумабит, выйди'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Шумабит, можешь просто слушать'), { command: 'mode', mode: 'listen' });
+    assert.deepEqual(matchCommand('Шумабит, можешь помолчать'), { command: 'mode', mode: 'chat' });
+  });
+
   test('a request that merely contains a command word is not a command', () => {
     assert.equal(matchCommand('Shumabit, leave a note for Dina about the shoot'), null);
     assert.equal(matchCommand('Шумабит, выйди на поставщика и узнай цену'), null);
@@ -211,6 +220,13 @@ describe('Meet chat questions', () => {
     b.chat({ name: 'Ivan', text: 'see the doc' });
     assert.deepEqual(out.tasks, [{ text: 'сколько продали вчера?', asker: 'Dina' }]);
     assert.equal(out.thinking.length, 1, 'GPT-Live is told what was asked in the chat');
+  });
+
+  test('a word after the name is not swallowed into it ("Шумабит у нас…")', () => {
+    const { b, out } = brain();
+    b.chat({ name: 'Dina', text: 'Шумабит у нас сколько денег?' });
+    b.chat({ name: 'Dina', text: 'Шума бит, что с остатками?' });
+    assert.deepEqual(out.tasks.map((x) => x.text), ['у нас сколько денег?', 'что с остатками?']);
   });
 
   test('no chat tasks when the meeting takes none', () => {
