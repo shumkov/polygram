@@ -48,6 +48,8 @@
 
     return {
       state: () => state,
+      /** Whether the meeting hears the bot now (open and speaking). */
+      audible: () => audible,
       command(cmd) {
         if (cmd === 'arm') {
           if (state === 'open') return;

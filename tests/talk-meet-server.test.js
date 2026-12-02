@@ -295,6 +295,10 @@ test('ask_agent from an addressed turn reaches the daemon labelled with the aske
   assert.equal(h.daemonCalls.submit[0].task, 'Dina Shumkova: Что у Опса в плане на декабрь?');
   assert.equal(h.daemonCalls.submit[0].confirmedByVoice, undefined);
   await waitFor(() => conn.messages.some((m) => m.type === 'response.item.create' && /started/.test(m.item.output)));
+  // The tile shows the open task.
+  const seen = [];
+  while (!seen.includes('status:working') && seen.length < 5) seen.push(...(await h.post('/api/meet/next', { pageKey, gate: 'armed' })).body.commands);
+  assert.ok(seen.includes('status:working'), JSON.stringify(seen));
   h.setTask({ state: 'done', result: 'В декабре: запуск зимней коллекции и инвентаризация.' });
   await waitFor(() => h.recallCalls.chat.some((c) => /зимней коллекции/.test(c.text) && /Telegram/.test(c.text)), 8000);
 });

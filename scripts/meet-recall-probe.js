@@ -44,7 +44,8 @@ const { readSmallFile } = require('../lib/talk/llm-config');
 
 const WEB_DIR = path.join(__dirname, '..', 'voice-call', 'web');
 const PAGE_FILES = new Map([
-  ['', 'meet-bot.html'], ['meet-bot.css', 'meet-bot.css'], ['meet-bot.js', 'meet-bot.js'], ['meet-gate.js', 'meet-gate.js'], ['openai-engine.js', 'openai-engine.js'],
+  ['', 'meet-bot.html'], ['meet-bot.css', 'meet-bot.css'], ['meet-bot.js', 'meet-bot.js'], ['meet-stage.js', 'meet-stage.js'],
+  ['call-logic.js', 'call-logic.js'], ['meet-gate.js', 'meet-gate.js'], ['openai-engine.js', 'openai-engine.js'],
 ]);
 const POLL_HOLD_MS = 20_000;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -262,7 +263,7 @@ async function main() {
 
   function onReport(events) {
     for (const e of events) {
-      log('page', e);
+      log(`page-${e.type}`, { on: e.on, at: e.at });
       if (e.type === 'audible') brain.outputAudible(e.on === true);
       else if (e.type === 'busy') { metrics.busy += 1; brain.pageBusy(); }
       else if (e.type === 'open') {

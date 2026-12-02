@@ -90,3 +90,23 @@ describe('meet gate', () => {
     assert.equal(g.state(), 'closed');
   });
 });
+
+describe('the bot tile', () => {
+  const { statusText } = require('../voice-call/web/meet-stage');
+  test('the status line: speaking first, then a task, then thinking, else listening', () => {
+    assert.equal(statusText({ audible: true, working: true, thinking: true }), 'Speaking');
+    assert.equal(statusText({ audible: false, working: true, thinking: true }), 'Working on a task');
+    assert.equal(statusText({ audible: false, working: false, thinking: true }), 'Thinking…');
+    assert.equal(statusText({ audible: false, working: false, thinking: false }), 'Listening');
+  });
+
+  test('the gate says when the meeting hears the bot', () => {
+    const { g, feed, loud } = gate();
+    assert.equal(g.audible(), false);
+    g.command('open');
+    feed(loud, 100);
+    assert.equal(g.audible(), true);
+    g.command('close');
+    assert.equal(g.audible(), false);
+  });
+});

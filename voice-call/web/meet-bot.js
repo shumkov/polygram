@@ -23,7 +23,6 @@
   // stuck, and the gate shuts.
   const NEXT_TIMEOUT_MS = 30_000;
   const MAX_PENDING = 50;
-  const orb = document.getElementById('orb');
   const stateLine = document.getElementById('state');
 
   const token = location.hash.slice(1);
@@ -51,6 +50,8 @@
     let gate = null;
     let session = null;
     let ended = false;
+    // A task is open (the service says so: status:working / status:idle).
+    let working = false;
     let pending = [];
     let sending = false;
 
@@ -80,7 +81,7 @@
       mic,
       gated: true,
       connect: async (sdp) => (await post('connect', { pageKey, sdp })).answer,
-      onConnect: () => { show("UMI's assistant · listening"); report({ type: 'connected' }); },
+      onConnect: () => { report({ type: 'connected' }); },
       onDisconnect: () => {
         if (gate) gate.fail();
         show('disconnected');
@@ -89,17 +90,21 @@
       },
     });
     gate = MeetGate.createMeetGate({ now: Date.now, setOpen: (on) => session.setGate(on), report });
+    // The tile: the persona (from the talk service's root), waves, the status line.
+    MeetStage.createMeetStage({
+      base: new URL('../../', location.href),
+      canvas: document.getElementById('waves'),
+      sticker: document.getElementById('sticker'),
+      status: stateLine,
+      state: () => ({ audible: gate.audible(), thinking: gate.state() === 'armed', working }),
+      levels: () => ({ input: session.getInputVolume(), output: session.getOutputVolume() }),
+    }).start();
 
     let lastNextAt = Date.now();
     setInterval(() => {
       if (!gate) return;
       if (Date.now() - lastNextAt > NEXT_TIMEOUT_MS) gate.fail();
-      const level = session.getOutputVolume();
-      gate.level(level);
-      const open = gate.state() === 'open';
-      orb.classList.toggle('open', open);
-      orb.classList.toggle('closed', !open);
-      orb.style.transform = `scale(${open ? 1 + Math.min(0.35, level) : 1})`;
+      gate.level(session.getOutputVolume());
     }, LEVEL_EVERY_MS);
 
     while (!ended) {
@@ -108,6 +113,7 @@
         lastNextAt = Date.now();
         for (const cmd of commands) {
           if (cmd === 'end') { ended = true; gate.command('close'); await session.endSession(); show('left'); break; }
+          if (cmd === 'status:working' || cmd === 'status:idle') { working = cmd === 'status:working'; continue; }
           gate.command(cmd);
         }
       } catch (e) {
