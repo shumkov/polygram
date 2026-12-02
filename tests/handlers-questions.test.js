@@ -37,7 +37,11 @@ function harness(opts = {}) {
   const logEvents = [];    // [{ kind, detail }]
   const errors = [];       // logger.error messages
   const store = createQuestionStore(db);
+  // Photo questions may only use files under these roots, as reply(files) does.
+  const photoDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hq-photo-')));
+  const photoIds = new Set();
   const h = createQuestionHandlers({
+    photoRoots: () => [photoDir],
     questions: store,
     bot: {},
     botName: 'b',
@@ -51,10 +55,19 @@ function harness(opts = {}) {
     logger: { error: (m) => { errors.push(m); } },
     tg: async (_b, method, params) => {
       tgCalls.push({ method, params });
-      if (method === 'sendMessage') {
+      if (method === 'sendMessage' || method === 'sendPhoto') {
         sends += 1;
         if (opts.failSendAfter != null && sends > opts.failSendAfter) throw new Error('telegram send failed');
-        return { message_id: ++nextMsgId };
+        const id = ++nextMsgId;
+        if (method === 'sendPhoto') photoIds.add(id);
+        return { message_id: id };
+      }
+      if (method === 'deleteMessage' && opts.refuseDelete) {
+        throw new Error("Call to 'deleteMessage' failed! (400: Bad Request: message can't be deleted)");
+      }
+      // Telegram refuses a text edit on a photo message; its words are a caption.
+      if (method === 'editMessageText' && photoIds.has(params.message_id)) {
+        throw new Error("Call to 'editMessageText' failed! (400: Bad Request: there is no text in the message to edit)");
       }
       if (method === 'editMessageText' && opts.editPromise) {
         return opts.editPromise;
@@ -62,7 +75,7 @@ function harness(opts = {}) {
       return { ok: true };
     },
   });
-  return { db, dir, store, h, tgCalls, answers, logEvents, errors,
+  return { db, dir, store, h, tgCalls, answers, logEvents, errors, photoDir,
     lastSend: () => [...tgCalls].reverse().find((c) => c.method === 'sendMessage'),
     edits: () => tgCalls.filter((c) => c.method === 'editMessageText') };
 }
@@ -410,6 +423,149 @@ const THREE_SECRET_Q = [0, 1, 2].map((i) => ({
   question: `step ${i + 1} uses password: hunter2-fake-value`,
   options: [{ label: 'ok' }, { label: 'skip' }],
 }));
+
+// Reviewing generated frames one at a time: each frame is a photo with its
+// verdict buttons under it; a tap removes that frame and the next one appears
+// at once, from the same ask call, with no agent turn between frames.
+describe('question handler — photo questions', () => {
+  let H;
+  beforeEach(() => { H = harness(); });
+  afterEach(() => { try { H.db.close(); fs.rmSync(H.dir, { recursive: true, force: true }); fs.rmSync(H.photoDir, { recursive: true, force: true }); } catch {} });
+
+  const VERDICTS = [{ label: 'принять' }, { label: 'плохая стена' }, { label: 'плохая тень' }];
+  function frames(n) {
+    return Array.from({ length: n }, (_, i) => {
+      const file = path.join(H.photoDir, `frame-${i + 1}.png`);
+      fs.writeFileSync(file, 'png');
+      return { header: `Frame ${i + 1}`, question: `Frame ${i + 1} ok?`, photo: file, allowOther: false, options: VERDICTS };
+    });
+  }
+  const sendsOf = (method) => H.tgCalls.filter((c) => c.method === method);
+
+  test('a photo question is sent as a photo with the question as caption and the options as buttons', async () => {
+    const qs = frames(2);
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: qs });
+    const row = H.store.getOpenForSession('s:1');
+    assert.equal(sendsOf('sendMessage').length, 0, 'no text card for a photo question');
+    const [photo] = sendsOf('sendPhoto');
+    assert.equal(photo.params.photo.source, qs[0].photo);
+    assert.match(photo.params.caption, /Frame 1 ok\?/);
+    assert.equal(photo.params.parse_mode, undefined, 'caption stays plain text');
+    assert.deepEqual(photo.params.reply_markup.inline_keyboard.map((r) => r[0].text), ['принять', 'плохая стена', 'плохая тень'],
+      'allowOther:false leaves only the verdict buttons');
+    assert.equal(photo.params.reply_markup.inline_keyboard[0][0].callback_data, `q:${row.id}:${row.callback_token}:opt:0`);
+  });
+
+  test('a caption never exceeds Telegram\'s 1024-character limit', async () => {
+    const [q] = frames(1);
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: [{ ...q, question: 'x'.repeat(3000) }] });
+    assert.ok(sendsOf('sendPhoto')[0].params.caption.length <= 1024);
+  });
+
+  test('a tap deletes the photo and sends the next frame at once', async () => {
+    const qs = frames(3);
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: qs });
+    const row = H.store.getOpenForSession('s:1');
+    const first = H.store.getById(row.id);
+    const firstMsg = JSON.parse(first.message_ids_json)[0];
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:1`));
+    const deletes = sendsOf('deleteMessage');
+    assert.deepEqual(deletes.map((d) => d.params.message_id), [firstMsg], 'the answered frame is deleted');
+    // The receipt goes on the caption first, so a failure before the next frame
+    // is up still has a visible card to annotate; the delete comes only after.
+    const order = H.tgCalls.map((c) => c.method);
+    const receiptAt = H.tgCalls.findIndex((c) => c.method === 'editMessageCaption' && c.params.message_id === firstMsg && c.params.caption === '✓ плохая стена');
+    assert.ok(receiptAt >= 0, 'receipt written to the caption');
+    assert.ok(receiptAt < order.lastIndexOf('sendPhoto'), 'before the next frame is sent');
+    assert.ok(order.lastIndexOf('sendPhoto') < order.indexOf('deleteMessage'), 'deleted only once the next frame is up');
+    const photos = sendsOf('sendPhoto');
+    assert.equal(photos.length, 2);
+    assert.equal(photos[1].params.photo.source, qs[1].photo, 'the next frame follows without an agent turn');
+    assert.equal(H.answers.length, 0, 'the agent is not answered until the set is done');
+  });
+
+  test('the last frame is deleted too and the answers array is unchanged', async () => {
+    const qs = frames(2);
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: qs });
+    const row = H.store.getOpenForSession('s:1');
+    const base = `q:${row.id}:${row.callback_token}`;
+    const m1 = JSON.parse(H.store.getById(row.id).message_ids_json)[0];
+    await H.h.handleQuestionCallback(cbCtx(`${base}:opt:0`));
+    const m2 = JSON.parse(H.store.getById(row.id).message_ids_json)[0];
+    await H.h.handleQuestionCallback(cbCtx(`${base}:opt:2`));
+    assert.notEqual(m1, m2);
+    assert.deepEqual(sendsOf('deleteMessage').map((d) => d.params.message_id), [m1, m2], 'each frame removed, in order');
+    assert.deepEqual(H.answers[0].result, { answers: [
+      { header: 'Frame 1', selected: ['принять'] },
+      { header: 'Frame 2', selected: ['плохая тень'] },
+    ] });
+  });
+
+  test('a failed next frame leaves the answered photo on screen with an interrupted notice', async () => {
+    const H2 = harness({ failSendAfter: 1 });   // the first frame goes out, the second does not
+    try {
+      const files = [1, 2].map((i) => {
+        const f = path.join(H2.photoDir, `f${i}.png`);
+        fs.writeFileSync(f, 'png');
+        return { header: `F${i}`, question: `ok ${i}?`, photo: f, options: VERDICTS };
+      });
+      await H2.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: files });
+      const row = H2.store.getOpenForSession('s:1');
+      const m1 = JSON.parse(H2.store.getById(row.id).message_ids_json)[0];
+      await H2.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`));
+      assert.deepEqual(H2.tgCalls.filter((c) => c.method === 'deleteMessage'), [], 'the answered photo stays');
+      const captions = H2.tgCalls.filter((c) => c.method === 'editMessageCaption' && c.params.message_id === m1);
+      assert.match(captions.at(-1).params.caption, /interrupted/i, 'its caption says the set was interrupted');
+      assert.equal(H2.answers[0].result.cancelled, true);
+    } finally { try { H2.db.close(); fs.rmSync(H2.dir, { recursive: true, force: true }); fs.rmSync(H2.photoDir, { recursive: true, force: true }); } catch {} }
+  });
+
+  test('a frame that cannot be deleted keeps a receipt on its caption instead', async () => {
+    // Telegram refuses the delete when the frame is older than 48 hours and
+    // the bot is not an admin allowed to delete messages.
+    const H2 = harness({ refuseDelete: true });
+    try {
+      const file = path.join(H2.photoDir, 'f.png');
+      fs.writeFileSync(file, 'png');
+      const tg0 = H2.tgCalls;
+      await H2.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1',
+        questions: [{ header: 'F', question: 'ok?', photo: file, options: VERDICTS }, { header: 'G', question: 'next?', options: VERDICTS }] });
+      const row = H2.store.getOpenForSession('s:1');
+      await H2.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`));
+      assert.ok(tg0.some((c) => c.method === 'editMessageCaption' && /✓ принять/.test(c.params.caption)),
+        'falls back to a caption receipt');
+    } finally { try { H2.db.close(); fs.rmSync(H2.dir, { recursive: true, force: true }); fs.rmSync(H2.photoDir, { recursive: true, force: true }); } catch {} }
+  });
+
+  test('"Type my own" on a photo frame edits the caption, not the text', async () => {
+    const [q] = frames(1);
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: [{ ...q, allowOther: true }] });
+    const row = H.store.getOpenForSession('s:1');
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:other`));
+    assert.ok(sendsOf('editMessageCaption').some((c) => /Send your answer/.test(c.params.caption)));
+    await H.h.tryConsumeAsAnswer({ sessionKey: 's:1', fromId: 7, text: 'перерисовать фон' });
+    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Frame 1', selected: [], other: 'перерисовать фон' }] });
+  });
+
+  test('a photo outside the allowed roots is refused before anything is sent', async () => {
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1',
+      questions: [{ question: 'ok?', photo: '/etc/hosts', options: VERDICTS }] });
+    assert.equal(H.tgCalls.length, 0, 'nothing reaches Telegram');
+    assert.equal(H.answers[0].result.cancelled, true);
+    assert.match(H.answers[0].result.error, /question 1 photo: path outside allowed roots/);
+    assert.equal(H.store.getOpenForSession('s:1'), undefined, 'no row left pending');
+  });
+
+  test('a text question is unchanged', async () => {
+    await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: [...SINGLE, ...SINGLE] });
+    const row = H.store.getOpenForSession('s:1');
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`));
+    assert.equal(sendsOf('sendPhoto').length, 0);
+    assert.equal(sendsOf('deleteMessage').length, 0, 'a text card is edited in place, never deleted');
+    assert.ok(H.edits().some((e) => e.params.text === '✓ Cloud API'));
+    assert.equal(sendsOf('sendMessage').length, 2);
+  });
+});
 
 describe('question handler — exact questions stay live-only', () => {
   let H;
