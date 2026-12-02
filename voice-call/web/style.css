@@ -9,8 +9,9 @@
   --warn: #f2a65a;
   /* Height the stage leaves for the rest, each in its own row: header,
      status line, task chip, at least three lines of captions and the call
-     buttons (about 300px), plus the safe areas added where it is used. */
-  --stage-reserve: 300px;
+     buttons with their labels (about 320px), plus the safe areas added
+     where it is used. */
+  --stage-reserve: 320px;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -144,30 +145,52 @@ body {
   margin-top: 12px;
   display: flex;
   justify-content: space-between;
-  align-items: center;
-  padding: 0 20px;
+  align-items: flex-start;
+  padding: 0 16px;
 }
-.btn {
+/* A control: a round button with its label under it. */
+.ctl {
+  flex: 0 0 auto;
+  width: 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.ctl .btn {
   width: 58px;
   height: 58px;
   border-radius: 50%;
   background: var(--chip);
   display: grid;
   place-items: center;
-  cursor: pointer;
-  border: 0;
-  color: var(--fg);
-  padding: 0;
 }
-.btn:disabled { opacity: .4; cursor: default; }
-.btn.end { background: var(--end); }
-.btn.muted { background: var(--fg); color: var(--bg); }
-.btn[aria-pressed="false"]#captions { color: var(--muted-fg); }
+.ctl .lbl { font-size: 11px; line-height: 13px; color: var(--muted-fg); white-space: nowrap; }
+.ctl:disabled { opacity: .4; cursor: default; }
+.ctl.end .btn { background: var(--end); }
+/* Mute or Pause on: a light button with its "on" icon. */
+.ctl.on .btn { background: var(--fg); color: var(--bg); }
+.ctl.on .lbl { color: var(--fg); }
+.ctl .ico-on, .ctl.on .ico-off { display: none; }
+.ctl.on .ico-on { display: block; }
+#captions[aria-pressed="false"] .btn { color: var(--muted-fg); }
 .btn svg { width: 24px; height: 24px; }
+/* Narrow phones (320–360px): five controls still fit on one line. */
+@media (max-width: 360px) {
+  .bar { padding: 0 8px; }
+  .ctl { width: 56px; }
+  .ctl .btn { width: 50px; height: 50px; }
+}
 /* Short screens (landscape): the header gives its room to the stage, so
    it, its status line and the chip stay above the buttons; the captions get
    what is left, if anything. */
 @media (max-height: 480px) {
-  :root { --stage-reserve: 190px; }
+  :root { --stage-reserve: 210px; }
   .head { display: none; }
 }

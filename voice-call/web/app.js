@@ -96,14 +96,15 @@
   const el = {
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
-    mute: $('mute'), captions: $('captions'), end: $('end'), openChat: $('openChat'),
+    mute: $('mute'), muteLabel: $('muteLabel'), pause: $('pause'), pauseLabel: $('pauseLabel'),
+    captions: $('captions'), end: $('end'), openChat: $('openChat'),
     head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'),
     progress: $('progress'), progressLabel: $('progressLabel'), progressTime: $('progressTime'),
   };
 
   const launch = L.parseLaunch(location.hash);
   const s = {
-    phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
+    phase: 'idle', mode: 'listening', muted: false, paused: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null, chatPath: null,
     // The call's engine, and on GPT-Live the tasks the service handed over
@@ -120,6 +121,9 @@
     attempt: 0,
   };
 
+  // The microphone is off while Mute or Pause is on.
+  const micOff = () => s.muted || s.paused;
+
   // The tasks running now: ElevenLabs' are the page's own (ask_agent is a
   // client tool), GPT-Live's come from the service's list.
   const openTasks = () => (s.engine === 'openai' ? s.serverTasks : [...s.pending.values()]);
@@ -127,17 +131,24 @@
   function render() {
     const tasks = openTasks();
     el.state.textContent = L.stateLabel({
-      phase: s.phase, mode: s.mode, muted: s.muted,
+      phase: s.phase, mode: s.mode, muted: s.muted, paused: s.paused,
       thinking: s.thinkingSince != null, pendingTasks: tasks.length,
-      // ElevenLabs' results wait on the page while muted; GPT-Live's in the service.
-      resultReady: s.resultReady || (s.muted && s.ready.length > 0),
+      // ElevenLabs' results wait on the page while paused; GPT-Live's in the service.
+      resultReady: s.resultReady || (s.paused && s.ready.length > 0),
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
     el.openChat.hidden = !s.chatPath;
     el.end.disabled = !(live || s.phase === 'connecting');
-    el.mute.classList.toggle('muted', s.muted);
+    el.mute.classList.toggle('on', s.muted);
     el.mute.setAttribute('aria-pressed', String(s.muted));
+    el.mute.setAttribute('aria-label', s.muted ? 'Unmute' : 'Mute');
+    el.muteLabel.textContent = s.muted ? 'Unmute' : 'Mute';
+    el.pause.disabled = !live;
+    el.pause.classList.toggle('on', s.paused);
+    el.pause.setAttribute('aria-pressed', String(s.paused));
+    el.pause.setAttribute('aria-label', s.paused ? 'Resume' : 'Pause');
+    el.pauseLabel.textContent = s.paused ? 'Resume' : 'Pause';
     el.orbButton.disabled = live || s.phase === 'connecting';
     el.task.hidden = tasks.length === 0;
     if (tasks.length === 1) el.taskText.textContent = tasks[0].label;
@@ -319,6 +330,7 @@
       // refusal from a marker at the next pause, like a result.
       notice(TASK_REFUSED);
       s.ready.push({ refused: L.refusalReason(e) });
+      render();
       return 'The task could not be handed over right now.';
     }
   }
@@ -356,7 +368,7 @@
     if (s.ready.length === 0 || !s.conversation) return;
     if (!L.canDeliver({
       connected: s.phase === 'live', mode: s.mode, thinkingSince: s.thinkingSince,
-      lastUserSoundAt: s.lastUserSoundAt, now, muted: s.muted,
+      lastUserSoundAt: s.lastUserSoundAt, now, paused: s.paused,
     })) return;
     const item = s.ready.shift();
     try {
@@ -470,7 +482,7 @@
         if (!s.callId) return;
         // `speaking`: the caller was heard at speech level since the last
         // heartbeat, so a silence end waits for the sentence to finish.
-        api('api/call/ping', { callId: s.callId, speaking: !s.muted && Date.now() - s.lastUserSoundAt < PING_MS }).catch((e) => {
+        api('api/call/ping', { callId: s.callId, speaking: !micOff() && Date.now() - s.lastUserSoundAt < PING_MS }).catch((e) => {
           // The talk service no longer has the call (it restarted, or ended
           // the call): every further turn would go unanswered.
           if (mine() && e && e.status === 404) finish(L.endedMessage(e), undefined, 'gone');
@@ -601,6 +613,7 @@
     s.thinkingSince = null;
     s.mode = 'listening';
     s.muted = false;
+    s.paused = false;
     s.emotion = null;
     s.phase = phase || 'ended';
     tg.confirmClose(false);
@@ -664,16 +677,31 @@
       if (playing && s.attempt === attempt) { s.audioBlocked = false; notice(''); }
     });
   });
+  // Two controls. Mute: the talker does not hear the caller; tasks,
+  // results and "still on it" lines go on. Pause: it neither hears nor
+  // speaks; results wait for resume. The microphone is off while either is
+  // on, and Pause wins the status line. The talk service hears of each: it
+  // mutes the session's input (GPT-Live), holds results while paused, and
+  // ends neither for its silence.
+  function applyMic() {
+    const off = micOff();
+    const attempt = s.attempt;
+    Promise.resolve(s.conversation.setMicMuted(off)).then(() => {
+      if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(off);
+    }).catch(() => {});
+  }
   el.mute.addEventListener('click', () => {
     if (!s.conversation) return;
     s.muted = !s.muted;
-    const attempt = s.attempt;
-    Promise.resolve(s.conversation.setMicMuted(s.muted)).then(() => {
-      if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(s.muted);
-    }).catch(() => {});
-    // The talk service mutes the session's input too, holds results until
-    // unmute, and does not end a muted call for its silence.
+    applyMic();
     if (s.callId) api('api/call/mute', { callId: s.callId, muted: s.muted }).catch(() => {});
+    render();
+  });
+  el.pause.addEventListener('click', () => {
+    if (!s.conversation) return;
+    s.paused = !s.paused;
+    applyMic();
+    if (s.callId) api('api/call/pause', { callId: s.callId, paused: s.paused }).catch(() => {});
     render();
   });
   el.captions.addEventListener('click', () => {
@@ -713,7 +741,7 @@
     lastFrameMs = nowMs;
     const now = Date.now();
     const { input, output } = levels();
-    const speech = !s.muted && L.isSpeech(input);
+    const speech = !micOff() && L.isSpeech(input);
     if (speech) s.lastUserSoundAt = now;
     if (s.phase === 'live' && s.mode === 'speaking') s.lastSpeakingAt = now;
     // "Thinking…" lasts until the talker's voice starts (onModeChange), the
@@ -724,7 +752,7 @@
     }
     // GPT-Live tells the page nothing between turns: the caller's voice
     // falling quiet after speech hands the turn to the talker.
-    if (s.engine === 'openai' && s.phase === 'live' && s.mode === 'listening' && !s.muted) {
+    if (s.engine === 'openai' && s.phase === 'live' && s.mode === 'listening' && !micOff()) {
       const turn = L.voiceTurn(s.voice, speech, now);
       s.voice = turn.track;
       if (turn.ended && s.thinkingSince == null) {
@@ -849,7 +877,7 @@
     const c = P.SIZE / 2;
     const live = s.phase === 'live';
     const speaking = live && s.mode === 'speaking';
-    const userTalking = live && s.mode === 'listening' && s.thinkingSince == null && !s.muted;
+    const userTalking = live && s.mode === 'listening' && s.thinkingSince == null && !micOff();
     const working = live && openTasks().length > 0;
     const target = speaking ? Math.min(1, output * 1.6) : userTalking ? Math.min(1, input * 1.6) : 0;
     personaLevel = lerp(personaLevel, target, 0.2);

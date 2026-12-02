@@ -116,9 +116,10 @@
    * connected, the talker is listening (not speaking, not about to answer
    * the user), and the user has been quiet for QUIET_MS.
    */
-  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now, muted = false }) {
-    // Muted, a result waits for unmute: the caller asked for quiet.
-    if (!connected || mode !== 'listening' || muted) return false;
+  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now, paused = false }) {
+    // Paused, a result waits for resume: the caller asked for quiet. Muted
+    // only stops the talker hearing, so a result is still said.
+    if (!connected || mode !== 'listening' || paused) return false;
     if (thinkingSince != null && now - thinkingSince < THINKING_TIMEOUT_MS) return false;
     return now - lastUserSoundAt >= QUIET_MS;
   }
@@ -367,10 +368,12 @@
   }
 
   /** The status line under the orb. */
-  function stateLabel({ phase, mode, thinking, muted, pendingTasks, resultReady = false }) {
+  function stateLabel({ phase, mode, thinking, muted, paused = false, pendingTasks, resultReady = false }) {
     if (phase === 'idle') return 'Tap to talk';
     if (phase === 'connecting') return 'Connecting…';
     if (phase === 'ended') return 'Call ended · tap to call again';
+    // Pause wins over everything live: the talker hears and says nothing.
+    if (paused) return resultReady ? 'Paused · result ready' : 'Paused';
     // A result is held: by mute until unmute, or by GPT-Live's standby until
     // the caller's voice wakes it.
     if (resultReady && mode !== 'speaking') return muted ? 'Muted · result ready' : 'Result ready — say something';
