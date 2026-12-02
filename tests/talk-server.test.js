@@ -140,6 +140,13 @@ describe('POST /api/call/start', () => {
     assert.equal(res.headers.get('set-cookie'), null);
   });
 
+  // Ivan, 2026-12-02: the call screen's chat button opens the call's chat.
+  test('the call\'s chat link reaches the page when the daemon gives one', async (t) => {
+    const h = await harness(t, { validateCall: () => ({ callId: CALL_ID, chatLabel: 'Team · Ads', callerName: 'Ivan', context: '', superseded: [], chatLink: 'https://t.me/c/3369922517/24' }) });
+    const res = await h.start();
+    assert.equal(res.body.chatLink, 'https://t.me/c/3369922517/24');
+  });
+
   test('a refused call mints no ElevenLabs token, and the page gets a coarse reason', async (t) => {
     const cases = [
       ['VOICE_CALL_TOKEN_EXPIRED', 403, 'expired'],
@@ -350,6 +357,21 @@ describe('real tasks through the daemon', () => {
     await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' });
     assert.deepEqual((await h.post('/api/call/tasks', { callId: CALL_ID }).then(h.json)).body.tasks, [{ taskId: 't2' }]);
     assert.equal((await h.post('/api/call/tasks', { callId: 'OtherCallIdOtherCallId' })).status, 404);
+  });
+
+  // Ivan's call on 0.71.0: queued tasks read as lost. The service keeps
+  // each pending task's phase and place in the queue, for the talker's task
+  // list and its "still on it" lines.
+  test('a pending task\'s phase and queue position are kept and passed on', async (t) => {
+    let state = { state: 'pending', phase: 'queued', position: 2, progress: { label: 'Waiting to start', elapsedS: 5 } };
+    const h = await harness(t, { stub: false, daemon: { taskStatus: () => state } });
+    await h.start();
+    await h.post('/api/task', { callId: CALL_ID, task: 'orders' });
+    const body = (await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body;
+    assert.deepEqual([body.state, body.phase, body.position], ['pending', 'queued', 2]);
+    state = { state: 'pending', phase: 'running' };
+    const running = (await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body;
+    assert.deepEqual([running.phase, running.position], ['running', undefined]);
   });
 
   test('a pending task whose status nobody polls, or the daemon keeps refusing, does not hold a silent call open', async (t) => {

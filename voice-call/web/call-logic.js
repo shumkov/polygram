@@ -53,6 +53,32 @@
     return platform === 'ios' || platform === 'android' || platform === 'android_x';
   }
 
+  /**
+   * The call's chat as a t.me path for Telegram's web_app_open_tg_link (what
+   * openTelegramLink posts): a bot chat or a supergroup topic; null for
+   * anything else.
+   */
+  const CHAT_LINK = /^https:\/\/t\.me(\/(?:[A-Za-z0-9_]{5,32}|c\/\d{1,20}\/\d{1,12}))$/;
+  function chatLinkPath(url) {
+    const m = typeof url === 'string' ? CHAT_LINK.exec(url) : null;
+    return m ? m[1] : null;
+  }
+
+  /**
+   * What opening the chat does to a live call. Telegram keeps the Mini App
+   * open (openTelegramLink, Bot API 7.0+) but the chat covers it, and its
+   * docs promise nothing about the microphone of a minimized Mini App: on a
+   * phone the call ends first, as when the page is hidden; on Desktop, a
+   * panel whose microphone keeps working, it goes on.
+   */
+  function openChatPlan(platform) {
+    return endsWhenHidden(platform) ? 'end-call' : 'keep-call';
+  }
+  const OPEN_CHAT_NOTICE = Object.freeze({
+    'end-call': 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.',
+    'keep-call': 'The chat is open in Telegram. The call goes on.',
+  });
+
   /** Caption text without result markers; '' when nothing is left to show. */
   function captionText(text) {
     return String(text || '').replace(MARKER, '').replace(/\s+/g, ' ').trim();
@@ -90,8 +116,9 @@
    * connected, the talker is listening (not speaking, not about to answer
    * the user), and the user has been quiet for QUIET_MS.
    */
-  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now }) {
-    if (!connected || mode !== 'listening') return false;
+  function canDeliver({ connected, mode, thinkingSince, lastUserSoundAt, now, muted = false }) {
+    // Muted, a result waits for unmute: the caller asked for quiet.
+    if (!connected || mode !== 'listening' || muted) return false;
     if (thinkingSince != null && now - thinkingSince < THINKING_TIMEOUT_MS) return false;
     return now - lastUserSoundAt >= QUIET_MS;
   }
@@ -344,8 +371,9 @@
     if (phase === 'idle') return 'Tap to talk';
     if (phase === 'connecting') return 'Connecting…';
     if (phase === 'ended') return 'Call ended · tap to call again';
-    // GPT-Live paused for silence: the caller's voice wakes it to speak.
-    if (resultReady && mode !== 'speaking') return 'Result ready — say something';
+    // A result is held: by mute until unmute, or by GPT-Live's standby until
+    // the caller's voice wakes it.
+    if (resultReady && mode !== 'speaking') return muted ? 'Muted · result ready' : 'Result ready — say something';
     let base;
     if (mode === 'speaking') base = 'Speaking';
     else if (thinking) base = 'Thinking…';
@@ -354,7 +382,7 @@
   }
 
   return {
-    parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
+    parseLaunch, endsWhenHidden, chatLinkPath, openChatPlan, OPEN_CHAT_NOTICE, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, endedMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,

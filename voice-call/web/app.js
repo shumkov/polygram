@@ -96,7 +96,7 @@
   const el = {
     chat: $('chat'), orbButton: $('orbButton'), canvas: $('orb'), state: $('state'),
     task: $('task'), taskText: $('taskText'), caps: $('caps'), notice: $('notice'),
-    mute: $('mute'), captions: $('captions'), end: $('end'),
+    mute: $('mute'), captions: $('captions'), end: $('end'), openChat: $('openChat'),
     head: $('head'), avatar: $('avatar'), name: $('name'), sticker: $('sticker'),
     progress: $('progress'), progressLabel: $('progressLabel'), progressTime: $('progressTime'),
   };
@@ -105,7 +105,7 @@
   const s = {
     phase: 'idle', mode: 'listening', muted: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
-    pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
+    pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null, chatPath: null,
     // The call's engine, and on GPT-Live the tasks the service handed over
     // (the page polls their list) and the caller's voice turn tracker.
     engine: null, serverTasks: [], resultReady: false, tasksTimer: null, voice: null, micRelay: null,
@@ -128,10 +128,13 @@
     const tasks = openTasks();
     el.state.textContent = L.stateLabel({
       phase: s.phase, mode: s.mode, muted: s.muted,
-      thinking: s.thinkingSince != null, pendingTasks: tasks.length, resultReady: s.resultReady,
+      thinking: s.thinkingSince != null, pendingTasks: tasks.length,
+      // ElevenLabs' results wait on the page while muted; GPT-Live's in the service.
+      resultReady: s.resultReady || (s.muted && s.ready.length > 0),
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
+    el.openChat.hidden = !s.chatPath;
     el.end.disabled = !(live || s.phase === 'connecting');
     el.mute.classList.toggle('muted', s.muted);
     el.mute.setAttribute('aria-pressed', String(s.muted));
@@ -353,7 +356,7 @@
     if (s.ready.length === 0 || !s.conversation) return;
     if (!L.canDeliver({
       connected: s.phase === 'live', mode: s.mode, thinkingSince: s.thinkingSince,
-      lastUserSoundAt: s.lastUserSoundAt, now,
+      lastUserSoundAt: s.lastUserSoundAt, now, muted: s.muted,
     })) return;
     const item = s.ready.shift();
     try {
@@ -434,6 +437,8 @@
     }
     s.callId = started.callId;
     if (started.chatLabel) el.chat.textContent = started.chatLabel;
+    // The call's chat, for the chat button (it stays after the call ends).
+    s.chatPath = L.chatLinkPath(started.chatLink);
     // The page holds a microphone stream of its own until the session has
     // started: a refusal is told apart from a session failure, and WebKit
     // lets a page that is capturing play sound.
@@ -624,11 +629,27 @@
   const cameBack = () => { if (s.hiddenTimer) { clearTimeout(s.hiddenTimer); s.hiddenTimer = null; } };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftApp('hidden'); else cameBack(); });
   window.addEventListener('pagehide', () => endCall('pagehide'));
-  // Telegram's "deactivated" (the Mini App minimized inside Telegram) is
-  // not leaving: the app stays in the foreground with its microphone.
+  // A Mini App minimized inside Telegram, or another tab selected, reaches
+  // the page as visibility_changed false (Telegram's Mini App protocol; its
+  // telegram-web-app.js turns that into "deactivated", which native clients
+  // never send themselves). On a phone that ends the call like leaving
+  // Telegram: Telegram's docs promise nothing about the microphone of a
+  // minimized Mini App.
   tg.onEvent((type, data) => {
     if (type !== 'visibility_changed' || !data) return;
     if (data.is_visible === false) leftApp('hidden'); else if (data.is_visible === true) cameBack();
+  });
+
+  // The chat button opens the call's chat in Telegram to read the answers.
+  // On a phone the call ends first (L.openChatPlan) and the screen says so.
+  el.openChat.addEventListener('click', () => {
+    if (!s.chatPath) return;
+    if (s.phase === 'live' || s.phase === 'connecting') {
+      const plan = L.openChatPlan(launch.platform);
+      if (plan === 'end-call') endCall('open-chat');
+      notice(L.OPEN_CHAT_NOTICE[plan]);
+    }
+    tg.postEvent('web_app_open_tg_link', { path_full: s.chatPath });
   });
 
   el.orbButton.addEventListener('click', () => startCall());
@@ -650,6 +671,9 @@
     Promise.resolve(s.conversation.setMicMuted(s.muted)).then(() => {
       if (s.attempt === attempt && s.micRelay) s.micRelay.setMuted(s.muted);
     }).catch(() => {});
+    // The talk service mutes the session's input too, holds results until
+    // unmute, and does not end a muted call for its silence.
+    if (s.callId) api('api/call/mute', { callId: s.callId, muted: s.muted }).catch(() => {});
     render();
   });
   el.captions.addEventListener('click', () => {

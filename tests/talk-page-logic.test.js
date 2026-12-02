@@ -65,6 +65,8 @@ describe('captions and results', () => {
     assert.equal(L.canDeliver({ ...base, thinkingSince: now - 1000 }), false);
     // A talker that chose not to answer does not block results forever.
     assert.equal(L.canDeliver({ ...base, thinkingSince: now - L.THINKING_TIMEOUT_MS }), true);
+    // Ivan, 2026-12-02: a result that arrives while muted waits for unmute.
+    assert.equal(L.canDeliver({ ...base, muted: true }), false);
   });
 
   test('state line: idle, connecting, live modes, tasks, ended', () => {
@@ -78,6 +80,8 @@ describe('captions and results', () => {
     // A result waits for the caller's voice to wake a paused session.
     assert.equal(L.stateLabel({ ...live, resultReady: true }), 'Result ready — say something');
     assert.equal(L.stateLabel({ ...live, resultReady: true, mode: 'speaking' }), 'Speaking');
+    // Muted, a result is held until unmute (Ivan, 2026-12-02).
+    assert.equal(L.stateLabel({ ...live, muted: true, resultReady: true }), 'Muted · result ready');
     assert.equal(L.stateLabel({ ...live, phase: 'ended' }), 'Call ended · tap to call again');
   });
 
@@ -412,5 +416,27 @@ describe('page files', () => {
     assert.equal(L.endedMessage({ status: 404, reason: 'silence', minutes: 'ten' }), 'The call has ended.');
     assert.match(app, /clientTools: \{ ask_agent: askAgent, show_emotion: showEmotion, name_speaker: \(\) => 'Noted\.' \}/);
     assert.match(app, /connectionType: 'webrtc'/);
+  });
+});
+
+// Ivan, 2026-12-02: a button on the call screen opens the call's chat to
+// read the answers. Telegram's openTelegramLink keeps the Mini App open
+// (Bot API 7.0+), but nothing in Telegram's docs says the microphone keeps
+// working while the Mini App is minimized: on a phone the call ends when
+// the chat opens (as when the page is hidden), on Desktop it goes on.
+describe('the chat button', () => {
+  test('only a t.me link to a bot chat or a supergroup topic becomes a path to open', () => {
+    assert.equal(L.chatLinkPath('https://t.me/c/3369922517/24'), '/c/3369922517/24');
+    assert.equal(L.chatLinkPath('https://t.me/shumobot'), '/shumobot');
+    for (const bad of ['https://evil.example/c/1/2', 'https://t.me/c/1/2?start=x', 'https://t.me/+abc', 'tg://resolve', '', null, 7]) {
+      assert.equal(L.chatLinkPath(bad), null, String(bad));
+    }
+  });
+
+  test('on a phone opening the chat ends the call, on Desktop the call goes on, and the screen says which', () => {
+    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.openChatPlan(platform), 'end-call', platform);
+    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', 'unknown']) assert.equal(L.openChatPlan(platform), 'keep-call', platform);
+    assert.equal(L.OPEN_CHAT_NOTICE['end-call'], 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.');
+    assert.equal(L.OPEN_CHAT_NOTICE['keep-call'], 'The chat is open in Telegram. The call goes on.');
   });
 });

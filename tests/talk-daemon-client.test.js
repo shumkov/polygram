@@ -57,6 +57,23 @@ describe('talk daemon client', () => {
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
   });
 
+  // Ivan, 2026-12-02: the call screen's chat button. Only a t.me link to a
+  // bot chat or a supergroup topic passes; anything else is dropped.
+  test('the call\'s chat link passes only as a t.me link to a bot chat or a supergroup topic', async (t) => {
+    const options = fixture(t);
+    let link = null;
+    await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'L', callerName: 'I', context: '', superseded: [], chatLink: link }));
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    for (const good of ['https://t.me/shumobot', 'https://t.me/c/3369922517/24']) {
+      link = good;
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).chatLink, good);
+    }
+    for (const bad of ['https://evil.example/c/1/2', 'http://t.me/shumobot', 'https://t.me/c/1/2?x=y', 'https://t.me/+invite', 'javascript:alert(1)', 7, null]) {
+      link = bad;
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).chatLink, undefined, String(bad));
+    }
+  });
+
   // The talker speaks for the place; a daemon from before places sends
   // none, and its calls were all in private chats.
   // The daemon has recorded the call (and used its link) by the time the
@@ -202,6 +219,31 @@ describe('talk daemon client', () => {
     ]) {
       progress = bad;
       assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending' }, JSON.stringify(bad));
+    }
+  });
+
+  // Ivan's call on 0.71.0: queued tasks read as lost. A pending task says
+  // whether it runs or waits, and where in its session's queue.
+  test('a pending task\'s phase and queue position pass only in their known shapes', async (t) => {
+    const options = fixture(t);
+    let reply = null;
+    await startDaemon(t, options, () => ({}), {
+      submit: () => ({ taskId: 't1' }),
+      status: () => reply,
+      end: () => ({}),
+    });
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    const callId = 'AbCdEfGhIjKlMnOpQrStUv';
+    const waiting = { label: 'Waiting to start', elapsedS: 3 };
+    reply = { state: 'pending', phase: 'queued', position: 3, progress: waiting };
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending', phase: 'queued', position: 3, progress: waiting });
+    reply = { state: 'pending', phase: 'running', position: 2 };
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending', phase: 'running' }, 'a running task has no place in the queue');
+    for (const [phase, position] of [['queued', 0], ['queued', 1.5], ['queued', 1001], ['queued', '2'], ['later', 2]]) {
+      reply = { state: 'pending', phase, position };
+      const got = await client.taskStatus({ callId, taskId: 't1' });
+      assert.equal(got.position, undefined, JSON.stringify(reply));
+      if (phase !== 'queued') assert.equal(got.phase, undefined);
     }
   });
 
