@@ -181,7 +181,7 @@ describe('handing a meeting to the talk service', () => {
 describe('calendar invitations', () => {
   test('a starter\'s event is theirs: their DM, chat mode, tasks on', (t) => {
     const f = fixture(t);
-    const out = f.meet.requestFromCalendar({ eventKey: 'evt1@2026-12-03T09:00', link: LINK, organizerEmail: 'ivan@UMI.store' });
+    const out = f.meet.requestFromCalendar({ eventKey: 'evt1@2026-12-03T09:00', link: LINK, organizerEmail: 'ivan@UMI.store', verified: true });
     assert.equal(out.starter, true);
     const [row] = f.rows();
     assert.equal(row.chat_id, IVAN_DM);
@@ -189,6 +189,22 @@ describe('calendar invitations', () => {
     assert.equal(row.mode, 'chat');
     assert.equal(row.tasks_allowed, 1);
     assert.equal(row.mode_locked, 0);
+  });
+
+  test('a starter named as organizer of an unverified invitation gets no starter rights', (t) => {
+    const f = fixture(t);
+    const out = f.meet.requestFromCalendar({ eventKey: 'evt-spoof', link: LINK, organizerEmail: 'ivan@umi.store' });
+    assert.equal(out.starter, false);
+    const [row] = f.rows();
+    assert.equal(row.tasks_allowed, 0);
+    assert.equal(row.mode, 'listen');
+  });
+
+  test('a calendar join is announced in its home place', async (t) => {
+    const f = fixture(t);
+    f.meet.requestFromCalendar({ eventKey: 'evt-line', link: LINK, organizerEmail: 'partner@example.com' });
+    await new Promise((r) => setImmediate(r));
+    assert.match(f.lines.at(-1).params.text, /joining abc-defg-hij from its calendar.*listen-only.*\/meet stop/);
   });
 
   test('anyone else\'s event goes to the calendar home, listen-only, no tasks, mode locked', (t) => {
@@ -206,8 +222,8 @@ describe('calendar invitations', () => {
 
   test('one event is joined once; a bad link or a missing home is refused', (t) => {
     const f = fixture(t);
-    f.meet.requestFromCalendar({ eventKey: 'evt3', link: LINK, organizerEmail: 'dina@umi.store' });
-    assert.deepEqual(f.meet.requestFromCalendar({ eventKey: 'evt3', link: LINK, organizerEmail: 'dina@umi.store' }), { requestId: null, duplicate: true, starter: true });
+    f.meet.requestFromCalendar({ eventKey: 'evt3', link: LINK, organizerEmail: 'dina@umi.store', verified: true });
+    assert.deepEqual(f.meet.requestFromCalendar({ eventKey: 'evt3', link: LINK, organizerEmail: 'dina@umi.store', verified: true }), { requestId: null, duplicate: true, starter: true });
     assert.equal(f.rows().length, 1);
     refusedWith(() => f.meet.requestFromCalendar({ eventKey: 'evt4', link: 'https://zoom.us/j/1' }), 'MEET_BAD_REQUEST');
     const g = fixture(t, { cfg: config({ meetBot: { starters: [{ telegramId: IVAN, email: 'ivan@umi.store' }] } }) });
@@ -228,6 +244,9 @@ describe('a meeting\'s tasks', () => {
     const [job] = f.jobs;
     assert.equal(job.payload.voiceCall.meet, true);
     assert.equal(job.payload.voiceCall.confirmedByVoice, undefined);
+    assert.match(job.task, /^\[Google Meet task 1\]/);
+    assert.match(job.task, /not who asked/);
+    assert.doesNotMatch(job.task, /the way a typed message is carried/);
   });
 
   test('the header names the starter with via="meet"; the send point gets a job\'s powers', async (t) => {
@@ -302,12 +321,71 @@ describe('IPC', () => {
   test('meet_poll, meet_claim, meet_update, meet_mode and meet_request reach the service', async (t) => {
     const f = fixture(t);
     const handlers = createIpcHandlers({ voiceCalls: f.service, botName: 'shumabit', logger: { log() {}, error() {}, warn() {} } });
-    await handlers.meet_request({ op: 'meet_request', eventKey: 'evt9', link: LINK, organizerEmail: 'ivan@umi.store' });
+    await handlers.meet_request({ op: 'meet_request', eventKey: 'evt9', link: LINK, organizerEmail: 'ivan@umi.store', verified: true });
     const polled = await handlers.meet_poll({ op: 'meet_poll' });
     assert.equal(polled.requests.length, 1);
     const claimedNow = await handlers.meet_claim({ op: 'meet_claim', requestId: polled.requests[0].requestId });
     assert.match(claimedNow.callId, /^[A-Za-z0-9_-]{22}$/);
     assert.deepEqual(await handlers.meet_mode({ op: 'meet_mode', callId: claimedNow.callId, mode: 'talk' }), { stored: true });
     assert.deepEqual(await handlers.meet_update({ op: 'meet_update', callId: claimedNow.callId, botId: '3f6c1c4e-8a52-4f53-9a1e-2b7d3c9e0a11' }), { recorded: true });
+  });
+});
+
+describe('requests that wait too long', () => {
+  test('a request not claimed within ten minutes never starts, and says so', async (t) => {
+    const f = fixture(t);
+    f.command(`/meet ${LINK}`);
+    const { requestId } = f.meet.poll().requests[0];
+    f.setNow(NOW + 11 * 60_000);
+    refusedWith(() => f.meet.claim({ requestId }), 'MEET_EXPIRED');
+    const [row] = f.rows();
+    assert.equal(row.status, 'ended');
+    assert.equal(row.end_reason, 'not-started');
+    await new Promise((r) => setImmediate(r));
+    assert.match(f.lines.at(-1).params.text, /waited too long/);
+  });
+
+  test('poll ends stale requests and meetings left open for hours; unclaimed time costs no minutes', (t) => {
+    const f = fixture(t);
+    f.command(`/meet ${LINK}`);
+    f.setNow(NOW + 11 * 60_000);
+    assert.deepEqual(f.meet.poll().requests, []);
+    f.command('/meet https://meet.google.com/xyz-abcd-efg');
+    const { requestId } = f.meet.poll().requests[0];
+    f.meet.claim({ requestId });
+    f.setNow(NOW + 3 * 60 * 60_000);
+    assert.deepEqual(f.meet.poll().active, []);
+    assert.equal(f.rows().at(-1).end_reason, 'expired');
+  });
+});
+
+describe('the /meet command in a chat', () => {
+  const { createSlashCommands } = require('../lib/handlers/slash-commands');
+  function dispatcher(f) {
+    const replies = [];
+    const dispatch = createSlashCommands({ config: config(), voiceCalls: f.service, logger: { error() {}, log() {} } });
+    const send = (text, extra = {}) => dispatch({
+      text, chatId: extra.chatId || IVAN_DM, threadIdStr: null, cmdUser: 'Ivan', cmdUserId: IVAN, label: 't',
+      sendReply: async (r) => replies.push(r), ...extra,
+    });
+    return { send, replies };
+  }
+
+  test('a replayed /meet joins nothing; a stale one asks to send it again; a fresh one joins', async (t) => {
+    const f = fixture(t);
+    const d = dispatcher(f);
+    assert.equal(await d.send(`/meet ${LINK}`, { cmdIsReplay: true }), true);
+    assert.equal(f.rows().length, 0);
+    assert.equal(await d.send(`/meet ${LINK}`, { cmdSentAt: Math.floor(Date.now() / 1000) - 600 }), true);
+    assert.match(d.replies.at(-1), /too old/);
+    assert.equal(f.rows().length, 0);
+    assert.equal(await d.send(`/meet ${LINK}`, { cmdSentAt: Math.floor(Date.now() / 1000) }), true);
+    assert.equal(f.rows().length, 1);
+  });
+
+  test('where no chat or topic has meet, /meet is plain text for the agent', async (t) => {
+    const f = fixture(t);
+    const d = dispatcher(f);
+    assert.equal(await d.send(`/meet ${LINK}`, { chatId: TALK_ONLY }), false);
   });
 });
