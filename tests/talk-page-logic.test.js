@@ -23,9 +23,13 @@ describe('Mini App launch parameters', () => {
     assert.equal(out.platform, 'ios');
   });
 
-  test('only a phone ends the call when Telegram goes to the background', () => {
-    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.endsWhenHidden(platform), true, platform);
-    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', '']) assert.equal(L.endsWhenHidden(platform), false, platform);
+  // Ivan, 2026-12-02: an experiment on phones. Hiding or minimizing the
+  // Mini App no longer ends the call there: it goes on while the page lives
+  // (the service ends it when the heartbeat stops). Desktop and the web
+  // clients keep their five-minute hidden end.
+  test('a hidden page: a phone keeps the call (the experiment), Desktop ends it after five minutes', () => {
+    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.hiddenPolicy(platform), 'keep', platform);
+    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', '']) assert.equal(L.hiddenPolicy(platform), 'timer', platform);
   });
 
   test('without start_param in initData there is no token: the daemon would refuse the call', () => {
@@ -444,10 +448,11 @@ describe('the chat button', () => {
     }
   });
 
-  test('on a phone opening the chat ends the call, on Desktop the call goes on, and the screen says which', () => {
-    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.openChatPlan(platform), 'end-call', platform);
-    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', 'unknown']) assert.equal(L.openChatPlan(platform), 'keep-call', platform);
-    assert.equal(L.OPEN_CHAT_NOTICE['end-call'], 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.');
-    assert.equal(L.OPEN_CHAT_NOTICE['keep-call'], 'The chat is open in Telegram. The call goes on.');
+  // Ivan, 2026-12-02: the button only on Desktop and the web clients, where
+  // the call goes on; on a phone he minimizes the Mini App himself.
+  test('the chat button is offered on Desktop and the web clients, not on a phone', () => {
+    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.showsChatButton(platform), false, platform);
+    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', 'unknown', '']) assert.equal(L.showsChatButton(platform), true, platform);
+    assert.equal(L.OPEN_CHAT_NOTICE, 'The chat is open in Telegram. The call goes on.');
   });
 });

@@ -40,17 +40,22 @@
     return { initData, startToken, platform: (hashParams.get('tgWebAppPlatform') || '').toLowerCase() };
   }
 
+  const isPhone = (platform) => platform === 'ios' || platform === 'android' || platform === 'android_x';
+
   /**
-   * Whether leaving Telegram (the page hidden, Telegram's visibility_changed)
-   * ends the call on this platform. On a phone the system
-   * takes the microphone from an app in the background, so the call is
-   * over. On Desktop and the web clients the Mini App is a panel whose
-   * focus and visibility change with screenshots and window switches while
-   * the microphone keeps working: there only End or a closing WebView ends
-   * it. An unknown platform counts as Desktop.
+   * What a hidden page (the page's visibility, or Telegram's
+   * visibility_changed for a Mini App minimized or in another tab) does to
+   * a live call. Desktop and the web clients ('timer'): the Mini App is a
+   * panel whose focus and visibility change with screenshots and window
+   * switches while the microphone keeps working, so only five minutes
+   * hidden end it. Phones ('keep', an experiment, Ivan 2026-12-02): the
+   * call goes on while the page lives, so a caller can minimize the Mini
+   * App to read the chat; the talk service ends it when the heartbeat stops
+   * (the system suspended the page) or for silence, and logs what kept
+   * working while hidden. An unknown platform counts as Desktop.
    */
-  function endsWhenHidden(platform) {
-    return platform === 'ios' || platform === 'android' || platform === 'android_x';
+  function hiddenPolicy(platform) {
+    return isPhone(platform) ? 'keep' : 'timer';
   }
 
   /**
@@ -65,19 +70,15 @@
   }
 
   /**
-   * What opening the chat does to a live call. Telegram keeps the Mini App
-   * open (openTelegramLink, Bot API 7.0+) but the chat covers it, and its
-   * docs promise nothing about the microphone of a minimized Mini App: on a
-   * phone the call ends first, as when the page is hidden; on Desktop, a
-   * panel whose microphone keeps working, it goes on.
+   * Whether the call screen offers its chat button: on Desktop and the web
+   * clients, where the chat opens beside a call that goes on
+   * (openTelegramLink keeps the Mini App open, Bot API 7.0+). On a phone the
+   * caller minimizes the Mini App to the bar instead.
    */
-  function openChatPlan(platform) {
-    return endsWhenHidden(platform) ? 'end-call' : 'keep-call';
+  function showsChatButton(platform) {
+    return !isPhone(platform);
   }
-  const OPEN_CHAT_NOTICE = Object.freeze({
-    'end-call': 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.',
-    'keep-call': 'The chat is open in Telegram. The call goes on.',
-  });
+  const OPEN_CHAT_NOTICE = 'The chat is open in Telegram. The call goes on.';
 
   /** Caption text without result markers; '' when nothing is left to show. */
   function captionText(text) {
@@ -385,7 +386,7 @@
   }
 
   return {
-    parseLaunch, endsWhenHidden, chatLinkPath, openChatPlan, OPEN_CHAT_NOTICE, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
+    parseLaunch, hiddenPolicy, chatLinkPath, showsChatButton, OPEN_CHAT_NOTICE, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, endedMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,

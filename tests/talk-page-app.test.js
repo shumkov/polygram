@@ -521,24 +521,32 @@ describe('voice call page: what ends a call', () => {
     assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'pagehide' }]);
   });
 
-  test('on a phone, leaving Telegram ends the call: the microphone goes with it', async () => {
-    for (const [platform, leave, trigger] of [
-      ['ios', (p) => p.hide(), 'hidden'],
-      ['android', (p) => p.telegram('visibility_changed', { is_visible: false }), 'hidden'],
-    ]) {
+  // Ivan, 2026-12-02: an experiment on phones. Minimizing the Mini App
+  // inside Telegram, or the page going hidden, no longer ends the call:
+  // it goes on while the page lives, and the talk service ends it when
+  // the heartbeat stops. Each change is reported (counts only) so the
+  // logs show whether the microphone keeps working behind the chat.
+  test('on a phone a hidden or minimized page keeps the call and reports each change', async () => {
+    for (const platform of ['ios', 'android']) {
       const page = opened(platform);
       await settle();
-      leave(page);
+      page.telegram('visibility_changed', { is_visible: false });
+      page.hide();
+      page.runTimers();
       await settle();
-      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger }], platform);
+      assert.deepEqual(page.ends(), [], platform);
+      assert.equal(page.el('state').textContent, 'Listening', platform);
+      assert.ok(!page.timerDelays().includes(5 * 60_000), 'no hidden timer on a phone');
+      page.show();
+      page.telegram('visibility_changed', { is_visible: true });
+      await settle();
+      assert.deepEqual(page.requests.filter((r) => r.url === 'api/call/visibility').map((r) => r.body), [
+        { callId: 'call-1', hidden: true, source: 'telegram', platform },
+        { callId: 'call-1', hidden: true, source: 'page', platform },
+        { callId: 'call-1', hidden: false, source: 'page', platform },
+        { callId: 'call-1', hidden: false, source: 'telegram', platform },
+      ], platform);
     }
-    // A Mini App minimized inside Telegram (deactivated) keeps the app in
-    // the foreground and the microphone: the call goes on.
-    const minimized = opened('ios');
-    await settle();
-    minimized.telegram('deactivated', {});
-    await settle();
-    assert.deepEqual(minimized.ends(), []);
   });
 
   test('a lost session or a call the service dropped ends with its reason', async () => {
@@ -1089,9 +1097,8 @@ describe('voice call page: the heartbeat says whether the caller is speaking', (
 
 // Ivan, 2026-12-02: a button on the call screen opens the call's chat to
 // read the answers there (Telegram's web_app_open_tg_link, as
-// openTelegramLink posts it). On Desktop the call goes on; on a phone it
-// ends first, since nothing in Telegram's docs says the microphone keeps
-// working behind the chat.
+// openTelegramLink posts it), on Desktop and the web clients, where the
+// call goes on.
 describe('voice call page: the chat button', () => {
   const LINK = 'https://t.me/c/3369922517/24';
   const withLink = (platform, link = LINK) => openPage({
@@ -1118,20 +1125,11 @@ describe('voice call page: the chat button', () => {
     assert.equal(page.el('notice').textContent, 'The chat is open in Telegram. The call goes on.');
   });
 
-  test('on a phone the call ends first, then the chat opens, and the screen says why', async () => {
+  test('on a phone there is no chat button: Ivan minimizes the Mini App himself', async () => {
     for (const platform of ['ios', 'android']) {
       const page = withLink(platform);
       await settle();
-      page.el('openChat').click();
-      await settle();
-      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'open-chat' }], platform);
-      assert.deepEqual(opened(page), [{ path_full: '/c/3369922517/24' }], platform);
-      assert.equal(page.el('notice').textContent, 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.');
-      // After the call the button still opens the chat, with nothing to end.
-      page.el('openChat').click();
-      await settle();
-      assert.equal(opened(page).length, 2);
-      assert.equal(page.ends().length, 1);
+      assert.equal(page.el('openChat').hidden, true, platform);
     }
   });
 });
