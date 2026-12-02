@@ -198,6 +198,14 @@ describe('voice-call/agent.json', () => {
     assert.match(prompt, /A new request after a result is new work: hand it over/);
   });
 
+  // Ivan, 2026-12-02: "there is no dialogue". The result note carries the
+  // task's whole answer; a question about it is answered from the note.
+  test('a question about a delivered result is answered from its note, not handed over', () => {
+    const prompt = cc.agent.prompt.prompt;
+    assert.match(prompt, /and questions about a result already delivered in this call \(what it says, an item or a detail of it\), from that result's note as it stands: never hand those over, and never say to look in the chat when the answer is in the note\./);
+    assert.match(prompt, /Hand a delivered result's subject over again only for new data, an action, or when the caller asks to refresh or recheck it\./);
+  });
+
   test('the talker reads back an outward-facing, paid or destructive request and hands it over only after a clear yes', () => {
     const prompt = cc.agent.prompt.prompt;
     assert.match(prompt, /outward-facing \(a message to a customer or partner, publishing\), paid or destructive/);
