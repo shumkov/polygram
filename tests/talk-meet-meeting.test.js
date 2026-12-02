@@ -32,6 +32,11 @@ describe('names', () => {
     for (const text of ['Шумабит, сколько у нас денег?', 'шумаби́т скажи', 'Hey Shumabit what is the plan', 'ну что скажешь, ШУМАБИТ?', 'шумабита спроси']) {
       assert.ok(findName(text), text);
     }
+    // GPT-Live's transcript splits the name (seen in the phase-0 probe, 2026-12-02).
+    for (const text of ['Шума бит говорит со мной', 'Shuma bit, are you there?']) {
+      assert.ok(findName(text), text);
+    }
+    assert.deepEqual(matchCommand('Шума бит, только слушай'), { command: 'mode', mode: 'listen' });
     for (const text of ['шумный бит', 'shumabitcoin price', 'Шум и бит', 'ivan said hi']) {
       assert.equal(findName(text), null, text);
     }
