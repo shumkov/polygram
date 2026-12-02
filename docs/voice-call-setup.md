@@ -731,9 +731,16 @@ covers `/talk/meet/…` and `/talk/api/meet/…`: no Caddy change.
        { "telegramId": 68861949, "email": "<Ivan's umi.store address>" },
        { "telegramId": 451328391, "email": "<Dina's umi.store address>" }
      ],
-     "calendarHome": { "chatId": 68861949 }
+     "calendarHome": { "chatId": 68861949 },
+     "createAs": { "keyFile": "/run/shumabit-secrets/shumabit-gog-key.json", "user": "shumabit@umi.store" }
    }
    ```
+
+   `createAs` lets `/meet` alone create a meeting as `shumabit@umi.store`:
+   the key of the service account with domain-wide delegation (its client
+   needs `https://www.googleapis.com/auth/meetings.space.created`, and its
+   project the Google Meet REST API), as the daemon user's own 0600 regular
+   file, not a link. Without it, `/meet` alone asks for a link.
 
    and `"meet": true` on the places a meeting may be started from (Ivan's
    and Dina's DMs first). `meet` is read from a chat or topic only, like

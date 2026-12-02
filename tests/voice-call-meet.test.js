@@ -54,7 +54,7 @@ function config(overrides = {}) {
   };
 }
 
-function fixture(t, { cfg = config(), getRole = () => null } = {}) {
+function fixture(t, { cfg = config(), getRole = () => null, createMeetSpace = null } = {}) {
   const { db, dbPath } = freshDb('voice-call-meet');
   const jobs = [];
   const lines = [];
@@ -67,6 +67,7 @@ function fixture(t, { cfg = config(), getRole = () => null } = {}) {
     tg: async (_bot, method, params) => { lines.push({ method, params }); return {}; },
     bot: {},
     getRole,
+    ...(createMeetSpace ? { createMeetSpace } : {}),
     now: () => clock,
   });
   t.after(() => cleanupDb(dbPath, db));
@@ -84,7 +85,7 @@ describe('/meet parsing', () => {
     assert.deepEqual(parseMeetCommand(`/meet ${LINK}?authuser=1 talk`), { action: 'start', link: LINK, mode: 'talk' });
     assert.deepEqual(parseMeetCommand('/meet stop'), { action: 'stop' });
     assert.deepEqual(parseMeetCommand('/meet listen'), { action: 'mode', mode: 'listen' });
-    assert.deepEqual(parseMeetCommand('/meet'), { action: 'usage' });
+    assert.deepEqual(parseMeetCommand('/meet'), { action: 'create', mode: 'chat' }, 'no link: create a meeting');
     assert.deepEqual(parseMeetCommand('/meet https://evil.example/abc-defg-hij'), { action: 'usage' });
     assert.deepEqual(parseMeetCommand(`/meet@shumabitbot ${LINK}`, 'shumabitbot').action, 'start');
     assert.equal(parseMeetCommand(`/meet@otherbot ${LINK}`, 'shumabitbot'), null);
@@ -424,5 +425,52 @@ describe('after "leave"', () => {
     assert.deepEqual(f.meet.poll(), { requests: [], active: [], stops: [] });
     assert.equal(f.meet.requestFromCalendar({ eventKey: 'evt-left', link: LINK, organizerEmail: 'ivan@umi.store', verified: true }).duplicate, true);
     assert.deepEqual(f.meet.poll().requests, [], 'only a new /meet brings it back');
+  });
+});
+
+describe('/meet with no link creates a meeting (Ivan, 2026-12-02)', () => {
+  const CREATED = 'https://meet.google.com/abc-mnop-xyz';
+  const spaces = () => {
+    const made = [];
+    return { made, create: async () => { made.push(1); return { link: CREATED, code: 'abc-mnop-xyz' }; } };
+  };
+
+  test('a starter\'s /meet creates one meeting, posts its link and sends the bot as for a given link', async (t) => {
+    const s = spaces();
+    const f = fixture(t, { createMeetSpace: (opts) => s.create(opts) });
+    const reply = await f.command('/meet');
+    assert.equal(s.made.length, 1);
+    assert.match(reply, new RegExp(`Meeting: ${CREATED.replace(/[.]/g, '\\.')}`));
+    assert.match(reply, /admit it/);
+    const [row] = f.rows();
+    assert.equal(row.meet_url, CREATED);
+    assert.equal(row.mode, 'chat');
+    assert.equal(row.chat_id, IVAN_DM);
+    assert.deepEqual(f.meet.poll().requests.map((r) => r.link), [CREATED]);
+  });
+
+  test('nobody else makes a meeting; a place without meet takes none; refusals come before any meeting is made', async (t) => {
+    const s = spaces();
+    const f = fixture(t, { createMeetSpace: (opts) => s.create(opts) });
+    await assert.rejects(Promise.resolve().then(() => f.command('/meet', { userId: GUEST })), (err) => err.code === 'MEET_NOT_STARTER');
+    await assert.rejects(Promise.resolve().then(() => f.command('/meet', { chatId: TALK_ONLY })), (err) => err.code === 'VOICE_CALL_NOT_ENABLED');
+    assert.equal(s.made.length, 0);
+    assert.deepEqual(f.rows(), []);
+  });
+
+  test('without the setting it asks for a link; a failed create leaves no request', async (t) => {
+    const f = fixture(t);
+    await assert.rejects(Promise.resolve().then(() => f.command('/meet')), (err) => err.code === 'MEET_NOT_CONFIGURED' && /link/.test(err.message));
+    const g = fixture(t, { createMeetSpace: async () => { throw Object.assign(new Error('Google refused: unauthorized_client'), { code: 'MEET_SPACE_REFUSED' }); } });
+    await assert.rejects(Promise.resolve().then(() => g.command('/meet')), (err) => err.code === 'MEET_SPACE_REFUSED' && /Could not create a Google Meet/.test(err.message));
+    assert.deepEqual(g.rows(), []);
+  });
+
+  test('the setting builds the creator from meetBot.createAs', async (t) => {
+    const { meetSpacesFromConfig } = require('../lib/voice-call/meet-space');
+    assert.equal(meetSpacesFromConfig({}), null);
+    const made = meetSpacesFromConfig({ createAs: { keyFile: '/run/secrets/sa.json', user: 'shumabit@umi.store' } });
+    assert.equal(typeof made.create, 'function');
+    assert.throws(() => meetSpacesFromConfig({ createAs: { keyFile: '/run/secrets/sa.json', user: 'not an email' } }), (err) => err.code === 'MEET_NOT_CONFIGURED');
   });
 });

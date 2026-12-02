@@ -708,19 +708,19 @@ itself; "Shumabit, leave"; the end line and the notes.
    marked phase 2, with all three modes. The code for calendar auto-join
    ships but stays off in the first deploy (no calendar token); it moves to
    1b.
-1b. **`/meet` without a link, and calendar auto-join** (next, after the
-   phase-1 deploy test; below).
+1b. **`/meet` without a link** (built after the phase-1 deploy test;
+   below). Calendar auto-join stays for later.
 2. **Roles and more:** role targets and parallel tasks (section 8), role
    names as address, meetings over 60 minutes.
 3. **Cheaper transport:** Attendee or a Playwright bot on the VPS running
    the same page.
 
-## Next: `/meet` without a link, and calendar auto-join
+## `/meet` without a link (and calendar auto-join, later)
 
 Ivan (2026-12-02): `/meet` with no link creates a Google Meet, posts its
-link in the chat and sends the bot into it. It comes together with calendar
-auto-join, because both act as `shumabit@umi.store` in Google. Neither is
-built before the phase-1 deploy test.
+link in the chat and sends the bot into it. Built with the delegated
+service account below; calendar auto-join, which needs the same Google
+access, stays for later.
 
 **Google access we already have** (checked 2026-12-02, read-only, no
 secret printed):
@@ -730,8 +730,10 @@ secret printed):
   refreshes and holds `calendar` (full), `drive` and `gmail.*`. No Meet scope.
 - The service account with domain-wide delegation that acts as
   `shumabit@umi.store` (project `axial-yen-467206-u7`, used by Shumabit's
-  Google Docs scripts) is delegated `documents`, `drive` and `calendar`.
-  `meetings.space.created` is refused (`unauthorized_client`).
+  Google Docs scripts) is delegated `documents`, `drive` and `calendar`;
+  `meetings.space.created` was refused (`unauthorized_client`) until Ivan
+  added it on 2026-12-02 (a token mint with it now succeeds), together with
+  the Google Meet REST API in that project.
 
 Calendar auto-join therefore needs no new consent: either credential reads
 the bot's calendar, and `scripts/meet-calendar-auth.js` with its own OAuth
@@ -752,14 +754,22 @@ Meet REST API enabled in the credential's project.
   REST API enabled in project 329901912577. The new refresh token replaces
   the stored one; a password change or revocation ends it.
 
-**The flow.** `/meet [mode]` without a link → the daemon checks the starter
-and the place as for a link → the talk service creates a space
-(`spaces.create`, `config.accessType` below, `entryPointAccess: ALL`) owned
-by `shumabit@umi.store` → posts "Meeting: <meetingUri>. Shumabit is
-joining." in the starter's chat → claims and sends the bot as for a given
-link. A request creates at most one space: its id is stored with the
-request before the bot is sent, so a retry reuses it. A failed create posts
-one line and sends no bot.
+**The flow** (`lib/voice-call/meet-space.js`, `meet.js`). `/meet` alone
+(chat mode) → the daemon checks the starter, the place, the caps and the
+voice settings as for a link, so every refusal comes before a meeting is
+made → it creates a space as `shumabit@umi.store`: a JWT for that user with
+only `meetings.space.created`, signed with the service account's key
+(`meetBot.createAs: { keyFile, user }`; the key file must be the daemon
+user's private regular file), exchanged for a token cached until a minute
+before expiry, then `spaces.create` with `accessType: TRUSTED` and
+`entryPointAccess: ALL` → it records the request with that link exactly as
+for a given link, and the reply posts "Meeting: <link>" → the talk service
+claims it and sends the bot. The daemon creates the space, not the talk
+service: the daemon already answers the command and writes the request, so
+the link needs no second hand-over. A `/meet` is never replayed (the
+command handler drops replays), so one command makes at most one space;
+a failed create replies with Google's reason (codes only) and records
+nothing.
 
 **Access type** (Meet REST `SpaceConfig.accessType`):
 
@@ -770,20 +780,18 @@ one line and sends no bot.
   knocks.
 - `RESTRICTED`: only invitees join without knocking.
 
-The bot joins signed out, so under `TRUSTED` or `RESTRICTED` it knocks, and
-the space's owner is not in the meeting to admit it: it waits in the lobby
-until someone in the meeting admits it (phase 0's flow). For the bot
-to be in the room before anyone arrives the space must be `OPEN`. That
-means anyone who gets the link walks in without knocking. The link goes
-only to the starter's chat, the bot pins its disclosure, and anyone can send
-it away; Ivan decides between `OPEN` (bot waits inside) and `TRUSTED` (bot
-waits in the lobby, outsiders knock). The Workspace's Meet safety settings
-may forbid `OPEN` for the organization; check before building.
+Ivan chose `TRUSTED` (2026-12-02): umi.store members join directly;
+everyone else knocks, the signed-out bot included, and a person admits it
+as in phase 0. The bot waits in the lobby until then; Recall bills that
+waiting time, and its waiting-room timeout is 600 s.
 
-**Tests:** no link from a non-starter or an unflagged place is refused as
-now; one space per request across retries; the link is posted only in the
-starter's place; the bot is sent to the created space; a missing scope or a
-failed create gives one line and no bot.
+**Tests:** the JWT's claims and signature, the token exchange and its
+cache, the space's TRUSTED config and returned link; the key file refused
+as a link, group-readable or malformed; Google's refusals keep their codes
+and never a key or token; `/meet` alone from a starter makes one space,
+records its link and posts it; a non-starter or an unflagged place is
+refused before any space is made; no setting asks for a link; a failed
+create records nothing.
 
 ## Stage 2 (deferred hardening, not architectural)
 
