@@ -47,7 +47,7 @@ function baseConfig(keyFile) {
   };
 }
 
-function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }), start = false, getChatMember = null } = {}) {
+function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }), start = false, getChatMember = null, hasBackgroundWork } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-call-tasks-'));
   const keyFile = path.join(dir, 'voice-call.key');
   const config = baseConfig(keyFile);
@@ -60,7 +60,7 @@ function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }
   const service = createVoiceCallService({
     config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot', getChatMember,
     getJobs: () => jobs, now: () => clock, logEvent: (kind, detail) => events.push({ kind, detail }),
-    logger: { warn() {}, error() {}, log() {} },
+    logger: { warn() {}, error() {}, log() {} }, hasBackgroundWork,
   });
   const sent = [];
   jobs = createExternalJobService({
@@ -404,8 +404,8 @@ describe('progress', () => {
 });
 
 describe('result capture', () => {
-  async function runTask(t, dispatch, { chatId = DM, threadId = null } = {}) {
-    const f = fixture(t, { dispatch, start: true });
+  async function runTask(t, dispatch, { chatId = DM, threadId = null, hasBackgroundWork } = {}) {
+    const f = fixture(t, { dispatch, start: true, hasBackgroundWork });
     const callId = f.open(chatId, threadId);
     f.service.submit({ callId, taskId: 't1', task: 'orders' });
     await f.tick();
@@ -470,6 +470,31 @@ describe('result capture', () => {
     }, { chatId: PRIVATE_CLI });
     assert.deepEqual(reported, [true, false, false, false]);
     assert.deepEqual(status, { state: 'done', result: 'Twelve orders this week, two unpaid.' });
+  });
+
+  // Review of the head-turn capture: a background shell or subagent an
+  // earlier turn left running does not stop the job, which starts once
+  // Claude stops streaming. When that work finishes, the CLI folds its
+  // notification into the job's turn, and Claude's reply about it names no
+  // turn: the head-turn fallback would read it out in the call. A task
+  // admitted while its session has background work is mixed: nothing is
+  // read out, the answer stays in the chat.
+  test('Claude CLI: a task admitted while earlier background work runs is mixed; without it the head-turn reply is spoken', async (t) => {
+    const asked = [];
+    const targets = [];
+    const run = (busy) => runTask(t, async (job, hooks, service) => {
+      targets.push(job.target.sessionKey);
+      hooks.onSend?.();
+      hooks.onTurnId('turn-job');
+      service.onFinalReplyDelivered({ sessionKey: PRIVATE_CLI, turnId: null, requestId: job.requestId, text: 'The backup finished: 3 GB copied.' });
+      return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'x', channelsAcknowledged: true };
+    }, { chatId: PRIVATE_CLI, hasBackgroundWork: (sessionKey) => { asked.push(sessionKey); return busy; } });
+    const busy = await run(true);
+    assert.deepEqual(busy.status, { state: 'done', result: '' });
+    assert.ok(busy.f.events.some((e) => e.kind === 'voice-call-task-settled' && e.detail.reason === 'mixed'));
+    assert.deepEqual(asked, targets.slice(0, 1), 'asked at admission, for the task\'s own session');
+    const idle = await run(false);
+    assert.deepEqual(idle.status, { state: 'done', result: 'The backup finished: 3 GB copied.' });
   });
 
   // Ivan, 2026-12-02: "there is no dialogue". The talker answers follow-ups

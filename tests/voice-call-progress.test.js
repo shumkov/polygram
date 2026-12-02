@@ -60,6 +60,9 @@ test('progress is the label and the whole seconds since the turn or the hand-ove
 test('the final-reply hook passes the session head turn\'s request id to the voice call service', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'polygram.js'), 'utf8');
   assert.match(src, /voiceCallService\?\.onFinalReplyDelivered\(\{ \.\.\.info, requestId: headRequestIdOf\(pm\?\.get\(info\.sessionKey\)\) \}\)/);
+  // A task admitted while earlier background work runs is mixed: the
+  // service asks the session's process.
+  assert.match(src, /hasBackgroundWork: \(sessionKey\) => pm\?\.get\(sessionKey\)\?\.hasActiveBackgroundWork\?\.\(\) === true,/);
 });
 
 test('the daemon feeds progress from the reactions\' own events, wired before pm copies the callbacks', () => {
