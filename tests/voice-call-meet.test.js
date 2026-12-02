@@ -389,3 +389,15 @@ describe('the /meet command in a chat', () => {
     assert.equal(await d.send(`/meet ${LINK}`, { chatId: TALK_ONLY }), false);
   });
 });
+
+describe('after "leave"', () => {
+  test('a meeting the bot was asked to leave is not joined again by itself', async (t) => {
+    const f = fixture(t);
+    f.meet.requestFromCalendar({ eventKey: 'evt-left', link: LINK, organizerEmail: 'ivan@umi.store', verified: true });
+    const { callId } = f.meet.claim({ requestId: f.meet.poll().requests[0].requestId });
+    await f.service.end({ callId, transcript: '', reason: 'asked-to-leave' });
+    assert.deepEqual(f.meet.poll(), { requests: [], active: [], stops: [] });
+    assert.equal(f.meet.requestFromCalendar({ eventKey: 'evt-left', link: LINK, organizerEmail: 'ivan@umi.store', verified: true }).duplicate, true);
+    assert.deepEqual(f.meet.poll().requests, [], 'only a new /meet brings it back');
+  });
+});

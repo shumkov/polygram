@@ -78,6 +78,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
   });
 
   const daemonCalls = { claim: [], update: [], mode: [], end: [], submit: [] };
+  let taskState = { state: 'pending' };
   let pollAnswer = { requests: [{ requestId: REQ, link: 'https://meet.google.com/abc-defg-hij' }], active: [], stops: [] };
   const daemon = {
     meetPoll: async () => pollAnswer,
@@ -93,7 +94,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
     meetUpdate: async (input) => { daemonCalls.update.push(input); return { recorded: true }; },
     meetMode: async (input) => { daemonCalls.mode.push(input); return { stored: true }; },
     submitTask: async (input) => { daemonCalls.submit.push(input); return { taskId: input.taskId }; },
-    taskStatus: async () => ({ state: 'pending' }),
+    taskStatus: async () => taskState,
     endCall: async (input) => { daemonCalls.end.push(input); return { duplicate: false, jobSubmitted: true }; },
   };
   const recallCalls = { create: [], leave: [], chat: [] };
@@ -123,7 +124,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
     const res = await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  return { base, post, daemonCalls, recallCalls, sessions, sideband, shutdown, setPoll: (a) => { pollAnswer = a; } };
+  return { base, post, daemonCalls, recallCalls, sessions, sideband, shutdown, setPoll: (a) => { pollAnswer = a; }, setTask: (x) => { taskState = x; } };
 }
 
 const event = (name, inner) => JSON.stringify({ event: name, data: { data: inner, bot: { id: BOT_ID, metadata: {} } } });
@@ -272,4 +273,28 @@ test('the bot\'s own chat lines coming back under another name are not questions
   await h.post(hook, echo, signed(echo));
   await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(h.daemonCalls.submit, []);
+});
+
+test('ask_agent from an addressed turn reaches the daemon labelled with the asker; its result goes to the Meet chat', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.recallCalls.create.length === 1);
+  const bot = h.recallCalls.create[0];
+  const { pageKey } = (await h.post('/api/meet/token', { token: bot.pageUrl.split('#')[1] })).body;
+  await h.post('/api/meet/connect', { pageKey, sdp: OFFER });
+  await waitFor(() => h.sideband.connections.length === 1);
+  const hook = `/meet/events/${bot.eventsUrl.split('/').pop()}`;
+  const speech = event('participant_events.speech_on', { participant: { id: 7, name: 'Dina Shumkova' }, data: null });
+  await h.post(hook, speech, signed(speech));
+  const conn = h.sideband.connections[0];
+  conn.send({ type: 'session.input_transcript.delta', event_id: 'in_1', delta: 'Шума бит, что у Опса в плане на декабрь?', start_ms: 0, end_ms: 1500 });
+  await waitFor(() => conn.messages.length > 0);
+  conn.send({ type: 'response.event', event_id: 'ev_1', delegation_id: 'd1',
+    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c1', name: 'ask_agent', arguments: JSON.stringify({ task: 'Что у Опса в плане на декабрь?' }) } } });
+  await waitFor(() => h.daemonCalls.submit.length === 1);
+  assert.equal(h.daemonCalls.submit[0].callId, CALL_ID);
+  assert.equal(h.daemonCalls.submit[0].task, 'Dina Shumkova: Что у Опса в плане на декабрь?');
+  assert.equal(h.daemonCalls.submit[0].confirmedByVoice, undefined);
+  await waitFor(() => conn.messages.some((m) => m.type === 'response.item.create' && /started/.test(m.item.output)));
+  h.setTask({ state: 'done', result: 'В декабре: запуск зимней коллекции и инвентаризация.' });
+  await waitFor(() => h.recallCalls.chat.some((c) => /зимней коллекции/.test(c.text) && /Telegram/.test(c.text)), 8000);
 });
