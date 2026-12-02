@@ -374,6 +374,31 @@ describe('real tasks through the daemon', () => {
     assert.deepEqual([running.phase, running.position], ['running', undefined]);
   });
 
+  // Ivan, 2026-12-02: an experiment on phones. A minimized Mini App keeps
+  // its call while the page lives; the service logs each visibility change
+  // and what kept working while hidden (heartbeats, relayed audio chunks;
+  // counts only), to read after a real test.
+  test('a hidden page is logged with what kept working while it was hidden, counts only', async (t) => {
+    const h = await harness(t, { stub: false });
+    await h.start();
+    const vis = (body) => h.post('/api/call/visibility', { callId: CALL_ID, platform: 'ios', ...body });
+    assert.equal((await vis({ hidden: true, source: 'telegram' })).status, 200);
+    assert.equal((await vis({ hidden: true, source: 'page' })).status, 200);
+    await h.post('/api/call/ping', { callId: CALL_ID });
+    await h.post('/api/call/ping', { callId: CALL_ID });
+    const pcm = Buffer.alloc(320).toString('base64');
+    assert.equal((await h.post('/api/call/audio', { callId: CALL_ID, rate: 16000, pcm, talkerSpeaking: false })).status, 200);
+    assert.equal((await vis({ hidden: false, source: 'page' })).status, 200);
+    assert.ok(!h.logs.some((l) => /call was hidden/.test(l)), 'still hidden by Telegram');
+    assert.equal((await vis({ hidden: false, source: 'telegram' })).status, 200);
+    assert.ok(h.logs.some((l) => /^\[talk\] call visibility ref=\S+ hidden=1 source=telegram platform=ios$/.test(l)), h.logs.join('\n'));
+    assert.ok(h.logs.some((l) => /^\[talk\] call was hidden ref=\S+ s=\d+ pings=2 audio=1 platform=ios$/.test(l)), h.logs.join('\n'));
+    for (const bad of [{ hidden: 'x', source: 'page' }, { hidden: true, source: 'other' }, { hidden: true, source: 'page', platform: 'Bad Platform' }]) {
+      assert.equal((await vis(bad)).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await h.post('/api/call/visibility', { callId: 'OtherCallIdOtherCallId', hidden: true, source: 'page', platform: 'ios' })).status, 404);
+  });
+
   test('a pending task whose status nobody polls, or the daemon keeps refusing, does not hold a silent call open', async (t) => {
     // The call ends after its silence unless a task is pending. The page gives
     // a task up when its poll fails; the service's copy stays pending, so only
