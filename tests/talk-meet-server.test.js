@@ -1,0 +1,187 @@
+'use strict';
+
+// A Google Meet bot through the real talk server, with a fake daemon, a fake
+// Recall and a fake GPT-Live. What must hold: a requested meeting is claimed
+// once and its bot is sent with our page (single-use token in the fragment,
+// never the callId); the page's token works once; its GPT-Live session is a
+// meeting session; the bot's name heard on the sideband arms the gate; only
+// signed webhooks are read; "Shumabit, leave" in the chat ends the meeting,
+// the bot leaves and the transcript goes to the daemon.
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const { createTalkServer } = require('../lib/talk/server');
+const { createOpenAIEngine } = require('../lib/talk/openai-engine');
+const { startFakeWsServer } = require('./_helpers/fake-ws-server');
+
+const CALL_ID = 'MeEtCaLlIdMeEtCaLlId01';
+const REQ = 'req_abcdefghijklmnop';
+const BOT_ID = '3f6c1c4e-8a52-4f53-9a1e-2b7d3c9e0a11';
+const KEY = 'sk-test-0123456789abcdefghijklmnop';
+const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+const ANSWER = 'v=0\r\no=- 3 4 IN IP4 0.0.0.0\r\ns=-\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+const SECRET_BYTES = crypto.randomBytes(24);
+const SECRET = `whsec_${SECRET_BYTES.toString('base64')}`;
+
+const waitFor = async (check, ms = 4000) => {
+  const until = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > until) throw new Error('timed out');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+};
+
+function signed(body) {
+  const id = `msg_${crypto.randomBytes(4).toString('hex')}`;
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = crypto.createHmac('sha256', SECRET_BYTES).update(`${id}.${ts}.${body}`).digest('base64');
+  return { 'webhook-id': id, 'webhook-timestamp': ts, 'webhook-signature': `v1,${sig}` };
+}
+
+async function harness(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-meet-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const keyFile = path.join(dir, 'openai.key');
+  fs.writeFileSync(keyFile, `${KEY}\n`, { mode: 0o600 });
+  const secretFile = path.join(dir, 'recall-webhook.secret');
+  fs.writeFileSync(secretFile, `${SECRET}\n`, { mode: 0o600 });
+  const web = path.join(dir, 'web');
+  fs.mkdirSync(web);
+  fs.writeFileSync(path.join(web, 'index.html'), '<!doctype html><title>call</title>');
+  fs.writeFileSync(path.join(web, 'meet-bot.html'), '<!doctype html><title>meet</title>');
+
+  const sessions = [];
+  const sideband = await startFakeWsServer((conn) => {
+    conn.onMessage((msg) => {
+      if (msg.type === 'session.close') conn.send({ type: 'session.closed', event_id: `c_${Date.now()}`, reason: 'close_requested', usage: { seconds: 5 } });
+    });
+  });
+  t.after(() => sideband.close());
+  const fetchImpl = async (url, init) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/v1/live/sessions') {
+      sessions.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ session: { id: 'live_1' }, transport: { type: 'webrtc', sdp: ANSWER } }), { status: 201 });
+    }
+    return new Response(null, { status: 200 });
+  };
+  const openai = createOpenAIEngine({
+    keyFile, prompts: require('../voice-call/openai-live.json'), meetPrompts: require('../voice-call/meet-live.json'),
+    stateDir: path.join(dir, 'state', 'openai-sessions'), fetchImpl,
+    sidebandBase: sideband.url('').replace(/\/$/, ''), apiBase: 'https://api.openai.test', logger: { log() {}, error() {} },
+    timing: { closeWaitMs: 300, reattachDelaysMs: [20], closeRetryDelaysMs: [20] },
+  });
+
+  const daemonCalls = { claim: [], update: [], mode: [], end: [], submit: [] };
+  let pollAnswer = { requests: [{ requestId: REQ, link: 'https://meet.google.com/abc-defg-hij' }], active: [], stops: [] };
+  const daemon = {
+    meetPoll: async () => pollAnswer,
+    meetClaim: async ({ requestId }) => {
+      daemonCalls.claim.push(requestId);
+      pollAnswer = { requests: [], active: [{ requestId: REQ, mode: 'chat' }], stops: [] };
+      return {
+        callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode: 'chat', modeLocked: false, tasksAllowed: true,
+        chatLabel: 'Ivan DM', callerName: 'Ivan', place: { kind: 'private', label: 'Ivan DM', role: null },
+        silenceEndS: 600, maxDurationS: 3600, engine: 'openai', openai: { voice: 'cinder', idleTimeoutS: 30 },
+      };
+    },
+    meetUpdate: async (input) => { daemonCalls.update.push(input); return { recorded: true }; },
+    meetMode: async (input) => { daemonCalls.mode.push(input); return { stored: true }; },
+    submitTask: async (input) => { daemonCalls.submit.push(input); return { taskId: input.taskId }; },
+    taskStatus: async () => ({ state: 'pending' }),
+    endCall: async (input) => { daemonCalls.end.push(input); return { duplicate: false, jobSubmitted: true }; },
+  };
+  const recallCalls = { create: [], leave: [], chat: [] };
+  const recall = {
+    createBot: async (args) => { recallCalls.create.push(args); return { botId: BOT_ID }; },
+    leave: async (botId) => { recallCalls.leave.push(botId); },
+    sendChat: async (botId, text, opts) => { recallCalls.chat.push({ text, opts }); },
+    status: async () => ({ state: 'in-call', code: 'in_call_recording', subCode: null }),
+  };
+  const { server, shutdown } = createTalkServer({
+    staticDir: web, daemon, minter: { mint: async () => 'x' }, openai,
+    stateDir: path.join(dir, 'state'),
+    meet: { recall, publicBase: 'https://chat.umi.store/talk', webhookSecretFile: secretFile, pollMs: 20, statusMs: { joining: 30, inCall: 1000 } },
+    logger: { log() {}, error() {} },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await shutdown(500).catch(() => {}); await new Promise((resolve) => server.close(resolve)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = async (p, body, headers = {}) => {
+    const raw = typeof body === 'string' ? body : JSON.stringify(body);
+    const res = await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  return { base, post, daemonCalls, recallCalls, sessions, sideband, setPoll: (a) => { pollAnswer = a; } };
+}
+
+const event = (name, inner) => JSON.stringify({ event: name, data: { data: inner, bot: { id: BOT_ID, metadata: {} } } });
+
+test('a meeting from request to "Shumabit, leave"', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.recallCalls.create.length === 1);
+  assert.deepEqual(h.daemonCalls.claim, [REQ]);
+  const [bot] = h.recallCalls.create;
+  assert.equal(bot.meetingUrl, 'https://meet.google.com/abc-defg-hij');
+  assert.equal(bot.botName, 'Shumabit (AI)');
+  assert.match(bot.pageUrl, /^https:\/\/chat\.umi\.store\/talk\/meet\/bot\/#[A-Za-z0-9_-]{32}$/);
+  assert.ok(!bot.pageUrl.includes(CALL_ID) && !bot.eventsUrl.includes(CALL_ID), 'the callId never leaves the service');
+  await waitFor(() => h.daemonCalls.update.length === 1);
+  assert.deepEqual(h.daemonCalls.update[0], { callId: CALL_ID, botId: BOT_ID });
+
+  // The page and its token, once.
+  const page = await fetch(`${h.base}/meet/bot/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /meet/);
+  const token = bot.pageUrl.split('#')[1];
+  const traded = await h.post('/api/meet/token', { token });
+  assert.equal(traded.status, 200);
+  assert.equal((await h.post('/api/meet/token', { token })).status, 404);
+  const { pageKey } = traded.body;
+
+  // A meeting session: meeting prompts, no topic history, ask_agent only, the call's voice.
+  const connected = await h.post('/api/meet/connect', { pageKey, sdp: OFFER });
+  assert.deepEqual(connected.body, { answer: ANSWER });
+  const [session] = h.sessions;
+  assert.match(session.session.instructions, /## This meeting/);
+  assert.deepEqual(session.session.input, []);
+  assert.deepEqual(session.session.delegation.responses.tools.map((x) => x.name), ['ask_agent']);
+  assert.equal(session.session.audio.output.voice, 'cinder');
+  await waitFor(() => h.sideband.connections.length === 1);
+
+  // The bot's name heard by GPT-Live arms the gate.
+  h.sideband.connections[0].send({ type: 'session.input_transcript.delta', event_id: 'in_1', delta: 'Шумабит, сколько у нас денег?', start_ms: 0, end_ms: 900 });
+  const next = await h.post('/api/meet/next', { pageKey });
+  assert.deepEqual(next.body, { commands: ['arm'] });
+
+  // Webhooks: unsigned refused; a signed speaker change becomes a note to GPT-Live.
+  const speech = event('participant_events.speech_on', { participant: { id: 7, name: 'Dina' }, data: null });
+  const unsigned = await fetch(`${h.base}/meet/events/${bot.eventsUrl.split('/').pop()}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: speech });
+  assert.equal(unsigned.status, 401);
+  const hook = `/meet/events/${bot.eventsUrl.split('/').pop()}`;
+  assert.equal((await h.post(hook, speech, signed(speech))).status, 200);
+  await waitFor(() => h.sideband.connections[0].messages.some((m) => m.type === 'session.thinking.append' && /Dina/.test(m.content)));
+
+  // The disclosure is posted and pinned once the bot is in the call.
+  await waitFor(() => h.recallCalls.chat.some((c) => c.opts?.pin === true));
+
+  // "Shumabit, leave" in the Meet chat: the bot leaves, the call ends.
+  const leave = event('participant_events.chat_message', { participant: { id: 9, name: 'Guest' }, data: { text: 'Шумабит, выйди', to: 'everyone' } });
+  assert.equal((await h.post(hook, leave, signed(leave))).status, 200);
+  await waitFor(() => h.recallCalls.leave.includes(BOT_ID));
+  await waitFor(() => h.daemonCalls.end.some((e) => e.callId === CALL_ID && e.reason === 'asked-to-leave'));
+  assert.equal((await h.post('/api/meet/next', { pageKey })).status, 410);
+});
+
+test('/meet stop from Telegram ends a running meeting', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.daemonCalls.update.length === 1);
+  h.setPoll({ requests: [], active: [], stops: [{ requestId: REQ, botId: BOT_ID }] });
+  await waitFor(() => h.daemonCalls.end.some((e) => e.reason === 'stopped'));
+  assert.ok(h.recallCalls.leave.includes(BOT_ID));
+});
