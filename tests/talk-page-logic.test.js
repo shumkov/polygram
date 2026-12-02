@@ -456,3 +456,37 @@ describe('the chat button', () => {
     assert.equal(L.OPEN_CHAT_NOTICE, 'The chat is open in Telegram. The call goes on.');
   });
 });
+
+// Ivan (0.72.x, GPT-Live): he could not interrupt the talker; it kept
+// talking over him. The page decides a barge-in from his voice while the
+// talker's audio plays: speech above the barge-in level (higher than
+// plain speech, so the talker's own echo does not trip it) held for
+// BARGE_IN_MS. Then the talker's audio is muted until it goes quiet, or
+// BARGE_IN_MAX_MS at most.
+describe('barge-in', () => {
+  const loud = L.BARGE_IN_LEVEL + 0.02;
+  test('the caller speaking over the talker for BARGE_IN_MS is a barge-in, once', () => {
+    let track = null;
+    const at = (now, input, botSpeaking = true) => { const out = L.bargeIn(track, { botSpeaking, input, now }); track = out.track; return out.fire; };
+    assert.equal(at(1000, loud), false);
+    assert.equal(at(1000 + L.BARGE_IN_MS - 50, loud), false);
+    assert.equal(at(1000 + L.BARGE_IN_MS, loud), true);
+    assert.equal(at(1000 + L.BARGE_IN_MS + 100, loud), false, 'fires once per stretch of speech');
+    assert.equal(L.BARGE_IN_MS >= 250 && L.BARGE_IN_MS <= 300, true);
+  });
+
+  test('not when the talker is quiet, not for a short sound, not below the barge-in level', () => {
+    let track = null;
+    const at = (now, input, botSpeaking = true) => { const out = L.bargeIn(track, { botSpeaking, input, now }); track = out.track; return out.fire; };
+    assert.equal(at(0, loud, false), false);
+    assert.equal(at(L.BARGE_IN_MS + 10, loud, false), false, 'the talker is quiet: the caller just speaks');
+    track = null;
+    at(1000, loud);
+    at(1100, 0.01); // a cough, then quiet: the stretch starts again
+    assert.equal(at(1000 + L.BARGE_IN_MS + 10, loud), false);
+    track = null;
+    assert.equal(L.BARGE_IN_LEVEL > L.SPEECH_LEVEL, true, 'stricter than plain speech, against the talker\'s echo');
+    at(0, L.SPEECH_LEVEL + 0.01);
+    assert.equal(at(L.BARGE_IN_MS + 10, L.SPEECH_LEVEL + 0.01), false);
+  });
+});

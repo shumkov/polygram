@@ -100,6 +100,7 @@
     let speakingAt = 0;
     const player = new env.Audio();
     player.autoplay = true;
+    player.muted = false;
     // Some WebViews play a WebRTC stream only from an element in the page.
     const body = env.document && env.document.body;
     if (body) {
@@ -258,6 +259,15 @@
       },
       setMicMuted(muted) {
         for (const track of opts.mic.getAudioTracks()) track.enabled = !muted;
+      },
+      /**
+       * Mutes the talker's audio on the page (a barge-in) or plays it again.
+       * The levels still read the reply's stream, so the page sees when the
+       * talker goes quiet. A gated page keeps its own gate.
+       */
+      setOutputMuted(muted) {
+        if (ended || opts.gated) return;
+        player.muted = Boolean(muted);
       },
       getInputVolume: () => levelOf(inputAnalyser, buffer),
       getOutputVolume: () => levelOf(outputAnalyser, buffer),

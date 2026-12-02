@@ -23,6 +23,13 @@
   // caller's speech, then QUIET_MS of quiet, is the caller's turn ending.
   const MIN_TURN_MS = 300;
   const SPEECH_LEVEL = 0.06;
+  // Barge-in (GPT-Live): the caller's voice over the talker's, above a
+  // level higher than plain speech (the talker's echo, left after echo
+  // cancellation, must not trip it), held this long. The talker's audio is
+  // then muted until it goes quiet, or BARGE_IN_MAX_MS at most.
+  const BARGE_IN_LEVEL = 0.1;
+  const BARGE_IN_MS = 300;
+  const BARGE_IN_MAX_MS = 6_000;
 
   /**
    * Telegram opens the page with initData in the hash (tgWebAppData); the
@@ -186,6 +193,19 @@
       return { track: { startedAt: null, lastAt: null }, ended: t.lastAt - t.startedAt >= MIN_TURN_MS };
     }
     return { track: t, ended: false };
+  }
+
+  /**
+   * Whether the caller is barging in: speaking over the talker's audio
+   * (`botSpeaking`) above BARGE_IN_LEVEL for BARGE_IN_MS. `track` is the
+   * previous tracker (or null); fires once per stretch of speech.
+   */
+  function bargeIn(track, { botSpeaking, input, now }) {
+    if (!botSpeaking || !(input > BARGE_IN_LEVEL)) return { track: null, fire: false };
+    const since = track && track.since != null ? track.since : now;
+    const fired = Boolean(track && track.fired);
+    const fire = !fired && now - since >= BARGE_IN_MS;
+    return { track: { since, fired: fired || fire }, fire };
   }
 
   /**
@@ -390,6 +410,6 @@
     isPermissionError, startErrorMessage, endedMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,
-    voiceTurn, progressParts, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,
+    voiceTurn, bargeIn, BARGE_IN_LEVEL, BARGE_IN_MS, BARGE_IN_MAX_MS, SPEECH_LEVEL, progressParts, progressText, QUIET_MS, THINKING_TIMEOUT_MS, THINKING_SHOW_MS, MIN_TURN_MS,
   };
 }));

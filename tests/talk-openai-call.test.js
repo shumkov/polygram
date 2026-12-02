@@ -975,3 +975,28 @@ describe('a hidden page', () => {
     assert.equal(f.logs.filter((m) => /input while hidden/.test(m)).length, 1);
   });
 });
+
+// Ivan (0.72.x): he could not interrupt the talker. Live has no cancel
+// event; its docs say an instruction appended during speech can interrupt
+// it. The page mutes the talker at once and the service tells the session
+// to stop and listen, at most every 2 s, counting each.
+describe('barge-in', () => {
+  test('a barge-in tells the session to stop and listen, at most every 2 s, and is counted in the log', async () => {
+    const f = fixture();
+    f.live.bargeIn();
+    const sent = () => f.sent.filter((e) => e.type === 'session.instructions.append');
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].delegation_id, null);
+    assert.match(sent()[0].content, /The caller is interrupting you: stop speaking now/);
+    assert.match(sent()[0].content, /listen until they have finished/);
+    await f.clock.advance(1_000);
+    f.live.bargeIn();
+    assert.equal(sent().length, 1, 'not again within 2 s');
+    await f.clock.advance(1_500);
+    f.live.bargeIn();
+    assert.equal(sent().length, 2);
+    assert.ok(f.logs.some((m) => /^\[talk\] openai barge-in ref=AbCdEf n=1 sent=1$/.test(m)), f.logs.join('\n'));
+    assert.ok(f.logs.some((m) => /^\[talk\] openai barge-in ref=AbCdEf n=3 sent=1$/.test(m)), f.logs.join('\n'));
+    assert.ok(f.logs.some((m) => /^\[talk\] openai barge-in ref=AbCdEf n=2 sent=0$/.test(m)), 'a skipped one is counted too');
+  });
+});

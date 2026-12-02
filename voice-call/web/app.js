@@ -107,6 +107,9 @@
     phase: 'idle', mode: 'listening', muted: false, paused: false, thinkingSince: null,
     lastUserSoundAt: 0, conversation: null, callId: null,
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null, chatPath: null,
+    // Barge-in (GPT-Live): the tracker of the caller's voice over the
+    // talker, and when the talker's audio was muted for it.
+    barge: null, bargedAt: null,
     // The call's engine, and on GPT-Live the tasks the service handed over
     // (the page polls their list) and the caller's voice turn tracker.
     engine: null, serverTasks: [], resultReady: false, tasksTimer: null, voice: null, micRelay: null,
@@ -614,6 +617,8 @@
     s.mode = 'listening';
     s.muted = false;
     s.paused = false;
+    s.barge = null;
+    s.bargedAt = null;
     s.emotion = null;
     s.phase = phase || 'ended';
     tg.confirmClose(false);
@@ -729,6 +734,16 @@
   const lerpC = (a, b, k) => a.map((v, i) => Math.round(lerp(v, b[i], k)));
   const noise = (t, f) => Math.sin(t * f) * 0.5 + Math.sin(t * f * 2.3 + 1.7) * 0.3 + Math.sin(t * f * 5.1 + 0.4) * 0.2;
 
+  function startBargeIn(now) {
+    s.bargedAt = now;
+    try { s.conversation.setOutputMuted(true); } catch (e) { /* no reply to mute */ }
+    if (s.callId) api('api/call/barge-in', { callId: s.callId }).catch(() => {});
+  }
+  function endBargeIn() {
+    s.bargedAt = null;
+    try { if (s.conversation) s.conversation.setOutputMuted(false); } catch (e) { /* ended */ }
+  }
+
   function levels() {
     const c = s.conversation;
     if (!c) return { input: 0, output: 0 };
@@ -743,6 +758,18 @@
     const { input, output } = levels();
     const speech = !micOff() && L.isSpeech(input);
     if (speech) s.lastUserSoundAt = now;
+    // Barge-in (GPT-Live): the caller speaking over the talker mutes its
+    // audio on the page at once, and the talk service tells the session to
+    // stop and listen. The audio comes back when the talker goes quiet
+    // (its next reply is heard), or after BARGE_IN_MAX_MS.
+    if (s.engine === 'openai' && s.phase === 'live' && !micOff()) {
+      const barge = L.bargeIn(s.barge, { botSpeaking: s.mode === 'speaking', input, now });
+      s.barge = barge.track;
+      if (barge.fire && s.bargedAt == null) startBargeIn(now);
+    } else {
+      s.barge = null;
+    }
+    if (s.bargedAt != null && (s.mode !== 'speaking' || now - s.bargedAt >= L.BARGE_IN_MAX_MS)) endBargeIn();
     if (s.phase === 'live' && s.mode === 'speaking') s.lastSpeakingAt = now;
     // "Thinking…" lasts until the talker's voice starts (onModeChange), the
     // caller speaks again, or THINKING_SHOW_MS.

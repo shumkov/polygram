@@ -375,6 +375,17 @@ describe('a GPT-Live call in progress', () => {
     assert.equal((await h.post('/api/call/pause', { callId: 'OtherCallIdOtherCallId', paused: true })).status, 404);
   });
 
+  // Ivan (0.72.x): the page's barge-in reaches the session.
+  test('barge-in: the page\'s report tells the session to stop and listen', async (t) => {
+    const h = await harness(t);
+    await h.start();
+    await h.connect();
+    const conn = sidebandConn(h);
+    assert.deepEqual((await h.post('/api/call/barge-in', { callId: CALL_ID })).body, { ok: true });
+    await waitFor(() => conn.messages.some((m) => m.type === 'session.instructions.append'));
+    assert.equal((await h.post('/api/call/barge-in', { callId: 'OtherCallIdOtherCallId' })).status, 404);
+  });
+
   test('OpenAI ending the session ends the call (voice-ended); the page then hears the call is gone', async (t) => {
     const h = await harness(t);
     await h.start();
