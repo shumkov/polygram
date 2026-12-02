@@ -10,8 +10,13 @@
  * and still never uses it (the session also forbids it every event).
  * Tasks, results and the transcript run on the service's own connection.
  *
+ * With `gated` (the Meet bot page), the reply's element is muted and the
+ * reply plays only through a gain node that starts at zero, opened and shut
+ * by `setGate`; without Web Audio there is no gain, so the reply stays
+ * muted (the gate fails closed).
+ *
  * The call screen animates from audio levels: an analyser on the microphone
- * and one on the reply. Speaking/listening is the reply's level with a short
+ * and one on the reply (before the gate). Speaking/listening is the reply's level with a short
  * hold. The page loads it as a plain script; it defines window.TalkOpenAI.
  */
 (function (root, factory) {
@@ -86,6 +91,7 @@
     let audioCtx = null;
     let inputAnalyser = null;
     let outputAnalyser = null;
+    let gateNode = null;
     let buffer = null;
     let modeTimer = null;
     let lostTimer = null;
@@ -107,6 +113,20 @@
         node.fftSize = 1024;
         audioCtx.createMediaStreamSource(stream).connect(node);
         if (!buffer) buffer = new Float32Array(node.fftSize);
+        return node;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // The reply through a gain starting at zero, for a gated page.
+    function gainFor(stream) {
+      if (!audioCtx || !stream) return null;
+      try {
+        const node = audioCtx.createGain();
+        node.gain.value = 0;
+        audioCtx.createMediaStreamSource(stream).connect(node);
+        node.connect(audioCtx.destination);
         return node;
       } catch (e) {
         return null;
@@ -166,6 +186,10 @@
         if (peer !== pc) return;
         const stream = (event.streams && event.streams[0]) || new env.MediaStream([event.track]);
         player.srcObject = stream;
+        if (opts.gated) {
+          player.muted = true;
+          gateNode = gainFor(stream);
+        }
         outputAnalyser = analyserFor(stream);
         play().then((playing) => { if (!playing && !ended && opts.onAudioBlocked) opts.onAudioBlocked(); });
       });
@@ -224,6 +248,13 @@
         if (ended) return Promise.resolve(false);
         if (audioCtx && audioCtx.state !== 'running' && audioCtx.resume) Promise.resolve(audioCtx.resume()).catch(() => {});
         return play();
+      },
+      /** Opens or shuts a gated reply; false when there is no gate. */
+      setGate(open) {
+        if (!gateNode || ended) return false;
+        const target = open ? 1 : 0;
+        try { gateNode.gain.setTargetAtTime(target, audioCtx.currentTime, 0.007); } catch (e) { gateNode.gain.value = target; }
+        return true;
       },
       setMicMuted(muted) {
         for (const track of opts.mic.getAudioTracks()) track.enabled = !muted;

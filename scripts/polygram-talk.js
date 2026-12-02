@@ -34,6 +34,15 @@
  *   POLYGRAM_TALK_OPENAI_BACKEND_MODEL  default gpt-6-luna: the Responses model GPT-Live
  *                                     delegates ask_agent to
  *   POLYGRAM_TALK_DIARIZER            default auto: speaker diarization ("auto", "openai", "off")
+ *   POLYGRAM_TALK_MEET_RECALL_KEY_FILE   Shumabit in Google Meet (lib/talk/meet/): the Recall.ai API
+ *                                     key (absolute, owner-only); unset, the Meet bot is off. Needs
+ *                                     the OpenAI key, a state directory and the three below
+ *   POLYGRAM_TALK_MEET_RECALL_REGION  default ap-northeast-1 (the API host is https://<region>.recall.ai)
+ *   POLYGRAM_TALK_MEET_WEBHOOK_SECRET_FILE  Recall's workspace verification secret (whsec_…, owner-only)
+ *   POLYGRAM_TALK_MEET_PUBLIC_BASE    the service's public https base, e.g. https://chat.umi.store/talk
+ *   POLYGRAM_TALK_MEET_RECALL_LOGIN_GROUP  optional: a Recall Google login group id (a signed-in bot)
+ *   POLYGRAM_TALK_MEET_CALENDAR_FILE  optional: the bot account's calendar token
+ *                                     (scripts/meet-calendar-auth.js); on, invited meetings are joined
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
  *
  * The talker prompt is `prompt.prompt` of voice-call/agent.json, the text the
@@ -57,12 +66,15 @@ const { createTalkServer } = require('../lib/talk/server');
 const { createOpenAIEngine } = require('../lib/talk/openai-engine');
 const { readOpenAIKey } = require('../lib/talk/openai-live');
 const { createOpenAIDiarizer } = require('../lib/talk/diarize-openai');
+const { createRecallClient } = require('../lib/talk/meet/recall');
+const { createCalendarReader } = require('../lib/talk/meet/calendar');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 8790;
 const STATIC_DIR = path.join(__dirname, '..', 'voice-call', 'web');
 const AGENT_CONFIG = path.join(__dirname, '..', 'voice-call', 'agent.json');
 const OPENAI_PROMPTS = path.join(__dirname, '..', 'voice-call', 'openai-live.json');
+const MEET_PROMPTS = path.join(__dirname, '..', 'voice-call', 'meet-live.json');
 const MODEL_SHAPE = /^[A-Za-z0-9._:()-]{1,80}$/;
 
 function fail(message) {
@@ -102,8 +114,29 @@ function readSettings(env) {
   const diarizer = env.POLYGRAM_TALK_DIARIZER || 'auto';
   if (!['auto', 'openai', 'off'].includes(diarizer)) fail('POLYGRAM_TALK_DIARIZER must be auto, openai, or off');
   if (diarizer === 'openai' && !openaiKeyFile) fail('POLYGRAM_TALK_DIARIZER=openai requires POLYGRAM_TALK_OPENAI_KEY_FILE');
+  let meet = null;
+  if (env.POLYGRAM_TALK_MEET_RECALL_KEY_FILE) {
+    const absolute = (name) => {
+      const value = env[name];
+      if (!value || !path.isAbsolute(value)) fail(`${name} must be an absolute path when the Meet bot is on`);
+      return value;
+    };
+    const publicBase = env.POLYGRAM_TALK_MEET_PUBLIC_BASE || '';
+    if (!/^https:\/\/[^/\s]+(\/[^\s]*)?$/.test(publicBase)) fail('POLYGRAM_TALK_MEET_PUBLIC_BASE must be the service\'s public https base');
+    if (!openaiKeyFile) fail('the Meet bot speaks with GPT-Live: set POLYGRAM_TALK_OPENAI_KEY_FILE');
+    if (!stateDir) fail('the Meet bot needs a state directory (POLYGRAM_TALK_STATE_DIR)');
+    meet = {
+      recallKeyFile: absolute('POLYGRAM_TALK_MEET_RECALL_KEY_FILE'),
+      region: env.POLYGRAM_TALK_MEET_RECALL_REGION || 'ap-northeast-1',
+      webhookSecretFile: absolute('POLYGRAM_TALK_MEET_WEBHOOK_SECRET_FILE'),
+      publicBase,
+      calendarFile: env.POLYGRAM_TALK_MEET_CALENDAR_FILE ? absolute('POLYGRAM_TALK_MEET_CALENDAR_FILE') : null,
+      loginGroupId: env.POLYGRAM_TALK_MEET_RECALL_LOGIN_GROUP || null,
+    };
+  }
   return {
     botName, host, port, agentId, apiKeyFile, stub, persona, llmSecretFile, cliproxyConfigFile, model, stateDir, openaiKeyFile, openaiBackendModel, diarizer,
+    meet,
   };
 }
 
@@ -136,6 +169,7 @@ function main() {
       openai = createOpenAIEngine({
         keyFile: settings.openaiKeyFile,
         prompts: JSON.parse(fs.readFileSync(OPENAI_PROMPTS, 'utf8')),
+        meetPrompts: JSON.parse(fs.readFileSync(MEET_PROMPTS, 'utf8')),
         backendModel: settings.openaiBackendModel,
         stateDir: settings.stateDir ? path.join(settings.stateDir, 'openai-sessions') : null,
       });
@@ -153,9 +187,26 @@ function main() {
     onError,
     ref: typeof call?.callId === 'string' ? call.callId.slice(0, 6) : '-',
   }) : null;
+  const daemon = createDaemonClient({ botName: settings.botName });
+  let meet = null;
+  if (settings.meet) {
+    try {
+      meet = {
+        recall: createRecallClient({ region: settings.meet.region, keyFile: settings.meet.recallKeyFile }),
+        publicBase: settings.meet.publicBase,
+        webhookSecretFile: settings.meet.webhookSecretFile,
+        stateDir: path.join(settings.stateDir, 'meet-calls'),
+        loginGroupId: settings.meet.loginGroupId,
+      };
+    } catch (err) {
+      fail(`the Meet bot is misconfigured: ${err.code || err.message}`);
+    }
+  }
+  const calendar = settings.meet?.calendarFile ? createCalendarReader({ file: settings.meet.calendarFile, daemon }) : null;
   const { server, shutdown } = createTalkServer({
     staticDir: STATIC_DIR,
-    daemon: createDaemonClient({ botName: settings.botName }),
+    daemon,
+    meet,
     minter,
     stubTasks: settings.stub ? createStubTasks() : null,
     persona: settings.persona,
@@ -169,13 +220,15 @@ function main() {
     const shown = net.isIPv6(settings.host) ? `[${settings.host}]` : settings.host;
     console.log(`[talk] listening on http://${shown}:${settings.port} bot=${settings.botName}`
       + `${settings.stub ? ' tasks=stub' : ''}${settings.persona ? ` persona=${settings.persona.name}` : ''} llm=${llm ? 'on' : 'off'}`
-      + ` openai=${openai ? 'on' : 'off'} diarizer=${diarizerOn ? 'openai' : 'off'}`);
+      + ` openai=${openai ? 'on' : 'off'} diarizer=${diarizerOn ? 'openai' : 'off'} meet=${meet ? 'on' : 'off'} calendar=${calendar ? 'on' : 'off'}`);
+    calendar?.start();
   });
   let stopping = false;
   // Open calls end and their transcripts go to the daemon before exit.
   const stop = () => {
     if (stopping) return;
     stopping = true;
+    calendar?.stop();
     server.close();
     setTimeout(() => process.exit(0), 10_000).unref();
     shutdown(8_000).finally(() => process.exit(0));

@@ -1,0 +1,13 @@
+/* The Meet bot page: what Recall shows as Shumabit's camera. The stage
+   mirrors the /talk call screen: a square canvas of waves under the
+   persona sticker (inset by PERSONA.STICKER / PERSONA.SIZE, as in
+   style.css), the name, and the status line. */
+html, body { margin: 0; height: 100%; background: #0b1020; color: #e8ecff; font: 600 28px/1.2 system-ui, sans-serif; overflow: hidden; }
+main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+.stage { position: relative; width: min(70vh, 70vw); aspect-ratio: 1; }
+.stage canvas { display: block; width: 100%; height: 100%; }
+.sticker { position: absolute; inset: 13.889%; will-change: transform, filter; }
+.sticker img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .45s ease; }
+.sticker img.on { opacity: 1; }
+.name { font-size: 30px; }
+.status { font-weight: 400; font-size: 24px; opacity: .8; min-height: 30px; }

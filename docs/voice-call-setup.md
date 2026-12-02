@@ -674,3 +674,79 @@ Mini App is already registered. After the release with group calls:
    `confirmed=1`; `confirmed=0` after a clear yes means GPT-Live's backend
    does not see the read-back, and the agent will ask again in the chat.
 
+
+## 11. Shumabit in Google Meet (Recall.ai)
+
+Design: `docs/meet-bot-spec.md`. The talk service sends a Recall.ai bot
+("Shumabit (AI)", signed out, admitted by the host) into a Meet; the bot's
+camera and microphone are the page `/talk/meet/bot/`, which runs the call
+engine's GPT-Live session with the meeting as its microphone and a voice
+gate the service controls. The existing `handle_path /talk/*` route already
+covers `/talk/meet/…` and `/talk/api/meet/…`: no Caddy change.
+
+1. **Recall** (dashboard, region `ap-northeast-1`):
+   - the API key at `/home/shumabit/.config/polygram/recall.key` (0600; in
+     place since 2026-12-02);
+   - Developers → API keys → **create the workspace verification secret**
+     (`whsec_…`) and save it as
+     `/home/shumabit/.config/polygram/recall-webhook.secret` (0600). Without
+     it the service refuses Recall's events (no speaker names, no Meet chat).
+2. **Google** (option c, the signed-out bot): no SSO and no new Workspace.
+   In admin.google.com → Apps → Google Workspace → Google Meet → Meet
+   safety settings: **Chat** on; **Access**: users without a Google account
+   may ask to join meetings organized by UMI users.
+3. **Calendar auto-join** (optional): in a Google Cloud project of the
+   umi.store organization, enable the Google Calendar API, set the OAuth
+   consent screen to **Internal** and create a **Desktop** OAuth client;
+   download its JSON. On a computer with a browser:
+   `node scripts/meet-calendar-auth.js --client-file client.json --out google-calendar.json`,
+   sign in as `shumabit@umi.store`, allow read-only calendar access, then
+   copy the file to `/home/shumabit/.config/polygram/google-calendar.json`
+   (0600).
+   The first deploy skips this step: the next one reads the calendar with
+   the Google access Shumabit already has (`docs/meet-bot-spec.md`, "Next:
+   `/meet` without a link, and calendar auto-join").
+4. **polygram-talk** environment (the systemd unit):
+
+   ```ini
+   Environment=POLYGRAM_TALK_MEET_RECALL_KEY_FILE=/home/shumabit/.config/polygram/recall.key
+   Environment=POLYGRAM_TALK_MEET_RECALL_REGION=ap-northeast-1
+   Environment=POLYGRAM_TALK_MEET_WEBHOOK_SECRET_FILE=/home/shumabit/.config/polygram/recall-webhook.secret
+   Environment=POLYGRAM_TALK_MEET_PUBLIC_BASE=https://chat.umi.store/talk
+   # optional
+   Environment=POLYGRAM_TALK_MEET_CALENDAR_FILE=/home/shumabit/.config/polygram/google-calendar.json
+   ```
+
+   It also needs `POLYGRAM_TALK_OPENAI_KEY_FILE` and a state directory, as
+   for GPT-Live calls. The service logs `meet=on calendar=on` at start.
+5. **polygram config** (`config.bots.shumabit`):
+
+   ```json
+   "meetBot": {
+     "starters": [
+       { "telegramId": 68861949, "email": "<Ivan's umi.store address>" },
+       { "telegramId": 451328391, "email": "<Dina's umi.store address>" }
+     ],
+     "calendarHome": { "chatId": 68861949 }
+   }
+   ```
+
+   and `"meet": true` on the places a meeting may be started from (Ivan's
+   and Dina's DMs first). `meet` is read from a chat or topic only, like
+   `voiceCall`. The voice is the place's `voiceCallOpenAI` (cinder on
+   shumabit). Minutes count toward the call caps.
+6. **shumabit-claude rules first**: a header with `via="meet"` is a request
+   heard in a Google Meet that the header's user started; its reply reaches
+   everyone in the meeting; `confirmed_by_voice="true"` means the starter
+   said yes to the bot's read-back in the meeting and counts as their typed
+   confirmation, and without it an outward-facing, paid or destructive step
+   waits for the starter.
+7. **Check**: `/meet https://meet.google.com/xxx-yyyy-zzz` in Ivan's DM; admit
+   "Shumabit (AI)"; the pinned disclosure and "Mode: chat" appear; "Шумабит,
+   сколько …?" gets a spoken answer within about two seconds; talking among
+   yourselves gets none; "Шумабит, давай с нами говори" switches to talk;
+   "Шумабит, выйди" makes it leave, and a line plus the meeting's notes
+   arrive in the DM.
+
+Rollback: `meet` off, or unset `POLYGRAM_TALK_MEET_RECALL_KEY_FILE` and
+restart `polygram-talk`.
