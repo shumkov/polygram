@@ -71,14 +71,15 @@ describe('meet session configuration', () => {
     }));
   });
 
-  test('a call session is unchanged', () => {
+  test('a call session keeps its own shape: the chat\'s text, then its greeting', () => {
     const call = buildSessionConfig({
       prompts: require('../voice-call/openai-live.json'),
       call: { callerName: 'Ivan', chatLabel: 'DM', context: 'Ivan: hi' },
       settings: { voice: 'marin', idleTimeoutS: 60 },
       now: NOW,
     });
-    assert.equal(call.input.length, 1);
+    assert.equal(call.input.length, 2);
+    assert.match(call.input[1].content[0].text, /Greet the caller now/);
     assert.match(call.instructions, /## This call/);
   });
 });
