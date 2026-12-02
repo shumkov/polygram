@@ -299,8 +299,8 @@ the yes. The page (ElevenLabs) and the sideband (GPT-Live) pass it to
 `/api/task` and `call_submit` as `confirmedByVoice`. The stress rule for Ива́н stays,
 worded for when the caller is Ivan; "Russian or English" becomes "the
 language the caller just spoke". The ElevenLabs greeting becomes "Привет,
-слушаю." (one agent serves every caller); GPT-Live with standby does not
-greet. `scripts/talk-agent-apply.js` re-applies and reads them back.
+слушаю." (one agent serves every caller); GPT-Live greets from a startup
+message since phase 2 (below). `scripts/talk-agent-apply.js` re-applies and reads them back.
 
 Context stays as today: the topic's last 30 text messages within 7 days,
 fenced as data. Lines of the caller (matched by user id) are marked
@@ -321,6 +321,12 @@ enough to front it. Tasks go to the topic's own session through
   (API data not used for training; abuse logs 30 days); with ElevenLabs, to
   ElevenLabs and, through the Haiku talker, Anthropic. Ivan accepted this
   (decision 2).
+- Since phase 2 (below), what the voice says about a role's result ("Ops
+  says: …") is part of the call's transcript, which goes to the home's
+  session at the end. A restricted role's answer (finance, say) asked from
+  a wider home (a team topic) therefore reaches that home's session, as if
+  the caller had pasted it there. The link message says answers from roles
+  are posted in their topics.
 
 ### 6. Cost caps
 
@@ -508,6 +514,135 @@ On the VPS: rollout steps 3 and 4.
 Rollback: `voiceCall` off in the topic. The previous release refuses groups
 and topics itself, refuses v2 tokens as invalid, and ignores the new config
 keys (nothing validates config keys strictly).
+
+## Phase 2: any role from one call or meeting, and the greeting
+
+Ivan, 2026-12-02, for `/talk` calls on GPT-Live and for Google Meet. One
+talker; a caller asks a role by name: "Ops, what's the plan this week?",
+"Prices, margin on the new collection?". The home place still gets every
+request that names no role.
+
+**Which roles.** These are the mailbox roles (`mailbox.roles.<name>`: an
+about line and a topic target, the agent-org roles). At call start
+(`call_validate`) and at a meeting's claim (`meet_claim`), the daemon lists
+the roles the caller (a meeting's starter) could reach. A role is reachable
+when a call started in its topic would pass:
+
+- the topic takes calls (`resolvePlace`: `voiceCall` on, external jobs,
+  isolated topic);
+- a role in a private chat only for that chat's person;
+- in a group, the caller is a confirmed member.
+
+`prepare`, awaited before `call_validate`, `call_submit` and now
+`meet_claim` (which becomes async), refreshes membership whatever the
+home's kind (at most once a minute per chat). Before validate and claim it
+refreshes every distinct role chat, in parallel; before a submit, the asked
+role's chat.
+
+The home's own role is left out of the list, and a task naming it goes to
+the home (null), in the talk service and in the daemon. A meeting that
+takes no tasks gets no roles. The list holds 24 roles at most, each a name,
+its about line (160 characters at most) and its topic's label. It goes back
+as `roles: [{ name, about, label }]`, and the talk service adds a "## Roles
+you can ask" block to both the talker's and the backend's instructions. The
+backend block says to map a spoken name in any language to a listed role
+("финансы" → finance), case-insensitively, and to leave `role` null unless
+the caller named a role. The minute caps stay the home's only.
+
+**In a meeting** the bot takes a task only when addressed (chat mode: right
+after its name), so a role is asked through it: "Шумабит, спроси Опс, какой
+план?" / "Shumabit, ask ops for this week's plan". In talk mode "Ops, what's
+the plan?" works as said. A question typed in the Meet chat still goes to the
+home in this phase. Security: anyone in a meeting, outsiders included, can
+now reach every role the starter can, under the starter's name. The guards
+are the meeting rules in the role's prompt (`via="meet"`, job powers) and
+the read-back confirmed by the starter. This widens a risk the meeting
+already had; it adds no new kind of risk.
+
+**The tool.** `ask_agent` gains `role` (a string or null; strict schemas
+require it). A name that is not in the call's list gets no task: the tool
+answers `refused: unknown-role`, and the talker says in one short line that
+there is no such role here and names the roles it can ask. The talk service
+passes the role to `call_submit`.
+
+**The task.** `call_submit` with a role first passes today's checks:
+
+- the home still takes calls (`resolveCallPlace`);
+- a meeting still takes tasks.
+
+Then the role is checked again before any row is written: still configured,
+still reachable, the caller still a member. A failure is refused with
+`VOICE_CALL_UNKNOWN_ROLE` or `VOICE_CALL_NOT_MEMBER`. The talk service
+returns those as errors to `ask_agent`, which replies `refused`, so the
+talker says the role could not be asked; it does not report a started task
+that later fails. The job then goes to the role's implicit route
+`session:<role session>`:
+
+- Request id: `voice-call:<call key>:<n>`, as before.
+- Route: `reserveVoiceCallTask` records it on the task row when it inserts
+  it (migration 039, `voice_call_tasks.route_id`). A repeat of a number
+  with a different route is refused as `VOICE_CALL_TASK_CONFLICT`.
+  `call_status` reads the route from the row, falling back to the home's
+  route for rows from before the migration.
+- Capture: `observeDispatch` captures and settles a result only for the job
+  whose `routeId` equals the row's route.
+- Header: `callerInputOf` accepts a job whose `routeId` equals the row's
+  recorded route. The header names the role's chat, topic and topic name. `user` and
+  `user_id` are the caller from the call row, with `via="voice-call"` (or
+  `"meet"`), `call_task` and `confirmed_by_voice` exactly as for a home
+  task. Parity is "a typed message from the caller in that topic".
+- The grant: a call task's depth-0 grant; a meet task keeps a job's. A role
+  topic is never the caller's DM, so a role task never clears taint.
+- The job's trusted text says the request came from a live call (or
+  meeting) for this topic's role. Its answer is posted in the role's topic
+  by that session as usual, and captured for the talker.
+
+**Several at once.** Each role's session has its own job queue, so tasks
+for different roles (and the home) run in parallel. The per-call cap of 30
+tasks is shared.
+
+**Results.** Results are labelled by role:
+
+- The talker's commentary says whose result it is, and the talker says
+  "Ops says: …". The details are in that role's topic (its label), not in
+  the home chat.
+- A meeting's chat line starts with "Ops: " and ends with "(full answer in
+  Telegram: <role topic>)".
+- The link message and the `/meet` reply say a role's answers are posted
+  in its topic.
+- The transcript reads "Shumabit → ops: <task>" and "(result of task t2
+  from ops arrived)".
+- The end job goes to the home place as today. A meeting's notes name
+  which roles were asked (the notes text asks for it); a `/talk` call's end
+  job is silent context, as today, with the roles in its transcript.
+
+**Not in this phase:** the ElevenLabs engine (its agent's tool has no
+`role`; its calls keep the home only), and a role addressing another role.
+
+**The greeting** (`/talk` on GPT-Live only; a meeting stays quiet until
+addressed). The session's startup `input` ends with a developer message
+that names no one:
+
+> Greet the caller now: one short line in their language (the chat's
+> recent messages show it; Russian if unsure) that says hello to them by
+> the name on the "Caller:" line and that you are listening, for example
+> «Привет, <имя>! Слушаю.». Then pause and listen.
+
+This is the Live guide's documented greeting. It works with
+`wake_policy: speech`. A probe on 2026-12-02
+(headless Chrome over WebRTC, silent fake microphone, about $0.04) found:
+
+- the session said " Привет, Ива́н! Слушаю." with no speech from the caller;
+- a `session.commentary.append` sent later was acknowledged but added no
+  speech;
+- a session without a wake policy greeted the same way.
+
+The probe's microphone was silent, so it does not show that the caller's
+first words are heard after the unprompted greeting (the 0.63.1 call
+without a wake policy heard nothing). The rollout check is a real call: the
+greeting, then the caller speaks, then a task runs. Roles are reachable
+only where `voiceCall` is on: the management forum `-1004292131077` (ops,
+finance, prices, …) needs it, as decision 4 notes.
 
 ## Later
 
