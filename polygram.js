@@ -4738,6 +4738,17 @@ async function main() {
   questionHandlers = createQuestionHandlers({
     questions: questionStore, tg, bot, botName: BOT_NAME, logEvent,
     answerQuestion: (sk, tc, result) => pm.answerQuestion(sk, tc, result),
+    // A question's photo may come only from where reply(files) uploads from:
+    // the session's staging dir and its cwd (the live process's, else the
+    // configured topic or chat cwd).
+    photoRoots: ({ sessionKey, chatId, threadId }) => {
+      const chatCfg = config.chats[chatId] || {};
+      const topicCfg = getTopicConfig(chatCfg, threadId == null ? null : String(threadId));
+      return buildAllowedRoots({
+        sessionKey,
+        sessionCwd: pm.get(sessionKey)?.sessionCwd || topicCfg.cwd || chatCfg.cwd || null,
+      });
+    },
     logger: console,
   });
   // A question whose answer was held in memory cannot be completed by this
