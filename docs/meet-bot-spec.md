@@ -359,7 +359,13 @@ signed-in bot needs its participant id: Stage 2).
   hangs 30 s; the page reports its gate with each poll, so the service
   reopens it in talk mode or re-arms a running window.
 - **Heartbeat:** each poll keeps the registry's call alive.
-- **Video:** the persona orb, animated by the gated output.
+- **Video (the bot's tile):** like the /talk call screen: the persona
+  sticker (the talk service's `persona/persona.json`, faces and looks from
+  `call-logic.js`) with waves (warm while the bot is heard, blue while the
+  meeting talks, gold while a task is open) and a status line: Listening,
+  Thinking (armed, waiting for its reply), Speaking, Working on a task (the
+  service sends `status:working` / `status:idle`). Without a persona, an
+  orb.
 
 ### 5. Modes and when the bot speaks
 
@@ -386,7 +392,8 @@ The talk service decides; the page only obeys. Three modes (Ivan,
   interrupt speech in progress) describing the new mode.
 - **Addressed** (`chat` mode): the input transcript of the current turn on
   the sideband contains a bot name ("Shumabit", "Шумабит" and the spellings
-  GPT-Live actually produces, collected in phase 0), on word boundaries,
+  GPT-Live produced in phase 0: "Шумобит", split as "Шума бит" or "Шум
+  обит"), on word boundaries,
   case and stress insensitive; or (phase 2) it starts with a role name
   ("Ops, …", «Финансы, …»). A name heard while the bot itself is audible is
   ignored. Detection starts the **addressed window**, records the current
@@ -645,6 +652,27 @@ people gets no reply; a follow-up without the name; `talk` and `listen`
 by voice and by chat; a task and its result in the chat; an
 outward-facing request waits for the typed go; a calendar invite joins by
 itself; "Shumabit, leave"; the end line and the notes.
+
+## Phase 0 results (2026-12-02, three runs in Ivan's Meet)
+
+- **Admission:** the signed-out bot "Shumabit (AI)" waited in the lobby
+  and Ivan admitted it, 3 of 3; option (c) works for UMI-hosted meetings.
+- **Audio:** the Output Media page's microphone is the meeting mix and
+  reaches GPT-Live (voiced frames, peak RMS about 5,000–10,000); Meet's
+  speaker names arrive (Ivan Shumkov, Dina Shumkova).
+- **Latency**, end of question to the bot's voice: 2.2 s with the name
+  first, 4.1 s with the name last and an ask_agent round trip (median 3.2 s
+  over the addressed questions of run 3; 0.6 s for a reply already under
+  way in run 2). Above the 2 s go threshold set before the probe, but Ivan
+  continued to phase 1.
+- **Gate:** people talking to each other were never heard; 19 replies
+  GPT-Live made to unaddressed talk were dropped; ask_agent came only from
+  addressed turns. GPT-Live mostly stays silent when not addressed.
+- **Found and fixed:** the probe did not attach the sideband (run 1);
+  GPT-Live spells the name "Шума бит", "Шумобит", "Шум обит"; the leave
+  phrase "покинь чат" was missing; the window cap cut a goodbye at 60 s.
+- **Cost:** GPT-Live about 14 minutes (at most $0.72), Recall 18.4 bot
+  minutes (about $0.18 of the free credit).
 
 ## Phases
 
