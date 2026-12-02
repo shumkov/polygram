@@ -37,6 +37,10 @@ describe('names', () => {
       assert.ok(findName(text), text);
     }
     assert.deepEqual(matchCommand('Шума бит, только слушай'), { command: 'mode', mode: 'listen' });
+    // Run 3 of the probe: GPT-Live heard "Шумобит" (o) and "Шум обит".
+    for (const text of ['Такой ты важный, Шумобит', 'Шум обит, привет', 'Shumobit, hi']) {
+      assert.ok(findName(text), text);
+    }
     for (const text of ['шумный бит', 'shumabitcoin price', 'Шум и бит', 'ivan said hi']) {
       assert.equal(findName(text), null, text);
     }
@@ -54,6 +58,14 @@ describe('commands', () => {
     assert.deepEqual(matchCommand('Shumabit, quiet'), { command: 'mode', mode: 'chat' });
     assert.deepEqual(matchCommand('Шумабит, выйди'), { command: 'leave' });
     assert.deepEqual(matchCommand('Shumabit, please leave the meeting'), { command: 'leave' });
+  });
+
+  test('the leave phrases people used in the probe, the name first or last', () => {
+    assert.deepEqual(matchCommand('Всё, покинь чат! Шумобит'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Шумабит, уйди'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Шумабит, отключись'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Ладно, Шумабит, выходи из встречи'), { command: 'leave' });
+    assert.deepEqual(matchCommand('Shumabit, you can leave now'), { command: 'leave' });
   });
 
   test('a request that merely contains a command word is not a command', () => {
