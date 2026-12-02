@@ -214,6 +214,28 @@ describe('starting a GPT-Live call', () => {
 });
 
 describe('a GPT-Live call in progress', () => {
+  test('a role task reaches the daemon with its role; a role the daemon refuses is refused to the model, not started', async (t) => {
+    const roles = [{ name: 'ops', about: 'Operations', label: 'UMI management · ops' }];
+    const h = await harness(t, {
+      validate: { roles },
+      daemon: { submitTask: async (input) => { if (input.taskId === 't2') throw Object.assign(new Error('not a member'), { code: 'VOICE_CALL_NOT_MEMBER' }); return { taskId: input.taskId }; } },
+    });
+    await h.start();
+    await h.connect();
+    const conn = sidebandConn(h);
+    const ask = (callId, delegation, args) => conn.send({
+      type: 'response.event', event_id: `e_${callId}`, delegation_id: delegation,
+      event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: callId, name: 'ask_agent', arguments: JSON.stringify(args) } },
+    });
+    ask('call_1', 'd1', { task: 'Plan this week?', role: 'ops', confirmed_by_voice: false });
+    await waitFor(() => h.calls.submit.length === 1);
+    assert.equal(h.calls.submit[0].role, 'ops');
+    ask('call_2', 'd2', { task: 'Plan next week?', role: 'ops', confirmed_by_voice: false });
+    await waitFor(() => conn.messages.some((m) => m.type === 'response.item.create' && m.item.call_id === 'call_2'));
+    const out = JSON.parse(conn.messages.find((m) => m.type === 'response.item.create' && m.item.call_id === 'call_2').item.output);
+    assert.deepEqual([out.status, out.reason], ['refused', 'not-member']);
+  });
+
   test('the sideband\'s words move the call\'s silence clock; its audio levels do not', async (t) => {
     // The call ends after its silence (calls.js). A room with noise and no
     // words must not keep it alive, so only transcripts count.

@@ -5382,6 +5382,7 @@ async function main() {
     getJobs: () => externalJobService,
     tg, bot, botName: BOT_NAME,
     getRole: (sessionKey) => mailboxService?.roleInfo?.(sessionKey) ?? null,
+    getRoles: () => mailboxService?.listRoles?.() ?? [],
     hasBackgroundWork: (sessionKey) => pm?.get(sessionKey)?.hasActiveBackgroundWork?.() === true,
     logEvent, logger: console,
   });

@@ -51,6 +51,7 @@ describe('talk daemon client', () => {
     assert.deepEqual(await client.validateCall({ initData: 'i', startToken: 's' }), {
       callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '[x] Ivan: hi', superseded: ['OldKeyOldKeyOldKeyOldK'], silenceEndS: 600, maxDurationS: 3600,
       place: { kind: 'private', label: 'Ivan DM', role: null },
+      roles: [],
       engine: 'elevenlabs',
     });
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
@@ -78,6 +79,27 @@ describe('talk daemon client', () => {
   // The daemon has recorded the call (and used its link) by the time the
   // place arrives: an odd place only changes the talker's wording, to the
   // more careful one, never refuses the call.
+  test('the roles a call may ask come through: valid names only, about and label capped, 24 at most', async (t) => {
+    const options = fixture(t);
+    let answer = null;
+    await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'Ivan DM', callerName: 'Ivan', context: '', superseded: [], ...answer }));
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    answer = { roles: [
+      { name: 'ops', about: 'Operations', label: 'UMI management · ops', extra: 'dropped' },
+      { name: 'Bad Name', about: 'x', label: 'y' },
+      { name: 'finance', about: 'a'.repeat(400), label: 'b'.repeat(400) },
+      'junk',
+      ...Array.from({ length: 30 }, (_, i) => ({ name: `r${i}`, about: '', label: '' })),
+    ] };
+    const { roles } = await client.validateCall({ initData: 'i', startToken: 's' });
+    assert.deepEqual(roles[0], { name: 'ops', about: 'Operations', label: 'UMI management · ops' });
+    assert.equal(roles[1].name, 'finance');
+    assert.ok(roles[1].about.length <= 160 && roles[1].label.length <= 200);
+    assert.equal(roles.length, 24);
+    answer = {};
+    assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).roles, [], 'a daemon from before roles sends none');
+  });
+
   test('the place comes through: its kind, label and role; a malformed one falls back instead of refusing', async (t) => {
     const options = fixture(t);
     let answer = null;
@@ -160,12 +182,14 @@ describe('talk daemon client', () => {
     assert.deepEqual(await client.taskStatus({ callId, taskId: 't2' }), { state: 'lost' });
     assert.deepEqual(await client.endCall({ callId, transcript: 'Ivan: hi', reason: 'page-end' }), { duplicate: false, jobSubmitted: true });
     assert.deepEqual(await client.submitTask({ callId, taskId: 't2', task: 'Send it', confirmedByVoice: true }), { taskId: 't2' });
+    assert.deepEqual(await client.submitTask({ callId, taskId: 't3', task: 'Plan?', role: 'ops' }), { taskId: 't3' });
     assert.deepEqual(seen, [
       ['submit', { callId, taskId: 't1', task: 'orders' }],
       ['status', { callId, taskId: 't1' }],
       ['status', { callId, taskId: 't2' }],
       ['end', { callId, transcript: 'Ivan: hi', reason: 'page-end' }],
       ['submit', { callId, taskId: 't2', task: 'Send it', confirmedByVoice: true }],
+      ['submit', { callId, taskId: 't3', task: 'Plan?', role: 'ops' }],
     ]);
   });
 

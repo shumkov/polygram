@@ -101,9 +101,10 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'chatLink', 'context', 'engine', 'maxDurationS', 'place', 'silenceEndS', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'chatLink', 'context', 'engine', 'maxDurationS', 'place', 'roles', 'silenceEndS', 'superseded']);
     // Ivan, 2026-12-02: the call screen opens the call's chat to read answers.
     assert.equal(out.chatLink, 'https://t.me/shumobot');
+    assert.deepEqual(out.roles, [], 'no mailbox roles configured');
     assert.deepEqual(out.place, { kind: 'private', label: 'Ivan DM', role: null });
     assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);

@@ -16,9 +16,13 @@
         "confirmed_by_voice": {
           "type": "boolean",
           "description": "true only when the request was read back to the caller in one short sentence and they said a clear yes; otherwise false."
+        },
+        "role": {
+          "type": ["string", "null"],
+          "description": "The role to ask, from \"## Roles you can ask\", only when the caller named it; null for this chat's own agent."
         }
       },
-      "required": ["task", "confirmed_by_voice"],
+      "required": ["task", "confirmed_by_voice", "role"],
       "additionalProperties": false
     }
   },

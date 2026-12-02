@@ -93,3 +93,12 @@ test('the talk server hands over what its last run left pending when it starts',
   assert.deepEqual(calls.map((c) => [c.callId, c.reason, c.transcript]), [['AbCdEfGhIjKlMnOpQrStUv', 'idle', 'Caller: hi']]);
   assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.json')).length, 0);
 });
+
+test('a role\'s task and result name the role in the transcript', () => {
+  const text = renderTranscript({ callerName: 'Ivan', turns: [
+    { kind: 'task', text: 'Plan this week?', role: 'ops' },
+    { kind: 'task', text: 'Count orders' },
+    { kind: 'result', taskId: 't1', role: 'ops' },
+  ] });
+  assert.equal(text, 'Shumabit → ops: Plan this week?\nShumabit → agent: Count orders\n(result of task t1 from ops arrived)');
+});

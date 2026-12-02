@@ -33,7 +33,7 @@ describe('meet session configuration', () => {
     assert.deepEqual(session.client, { data_channel: { allowed_client_events: [], allowed_server_events: [] } });
     const tools = session.delegation.responses.tools;
     assert.deepEqual(tools.map((t) => t.name), ['ask_agent']);
-    assert.deepEqual(Object.keys(tools[0].parameters.properties), ['task', 'confirmed_by_voice'], 'the starter can confirm a read-back in the meeting');
+    assert.deepEqual(Object.keys(tools[0].parameters.properties), ['task', 'confirmed_by_voice', 'role'], 'the starter can confirm a read-back; a role can be asked');
     assert.match(session.instructions, /read it back/);
   });
 
@@ -71,14 +71,15 @@ describe('meet session configuration', () => {
     }));
   });
 
-  test('a call session is unchanged', () => {
+  test('a call session keeps its own shape: the chat\'s text, then its greeting', () => {
     const call = buildSessionConfig({
       prompts: require('../voice-call/openai-live.json'),
       call: { callerName: 'Ivan', chatLabel: 'DM', context: 'Ivan: hi' },
       settings: { voice: 'marin', idleTimeoutS: 60 },
       now: NOW,
     });
-    assert.equal(call.input.length, 1);
+    assert.equal(call.input.length, 2);
+    assert.match(call.input[1].content[0].text, /Greet the caller now/);
     assert.match(call.instructions, /## This call/);
   });
 });
