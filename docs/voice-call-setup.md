@@ -703,6 +703,9 @@ covers `/talk/meet/…` and `/talk/api/meet/…`: no Caddy change.
    sign in as `shumabit@umi.store`, allow read-only calendar access, then
    copy the file to `/home/shumabit/.config/polygram/google-calendar.json`
    (0600).
+   The first deploy skips this step: the next one reads the calendar with
+   the Google access Shumabit already has (`docs/meet-bot-spec.md`, "Next:
+   `/meet` without a link, and calendar auto-join").
 4. **polygram-talk** environment (the systemd unit):
 
    ```ini

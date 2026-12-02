@@ -696,11 +696,85 @@ itself; "Shumabit, leave"; the end line and the notes.
 
 0. **Probe** (above).
 1. **Join, listen, answer** (0.70.0): everything above except the items
-   marked phase 2, with all three modes and calendar auto-join.
+   marked phase 2, with all three modes. The code for calendar auto-join
+   ships but stays off in the first deploy (no calendar token); it moves to
+   1b.
+1b. **`/meet` without a link, and calendar auto-join** (next, after the
+   phase-1 deploy test; below).
 2. **Roles and more:** role targets and parallel tasks (section 8), role
    names as address, meetings over 60 minutes.
 3. **Cheaper transport:** Attendee or a Playwright bot on the VPS running
    the same page.
+
+## Next: `/meet` without a link, and calendar auto-join
+
+Ivan (2026-12-02): `/meet` with no link creates a Google Meet, posts its
+link in the chat and sends the bot into it. It comes together with calendar
+auto-join, because both act as `shumabit@umi.store` in Google. Neither is
+built before the phase-1 deploy test.
+
+**Google access we already have** (checked 2026-12-02, read-only, no
+secret printed):
+
+- gog's OAuth token for `shumabit@umi.store` on the VPS (`~/.config/gogcli`,
+  client in Google Cloud project 329901912577, token from 2026-02-23)
+  refreshes and holds `calendar` (full), `drive` and `gmail.*`. No Meet scope.
+- The service account with domain-wide delegation that acts as
+  `shumabit@umi.store` (project `axial-yen-467206-u7`, used by Shumabit's
+  Google Docs scripts) is delegated `documents`, `drive` and `calendar`.
+  `meetings.space.created` is refused (`unauthorized_client`).
+
+Calendar auto-join therefore needs no new consent: either credential reads
+the bot's calendar, and `scripts/meet-calendar-auth.js` with its own OAuth
+client is dropped. Only creating a meeting needs one more scope,
+`https://www.googleapis.com/auth/meetings.space.created`, and the Google
+Meet REST API enabled in the credential's project.
+
+- **Recommended: the delegated service account.** It is server-side, has no
+  refresh token to expire or re-consent, and the Workspace admin holds its
+  scopes. Ivan's clicks: Google Admin → Security → Access and data control →
+  API controls → Domain-wide delegation → the service account's client →
+  Edit → add the scope above, keeping the three it has; then Google Cloud
+  console, project `axial-yen-467206-u7` → APIs → enable "Google Meet REST
+  API".
+- **Alternative: gog's OAuth client.** One re-consent signed in as
+  `shumabit@umi.store` that adds `meetings.space.created` (and
+  `calendar.events` if a narrower calendar scope is wanted), plus the Meet
+  REST API enabled in project 329901912577. The new refresh token replaces
+  the stored one; a password change or revocation ends it.
+
+**The flow.** `/meet [mode]` without a link → the daemon checks the starter
+and the place as for a link → the talk service creates a space
+(`spaces.create`, `config.accessType` below, `entryPointAccess: ALL`) owned
+by `shumabit@umi.store` → posts "Meeting: <meetingUri>. Shumabit is
+joining." in the starter's chat → claims and sends the bot as for a given
+link. A request creates at most one space: its id is stored with the
+request before the bot is sent, so a retry reuses it. A failed create posts
+one line and sends no bot.
+
+**Access type** (Meet REST `SpaceConfig.accessType`):
+
+- `OPEN`: anyone with the link joins without knocking, outsiders and
+  signed-out guests included.
+- `TRUSTED`: members of the host's organization (umi.store), invited
+  external users and dial-in users join without knocking; everyone else
+  knocks.
+- `RESTRICTED`: only invitees join without knocking.
+
+The bot joins signed out, so under `TRUSTED` or `RESTRICTED` it knocks, and
+the space's owner is not in the meeting to admit it: it waits in the lobby
+until someone in the meeting admits it (phase 0's flow). For the bot
+to be in the room before anyone arrives the space must be `OPEN`. That
+means anyone who gets the link walks in without knocking. The link goes
+only to the starter's chat, the bot pins its disclosure, and anyone can send
+it away; Ivan decides between `OPEN` (bot waits inside) and `TRUSTED` (bot
+waits in the lobby, outsiders knock). The Workspace's Meet safety settings
+may forbid `OPEN` for the organization; check before building.
+
+**Tests:** no link from a non-starter or an unflagged place is refused as
+now; one space per request across retries; the link is posted only in the
+starter's place; the bot is sent to the created space; a missing scope or a
+failed create gives one line and no bot.
 
 ## Stage 2 (deferred hardening, not architectural)
 
@@ -765,11 +839,9 @@ Nothing in Google Admin for option (c): no SSO, no new Workspace.
    must include users not signed in with a Google account (the signed-out
    bot is an anonymous guest; this is the only external-participant setting
    option (c) needs). The host admits "Shumabit (AI)" from "ask to join".
-3. **Calendar token** for auto-join: sign in once as `shumabit@umi.store`
-   and approve read-only calendar access when `scripts/meet-calendar-auth.js`
-   asks (an OAuth client of the umi.store organization, Internal, Calendar
-   API on; the script stores the refresh token in
-   `~/.config/polygram/google-calendar.json`, 0600, on the VPS).
+3. **Calendar auto-join:** not in the first deploy; it moves to the next
+   step on the Google access Shumabit already has (section "Next: `/meet`
+   without a link, and calendar auto-join").
 4. **Starters' emails:** Ivan's and Dina's umi.store addresses for
    `meetBot.starters`.
 5. **Recall webhook secret:** Recall dashboard (ap-northeast-1) →
