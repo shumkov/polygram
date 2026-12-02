@@ -299,6 +299,7 @@ describe('a meeting\'s tasks', () => {
       assert.doesNotMatch(task, /never confirmed from a meeting/);
       const end = renderJobVoice({ backend, voiceCall: 'end', meet: true });
       assert.match(end, /notes/);
+      assert.match(end, /which role/, 'the notes name the roles that were asked');
     }
     assert.doesNotMatch(renderJobVoice({ voiceCall: 'task' }), /Google Meet/, 'a call keeps its own wording');
   });
@@ -442,6 +443,7 @@ describe('/meet with no link creates a meeting (Ivan, 2026-12-02)', () => {
     assert.equal(s.made.length, 1);
     assert.match(reply, new RegExp(`Meeting: ${CREATED.replace(/[.]/g, '\\.')}`));
     assert.match(reply, /admit it/);
+    assert.match(reply, /a role asked in the meeting answers in its own topic/);
     const [row] = f.rows();
     assert.equal(row.meet_url, CREATED);
     assert.equal(row.mode, 'chat');

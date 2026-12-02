@@ -16,11 +16,19 @@
         "confirmed_by_voice": {
           "type": "boolean",
           "description": "true only when the request was read back in one short sentence to the person who brought Shumabit and they said a clear yes; otherwise false."
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The role to ask, from \"## Roles you can ask\", only when the person named it; null for the background work of the person who brought you."
         }
       },
       "required": [
         "task",
-        "confirmed_by_voice"
+        "confirmed_by_voice",
+        "role"
       ],
       "additionalProperties": false
     }

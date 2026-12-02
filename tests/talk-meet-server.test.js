@@ -91,6 +91,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
       return {
         callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode, modeLocked: false, tasksAllowed: true,
         chatLabel: 'Ivan DM', callerName: 'Ivan', place: { kind: 'private', label: 'Ivan DM', role: null },
+        roles: [{ name: 'ops', about: 'Operations', label: 'UMI management · ops' }],
         context: '[2026-12-02 08:55 UTC] Ivan (caller): план на декабрь',
         silenceEndS: 600, maxDurationS: 3600, engine: 'openai', openai: { voice: 'cinder', idleTimeoutS: 30 },
       };
@@ -319,4 +320,26 @@ test('ask_agent from an addressed turn reaches the daemon labelled with the aske
   assert.ok(seen.includes('status:working'), JSON.stringify(seen));
   h.setTask({ state: 'done', result: 'В декабре: запуск зимней коллекции и инвентаризация.' });
   await waitFor(() => h.recallCalls.chat.some((c) => /зимней коллекции/.test(c.text) && /Telegram/.test(c.text)), 8000);
+});
+
+test('a role asked in a meeting: the daemon gets the role, the session lists it, the chat line names it and its topic', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.recallCalls.create.length === 1);
+  const bot = h.recallCalls.create[0];
+  const { pageKey } = (await h.post('/api/meet/token', { token: bot.pageUrl.split('#')[1] })).body;
+  await h.post('/api/meet/connect', { pageKey, sdp: OFFER });
+  await waitFor(() => h.sideband.connections.length === 1);
+  assert.match(h.sessions[0].session.instructions, /- ops: Operations/);
+  const conn = h.sideband.connections[0];
+  // The bot's name in what GPT-Live heard opens the addressed window.
+  conn.send({ type: 'session.input_transcript.delta', event_id: 'in_1', delta: 'Шумабит, спроси Опс, какой план на неделю?', start_ms: 0, end_ms: 1500 });
+  await new Promise((r) => setTimeout(r, 100));
+  conn.send({ type: 'response.event', event_id: 'ev_1', delegation_id: 'd1',
+    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c1', name: 'ask_agent', arguments: JSON.stringify({ task: 'Какой план на неделю?', role: 'ops', confirmed_by_voice: false }) } } });
+  await waitFor(() => h.daemonCalls.submit.length === 1);
+  assert.equal(h.daemonCalls.submit[0].role, 'ops');
+  h.setTask({ state: 'done', result: 'Запуск зимней коллекции 10-го.' });
+  await waitFor(() => h.recallCalls.chat.some((c) => /^Ops: Запуск зимней коллекции/.test(c.text)), 8000);
+  const line = h.recallCalls.chat.find((c) => /^Ops: /.test(c.text)).text;
+  assert.match(line, /\(full answer in Telegram: UMI management · ops\)$/);
 });

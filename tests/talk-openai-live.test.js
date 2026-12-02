@@ -85,7 +85,7 @@ describe('the session configuration', () => {
     assert.match(prompts.instructions, /A result that asks the caller to confirm a step, followed by their clear yes, counts as the read-back/);
     const tool = prompts.askAgentTool;
     // A strict function lists every property as required.
-    assert.deepEqual(tool.parameters.required, ['task', 'confirmed_by_voice']);
+    assert.deepEqual(tool.parameters.required, ['task', 'confirmed_by_voice', 'role']);
     assert.equal(tool.parameters.properties.confirmed_by_voice.type, 'boolean');
   });
 
@@ -129,7 +129,7 @@ describe('the session configuration', () => {
     assert.equal(delegation.responses.parallel_tool_calls, false);
     assert.equal(delegation.responses.tool_choice, 'auto');
     assert.deepEqual(delegation.responses.tools.map((tool) => [tool.type, tool.name]), [['function', 'ask_agent'], ['function', 'name_speaker']]);
-    assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task', 'confirmed_by_voice']);
+    assert.deepEqual(delegation.responses.tools[0].parameters.required, ['task', 'confirmed_by_voice', 'role']);
     assert.ok(delegation.acknowledgement_delay_ms >= 0 && delegation.acknowledgement_delay_ms <= 800);
     assert.equal(config({ backendModel: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
   });
@@ -358,5 +358,39 @@ describe('the sideband', () => {
     await assert.rejects(sideband.attach(), (err) => err.code === 'OPENAI_SIDEBAND_FAILED');
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(server.connections.length, 1);
+  });
+});
+
+describe('phase 2: roles', () => {
+  const ROLES = [{ name: 'ops', about: 'Operations: plans, stock', label: 'UMI management · ops' }, { name: 'finance', about: 'Money', label: 'UMI management · finance' }];
+
+  test('the talker and the backend get the roles a call may ask; ask_agent takes a role or null', () => {
+    const session = live.buildSessionConfig({
+      prompts: PROMPTS, call: { callerName: 'Ivan', chatLabel: 'Ivan DM', context: '', roles: ROLES },
+      settings: { voice: 'marin', idleTimeoutS: null }, now: Date.UTC(2026, 11, 2, 12, 0),
+    });
+    for (const text of [session.instructions, session.delegation.responses.instructions]) {
+      assert.match(text, /## Roles you can ask/);
+      assert.match(text, /- ops: Operations: plans, stock \(answers in UMI management · ops\)/);
+      assert.match(text, /- finance: Money/);
+    }
+    assert.match(session.delegation.responses.instructions, /финансы.*finance|any language/);
+    const tool = session.delegation.responses.tools.find((x) => x.name === 'ask_agent');
+    assert.deepEqual(tool.parameters.properties.role.type, ['string', 'null']);
+    assert.ok(tool.parameters.required.includes('role'));
+    const none = live.buildSessionConfig({ prompts: PROMPTS, call: { callerName: 'Ivan', chatLabel: 'Ivan DM', context: '' }, settings: { voice: 'marin', idleTimeoutS: null }, now: 0 });
+    assert.doesNotMatch(none.instructions, /## Roles you can ask/);
+  });
+
+  test('a meeting gets the starter\'s roles but no greeting', () => {
+    const session = live.buildMeetSessionConfig({
+      prompts: require('../voice-call/meet-live.json'),
+      meeting: { starterName: 'Ivan', homeLabel: 'Ivan DM', mode: 'chat', context: '', roles: ROLES },
+      settings: { voice: 'cinder', idleTimeoutS: null }, now: 0,
+    });
+    assert.match(session.instructions, /## Roles you can ask/);
+    assert.match(session.delegation.responses.instructions, /- ops: /);
+    assert.deepEqual(session.input, []);
+    assert.deepEqual(session.delegation.responses.tools[0].parameters.properties.role.type, ['string', 'null']);
   });
 });

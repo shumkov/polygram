@@ -37,7 +37,7 @@ function fakeClock(start = 1_000_000) {
   };
 }
 
-function fixture({ submit, refresh, open = true } = {}) {
+function fixture({ submit, refresh, open = true, roles = null, homeRole = null } = {}) {
   const clock = fakeClock();
   const sent = [];
   const sideband = { isOpen: () => open, send: (event) => { if (!open) return false; sent.push(event); return true; } };
@@ -55,7 +55,10 @@ function fixture({ submit, refresh, open = true } = {}) {
     },
     refresh: async (taskId) => { calls.refresh.push(taskId); return refresh ? refresh(taskId) : states.get(taskId); },
   };
-  const call = { callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [], lastReply: null };
+  const call = {
+    callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [], lastReply: null,
+    ...(roles ? { roles } : {}), ...(homeRole ? { place: { kind: 'topic', label: 'Home', role: { name: homeRole, about: '' } } } : {}),
+  };
   const closedWith = [];
   const logs = [];
   const heard = [];
@@ -717,5 +720,56 @@ describe('a rare "still on it" line during a long task', () => {
     ack(h);
     await h.clock.advance(3_000);
     assert.equal(lines(h).length, 1, 'once the result has been said');
+  });
+});
+
+describe('asking a role from the call', () => {
+  const ROLES = [{ name: 'ops', about: 'Operations', label: 'UMI management · ops' }, { name: 'finance', about: 'Money', label: 'UMI management · finance' }];
+  const outputOf = (f, callId) => JSON.parse(f.sent.find((e) => e.type === 'response.item.create' && e.item.call_id === callId).item.output);
+
+  test('a listed role goes with the task, matched case-insensitively; the home\'s own role is the home', async () => {
+    const f = fixture({ roles: ROLES, homeRole: 'finance' });
+    await f.functionCall({ task: 'Plan this week?', role: 'Ops', confirmed_by_voice: false }, { callId: 'call_1', delegationId: 'd1' });
+    await f.functionCall({ task: 'Margin?', role: 'finance', confirmed_by_voice: false }, { callId: 'call_2', delegationId: 'd2' });
+    await f.functionCall({ task: 'Orders?', role: null, confirmed_by_voice: false }, { callId: 'call_3', delegationId: 'd3' });
+    await flush();
+    assert.deepEqual(f.calls.options, [{ role: 'ops' }, {}, {}]);
+    assert.deepEqual(f.call.turns.filter((x) => x.kind === 'task').map((x) => x.role ?? null), ['ops', null, null]);
+  });
+
+  test('a role the call does not offer starts nothing; the talker is told to say so and name the roles it can ask', async () => {
+    const f = fixture({ roles: ROLES });
+    await f.functionCall({ task: 'Ad budget?', role: 'marketing', confirmed_by_voice: false });
+    await flush();
+    assert.deepEqual(f.calls.submit, []);
+    const out = outputOf(f, 'call_1');
+    assert.equal(out.status, 'refused');
+    assert.equal(out.reason, 'unknown-role');
+    assert.match(out.note, /ops, finance/);
+  });
+
+  test('a refusal from the service (not a member any more) is a refusal, not a started task', async () => {
+    const f = fixture({ roles: ROLES, submit: () => ({ error: 'not-member' }) });
+    await f.functionCall({ task: 'Plan?', role: 'ops', confirmed_by_voice: false });
+    await flush();
+    const out = outputOf(f, 'call_1');
+    assert.equal(out.status, 'refused');
+    assert.equal(out.reason, 'not-member');
+  });
+
+  test('a role\'s result says whose it is and where its details are', async () => {
+    const f = fixture({ roles: ROLES });
+    await f.functionCall({ task: 'Plan this week?', role: 'ops', confirmed_by_voice: false });
+    await flush();
+    f.states.set('t1', { state: 'done', result: 'Winter launch on the 10th.' });
+    f.sent.length = 0;
+    await f.clock.advance(2_500);
+    const [append] = f.sent.filter((e) => e.type === 'session.commentary.append');
+    assert.match(append.content, /from the ops role/);
+    assert.match(append.content, /Ops says/);
+    assert.match(append.content, /UMI management · ops/);
+    f.emit({ type: 'session.commentary.appended', client_event_id: append.event_id, start_ms: 1, end_ms: 1 });
+    const resultTurn = f.call.turns.find((x) => x.kind === 'result');
+    assert.equal(resultTurn?.role, 'ops');
   });
 });
