@@ -85,6 +85,31 @@ describe('ipc round-trip', () => {
     assert.deepEqual(res.sessions, [{ session_key: '-1003369922517:37', in_flight: 2 }]);
   });
 
+  // A turn can end while a shell it started in the background keeps running.
+  // No handler is in flight, yet a restart kills that work, so the pre-flight
+  // must name the session.
+  test('busy op counts a session whose background work outlived its turn', async () => {
+    await startServer(createIpcHandlers({
+      botName: 'shumabit',
+      getInFlightHandlers: () => new Map(),
+      getBackgroundSessions: () => ['-1004462674958:576'],
+      handleSendOverIpc: async () => ({}),
+    }));
+    const res = await ipcClient.call({ path: sockPath, op: 'busy' });
+    assert.equal(res.ok, true);
+    assert.equal(res.in_flight, 1);
+    assert.deepEqual(res.sessions, [{ session_key: '-1004462674958:576', in_flight: 1, background: true }]);
+  });
+
+  // The daemon must hand the op its live background-work sessions; a handler
+  // set built without them would answer "idle" while a shell runs.
+  test('the daemon wires background-work sessions into the busy op', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'polygram.js'), 'utf8');
+    const handlers = source.slice(source.indexOf('handlers: createIpcHandlers({'));
+    const wiring = handlers.slice(0, handlers.indexOf('requestDeployRestart,'));
+    assert.match(wiring, /getBackgroundSessions: \(\) => listWorkingSessions\(pm, \{ inFlightHandlers \}\)/);
+  });
+
   test('busy op on an idle daemon is a clear go-ahead', async () => {
     await startServer(createIpcHandlers({
       botName: 'umi-assistant',

@@ -34,6 +34,7 @@ async function startProductionServer({
   bot,
   runtimeDir,
   inFlightHandlers,
+  backgroundSessions = [],
   requestDeployRestart,
   daemonIdentity,
 }) {
@@ -48,6 +49,7 @@ async function startProductionServer({
       botName: bot,
       daemonIdentity,
       getInFlightHandlers: () => inFlightHandlers,
+      getBackgroundSessions: () => backgroundSessions,
       handleSendOverIpc: async () => ({}),
       requestDeployRestart,
     }),
@@ -93,6 +95,30 @@ describe('polygram-ipc operator CLI', () => {
     assert.doesNotMatch(stdout, /session|socket|path/i);
     assert.doesNotMatch(stdout, new RegExp(sensitiveSessionKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.doesNotMatch(stdout, /3369922517|451328391/);
+  });
+
+  // 2026-12-02 09:52: the photoroom role's turn had ended but its background
+  // shell still ran, the deploy gate read 0 from this command, and the
+  // restart killed the work. The aggregate the gate reads must count it.
+  test('busy counts a session whose background work outlived its turn', async () => {
+    const bot = 'ops';
+    const { elsewhere, runtimeDir } = createFixture();
+    const sensitiveSessionKey = '-1004462674958:576';
+    await startProductionServer({
+      bot,
+      runtimeDir,
+      inFlightHandlers: new Map(),
+      backgroundSessions: [sensitiveSessionKey],
+    });
+
+    const { stdout, stderr } = await runCli([bot, 'busy'], {
+      cwd: elsewhere,
+      runtimeDir,
+    });
+
+    assert.equal(stderr, '');
+    assert.equal(stdout, `${JSON.stringify({ bot, in_flight: 1 })}\n`);
+    assert.doesNotMatch(stdout, /4462674958/);
   });
 
   test('no subcommand retains the existing path, ping, DONE output', async () => {

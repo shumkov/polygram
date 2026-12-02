@@ -38,7 +38,8 @@ These are independent claims. Passing one does not imply the others.
 - Restarting Shumabit leaves UMI Assistant, Water, and every tmux owner
   unchanged.
 - Restarting Water leaves both Polygram bots and every tmux owner unchanged.
-- Polygram records signal-time busy state, exposes an IPC busy check, fences
+- Polygram records signal-time busy state, exposes an IPC busy check (in-flight
+  handlers, plus sessions whose background work outlived its turn), fences
   reply-bearing delivery, and persists clean/crash shutdown disposition.
 - Water has a bounded shutdown barrier and crash-safe inbound handoff.
 - Claude CLI processes launched by Polygram, Water, and the managed operator
