@@ -497,13 +497,20 @@ messages out; backend tools `ask_agent` only
   it such a step waits for the starter (in the meeting or typed). The
   untrusted block holds the request, prefixed with the asker's Meet name
   (in `talk` mode the current speaker's). Header `via="meet"`, powers as D5.
-- **Phase 2, roles:** `ask_agent({ task, role })` to a mailbox role's
-  session (`mailbox.roles.<role>.target`), accepted only when the starter is
-  a member of that role's chat (typed-message parity); parallel tasks, each
-  relayed as it lands ("Finance: …; ops is still working"). Code changes:
-  the task row stores its route and `call_status`, `callerInputOf` and
-  `prepare` read it (today they derive it from the call's place); the call
-  task trust boundary accepts a meet task's recorded role target.
+- **Phase 2, roles** (approved by Ivan 2026-12-02, built for calls and
+  meetings alike; the design is `docs/voice-call-roles-spec.md`, "Phase 2"):
+  `ask_agent({ task, confirmed_by_voice, role })` to a mailbox role's
+  session. The meeting's role list is the roles the starter could call
+  (their topic takes calls, the starter a member), given at `meet_claim`.
+  The task row records its route, which `call_status` and the trust
+  boundary read. The task's header names the starter as for a home task
+  (`via="meet"`, `confirmed_by_voice` only after the read-back and the
+  starter's yes). In chat mode a role is asked through the bot ("Шумабит,
+  спроси Опс…"), since a task needs the bot's name; Meet-chat questions
+  still go to the home. Tasks for several roles run in parallel. Results go
+  to the Meet chat as "Ops: … (full answer in Telegram: <role topic>)" and
+  are spoken when the bot may speak. The notes name the roles that were
+  asked. No greeting in a meeting.
 
 ### 9. Limits and the end
 
