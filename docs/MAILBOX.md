@@ -590,8 +590,10 @@ with backoff from 1 to 30 minutes while the session is paused or busy.
   Active stops keep the 👍 reaction; idle stops stay silent. No pause notice
   is posted. `/automation status` reports the actual pause and job counts;
   `enabled` does not guarantee that inactivity has been proven. If a stopped
-  process was destroyed, queued work waits for a recovered process's idle
-  proof; the unknown-job recovery poller does not recover `interrupted` jobs.
+  process was destroyed, the next queued job wakes the session: the
+  external-jobs drain spawns it and waits for a fresh process's idle proof
+  (see [`EXTERNAL_JOBS_API.md`](./EXTERNAL_JOBS_API.md)). The unknown-job
+  recovery poller does not recover `interrupted` jobs.
 - Mailbox roles are identified by their resolved session, including General.
   A non-mailbox route sharing a role session follows the same interrupt-only
   stop policy. Dedicated infrastructure and recorded-notification destinations
