@@ -80,11 +80,14 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
   const daemonCalls = { claim: [], update: [], mode: [], end: [], submit: [] };
   let taskState = { state: 'pending' };
   let pollAnswer = { requests: [{ requestId: REQ, link: 'https://meet.google.com/abc-defg-hij' }], active: [], stops: [] };
+  let polls = 0;
   const daemon = {
-    meetPoll: async () => pollAnswer,
+    meetPoll: async () => { polls += 1; return pollAnswer; },
     meetClaim: async ({ requestId }) => {
       daemonCalls.claim.push(requestId);
-      pollAnswer = { requests: [], active: [{ requestId: REQ, mode: 'chat' }], stops: [] };
+      // A claimed meeting is polled back in the mode it was claimed in, as
+      // the daemon stores it.
+      pollAnswer = { requests: [], active: [{ requestId: REQ, mode }], stops: [] };
       return {
         callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode, modeLocked: false, tasksAllowed: true,
         chatLabel: 'Ivan DM', callerName: 'Ivan', place: { kind: 'private', label: 'Ivan DM', role: null },
@@ -125,7 +128,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
     const res = await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  return { base, post, daemonCalls, recallCalls, sessions, sideband, shutdown, setPoll: (a) => { pollAnswer = a; }, setTask: (x) => { taskState = x; } };
+  return { base, post, daemonCalls, recallCalls, sessions, sideband, shutdown, polls: () => polls, setPoll: (a) => { pollAnswer = a; }, setTask: (x) => { taskState = x; } };
 }
 
 const event = (name, inner) => JSON.stringify({ event: name, data: { data: inner, bot: { id: BOT_ID, metadata: {} } } });
@@ -223,6 +226,12 @@ test('talk mode: the page\'s gate is opened on its first poll, and again after i
   await waitFor(() => h.recallCalls.create.length === 1);
   const token = h.recallCalls.create[0].pageUrl.split('#')[1];
   const { pageKey } = (await h.post('/api/meet/token', { token })).body;
+  // The daemon's poll reports the meeting's stored mode while it runs: let
+  // it come round after the claim before the page's first poll, so the
+  // order is fixed rather than left to timing.
+  const seen = h.polls();
+  await waitFor(() => h.polls() >= seen + 2);
+  assert.deepEqual(h.daemonCalls.mode, [], 'the poll did not switch the meeting\'s mode');
   assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body.commands, ['open']);
   assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body.commands, ['open']);
 });
