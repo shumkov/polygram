@@ -435,6 +435,10 @@ describe('the chat button', () => {
   test('only a t.me link to a bot chat or a supergroup topic becomes a path to open', () => {
     assert.equal(L.chatLinkPath('https://t.me/c/3369922517/24'), '/c/3369922517/24');
     assert.equal(L.chatLinkPath('https://t.me/shumobot'), '/shumobot');
+    // A forum's General links the /talk message; a topic may link its message.
+    assert.equal(L.chatLinkPath('https://t.me/c/4462674958/812'), '/c/4462674958/812');
+    assert.equal(L.chatLinkPath('https://t.me/c/3369922517/24/9001'), '/c/3369922517/24/9001');
+    assert.equal(L.chatLinkPath('https://t.me/c/1/2/3/4'), null);
     for (const bad of ['https://evil.example/c/1/2', 'https://t.me/c/1/2?start=x', 'https://t.me/+abc', 'tg://resolve', '', null, 7]) {
       assert.equal(L.chatLinkPath(bad), null, String(bad));
     }

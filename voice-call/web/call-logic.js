@@ -58,7 +58,7 @@
    * openTelegramLink posts): a bot chat or a supergroup topic; null for
    * anything else.
    */
-  const CHAT_LINK = /^https:\/\/t\.me(\/(?:[A-Za-z0-9_]{5,32}|c\/\d{1,20}\/\d{1,12}))$/;
+  const CHAT_LINK = /^https:\/\/t\.me(\/(?:[A-Za-z0-9_]{5,32}|c\/\d{1,20}\/\d{1,12}(?:\/\d{1,12})?))$/;
   function chatLinkPath(url) {
     const m = typeof url === 'string' ? CHAT_LINK.exec(url) : null;
     return m ? m[1] : null;

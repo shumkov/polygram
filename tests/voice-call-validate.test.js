@@ -29,6 +29,8 @@ const OPEN_FORUM = '-1009';
 const TEAM_FORUM = '-1010';
 // Like Shumabit@UMI: topics isolated, none listed in the config.
 const BARE_FORUM = '-1011';
+// Like UMI markebot: a supergroup whose General takes calls.
+const MARKEBOT = '-1004462674958';
 const SDK_CHAT = '77';
 const OFF_CHAT = '88';
 const NOW = Date.UTC(2026, 10, 29, 12, 0, 0);
@@ -51,6 +53,7 @@ function baseConfig(keyFile, overrides = {}) {
       [OPEN_FORUM]: { name: 'Shared forum', pm: 'cli', voiceCall: true, topics: { 7: 'Planning' } },
       [TEAM_FORUM]: { name: 'Team', pm: 'cli', isolateTopics: true, voiceCall: true, topics: { 3: 'Visual', 5: { name: 'Quiet', voiceCall: false } } },
       [BARE_FORUM]: { name: 'Shumabit@UMI', pm: 'cli', isolateTopics: true, voiceCall: true },
+      [MARKEBOT]: { name: 'UMI markebot', pm: 'cli', isolateTopics: true, voiceCall: true },
       [SDK_CHAT]: { name: 'SDK chat', voiceCall: true },
       [OFF_CHAT]: { name: 'Plain chat', pm: 'cli' },
     },
@@ -215,6 +218,25 @@ describe('call_validate', () => {
     const startToken = new URL(url).searchParams.get('startapp');
     const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
     assert.deepEqual(out.place, { kind: 'topic', label: 'Shumabit@HOME · Music', role: { name: 'instagram', about: 'Instagram organic' } });
+  });
+
+  // Ivan, 2026-12-02: no Open chat button in UMI markebot's General (the
+  // cmo role's place): a General has no topic to link. The link is the
+  // /talk message, which Telegram opens in its chat (General); a topic
+  // opens at that message too.
+  test('the chat link points at the /talk message: a forum\'s General gets one, a topic opens at it', (t) => {
+    const f = fixture(t);
+    const linkOf = (chatId, threadId, messageId) => {
+      const { url } = f.service.createStartLink({ chatId, threadId, userId: 43, messageId });
+      const startToken = new URL(url).searchParams.get('startapp');
+      return f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken }).chatLink;
+    };
+    assert.equal(linkOf(MARKEBOT, null, 812), 'https://t.me/c/4462674958/812');
+    assert.equal(linkOf(FORUM, '24', 9001), 'https://t.me/c/3369922517/24/9001');
+    // No message known (a link posted before this version): a topic still
+    // links its topic; a General has nothing to point at.
+    assert.equal(linkOf(FORUM, '24', null), 'https://t.me/c/3369922517/24');
+    assert.equal(linkOf(MARKEBOT, null, null), null);
   });
 
   test('topics inherit voiceCall from their chat, and a forum General takes calls too', (t) => {
@@ -479,7 +501,7 @@ describe('/talk start link', () => {
     const m = /^https:\/\/t\.me\/shumobot\/talk\?startapp=([A-Za-z0-9_-]+)$/.exec(url);
     assert.ok(m, url);
     assert.equal(label, 'Ivan DM');
-    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, userId: String(OPERATOR), expiresAt });
+    assert.deepEqual(verifyStartToken(m[1], { key: f.key(), now: NOW }), { chatId: DM, threadId: null, userId: String(OPERATOR), expiresAt, messageId: null });
     assert.equal(fs.statSync(f.config.bot.voiceCallApp.tokenKeyFile).mode & 0o777, 0o600);
   });
 
