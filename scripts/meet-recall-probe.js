@@ -134,6 +134,14 @@ async function main() {
   let pendingAddress = null; // { detectedAt, turnEndAt }
   let outputInTurn = false;
   const participants = new Map();
+  const audioIn = { frames: 0, voiced: 0, maxRms: 0 };
+  const audioTimer = setInterval(() => {
+    if (!audioIn.frames) return;
+    log('audio-in', { ...audioIn });
+    say(`meeting audio to GPT-Live: ${audioIn.frames} frames, ${audioIn.voiced} voiced, max rms ${audioIn.maxRms}`);
+    audioIn.frames = 0; audioIn.voiced = 0; audioIn.maxRms = 0;
+  }, 15_000);
+  audioTimer.unref();
 
   function command(cmd) {
     commands.push(cmd);
@@ -183,6 +191,7 @@ async function main() {
     switch (event.type) {
       case 'session.input_transcript.delta': {
         if (typeof event.delta !== 'string') return;
+        if (!lastInputDeltaAt) say('first input transcript from GPT-Live');
         lastInputDeltaAt = Date.now();
         outputInTurn = false;
         brain.inputDelta(event.delta);
@@ -200,6 +209,18 @@ async function main() {
       case 'session.output_audio.delta':
         brain.outputActivity();
         break;
+      case 'session.input_audio.append': {
+        // Reflected meeting audio: counted, to show whether the meeting reaches GPT-Live.
+        if (typeof event.audio !== 'string') break;
+        const pcm = Buffer.from(event.audio, 'base64');
+        let sum = 0;
+        for (let i = 0; i + 1 < pcm.length; i += 2) { const v = pcm.readInt16LE(i); sum += v * v; }
+        const rms = Math.sqrt(sum / Math.max(1, pcm.length / 2));
+        audioIn.frames += 1;
+        if (rms >= 500) audioIn.voiced += 1;
+        audioIn.maxRms = Math.max(audioIn.maxRms, Math.round(rms));
+        break;
+      }
       case 'response.event': {
         const nested = event.event;
         if (nested?.type === 'response.output_item.done' && nested.item?.type === 'function_call') onFunctionCall(nested.item);
@@ -234,7 +255,8 @@ async function main() {
     const { sessionId, answer } = await createLiveSession({ key, session, offer: sdp });
     liveSessionId = sessionId;
     sideband = createSideband({ sessionId, getKey: getOpenAIKey, onEvent: onLiveEvent, onLost: (code) => { log('sideband-lost', { code }); stop('sideband-lost'); }, ref: 'probe' });
-    say(`GPT-Live session up (voice ${args.voice}, mode ${args.mode})`);
+    await sideband.attach();
+    say(`GPT-Live session up and sideband attached (voice ${args.voice}, mode ${args.mode})`);
     return answer;
   }
 
@@ -352,6 +374,7 @@ async function main() {
     command('end');
     clearInterval(ticker);
     clearInterval(statusTimer);
+    clearInterval(audioTimer);
     if (botId) await recall.leave(botId).catch((e) => log('leave-error', { code: e.code }));
     if (sideband) {
       sendSideband({ type: 'session.close' });
