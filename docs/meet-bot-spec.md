@@ -229,7 +229,7 @@ polygram daemon: row (kind meet), rights, caps, tasks, results, end job
    ▲  IPC: meet_poll, meet_claim, meet_update, call_submit, call_status, call_end
    │
 polygram-talk (VPS)
-   ├─ Recall adapter ─ HTTPS ─► Recall bot in the Meet, signed in as Shumabit
+   ├─ Recall adapter ─ HTTPS ─► Recall bot "Shumabit (AI)" in the Meet, admitted by the host
    │     ◄─ signed webhooks: speech_on (who speaks), joins, leaves, chat
    ├─ GPT-Live: session create + sideband, as for calls (openai-live.js,
    │     openai-call.js): transcripts, ask_agent, results, speaker notes
@@ -250,11 +250,13 @@ polygram-talk (VPS)
   `^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}$` (query dropped);
   fresh messages only, no `sender_chat`, no bots, the sender in
   `meetBot.starters` and a member of the place. The place is the meeting's
-  **home**: its session gets the tasks and the end job. Reply: "Shumabit is
-  joining abc-defg-hij as shumabit@<domain>. Add that address to the
-  meeting's invite so Meet lets it in, and tell external guests an AI
-  assistant will listen. Answers to its tasks are posted here. /meet stop
-  ends it. Meeting time left here today: N min."
+  **home**: its session gets the tasks and the end job. Fresh messages only:
+  a replay, or a backlog older than 2 minutes, joins nothing. Reply:
+  "Shumabit is joining abc-defg-hij (mode chat). It joins as "Shumabit
+  (AI)" and asks to join: admit it in the meeting. Tell external guests an
+  AI assistant will listen. Answers to its tasks are posted here. /meet stop
+  ends it. Meeting time left here today: N min." Where no chat or topic has
+  `meet`, `/meet` is plain text for the agent.
 - **Hand-off:** the daemon writes a `requested` row with a random request
   id (a handle, not a credential). The talk service polls `meet_poll` every
   2 s (request ids and links to start, request ids to stop, mode changes),
@@ -263,16 +265,21 @@ polygram-talk (VPS)
   `call_validate` returns: place, starter, caps, silence end, plus the
   mode; a second claim gets `claimed`), registers the call in its registry
   itself (as `call/start` does after `call_validate`), creates the bot and
-  reports `meet_update {callId, botId, status}`. Polling keeps today's
-  direction (the talk service is the IPC client).
+  reports `meet_update {callId, botId}`; a mode switched in the meeting goes
+  back as `meet_mode {callId, mode}`. Polling keeps today's direction (the
+  talk service is the IPC client). A request not claimed within 10 minutes
+  never starts (a Meet link may be reused later) and says so in the home
+  place; a meeting still open after 2 hours is ended (`expired`); a refused
+  claim posts why. Minutes count from the claim.
 - **The Live session** starts when the bot's page loads. Recall stores the
   page URL, so it carries a single-use page token, never the callId (the
   callId is the bearer credential of every `/api/call/*` and `/api/task`
   route). The page trades the token once for a page key held in memory and
   then calls only `meet/connect` (its WebRTC offer; the service creates the
   Live session with the meeting configuration, section 6, and attaches the
-  sideband, as `call/connect` does), `meet/ping` and `meet/next`.
-  `/api/task`, `/api/call/tasks` and `/api/call/audio` refuse meet calls.
+  sideband, as `call/connect` does), `meet/next` (gate commands, held up to
+  20 s, which is also its heartbeat) and `meet/report` (what the gate did).
+  The call page's API (`/api/call/*`, `/api/task`) never reaches a meeting.
 - **Stop:** `/meet stop` in the home place; "Shumabit, leave" / «Шумабит,
   выйди» said or typed by anyone (matched in code, section 5); the host
   removes the bot; everyone left (Recall `automatic_leave`, 30 s); not
@@ -280,21 +287,23 @@ polygram-talk (VPS)
   Each end closes the Live session (as calls) and posts one line in the
   home place ("Shumabit left the meeting: <reason>").
 - **Supersede per kind:** a starter's new `/meet` ends their previous
-  meeting; `/talk` and `/meet` do not end each other.
+  `/meet` (not their calendar meetings); `/talk` and `/meet` do not end
+  each other.
 - **Calendar auto-join:** the talk service reads the bot account's own
   calendar (Google Calendar API, `calendar.events.readonly`, a refresh token
-  in an owner-only file) every 60 s for events starting in the next 10
-  minutes that carry a Meet link and that the bot has not declined. For a
-  new one it asks the daemon (`meet_request {eventId, link, organizer,
-  startAt}`), which resolves the organizer's email against
-  `meetBot.starters`: a starter's event gets that person as the starter
-  and their DM as the home (`meet` must be on there), mode `chat`; anyone
-  else's event gets the home `meetBot.calendarHome` (Ivan's DM), mode
-  `listen` locked and tasks off. The bot joins at the start time (Recall's
-  `join_at`); an event already handled (by its id and start) is not joined
-  twice, and a cancelled or declined event is dropped. Our own reader
-  keeps the calendar token on the VPS instead of handing it to Recall's
-  Calendar V2, and needs no Recall calendar webhooks.
+  in an owner-only file) every 60 s for events with a Meet link starting
+  within a minute or started up to 10 minutes ago, not cancelled, not
+  all-day, not declined. For a new one it asks the daemon (`meet_request
+  {eventKey, link, organizerEmail, verified}`). The organizer counts only
+  when `verified`: the event was made in Google Calendar by that account
+  (creator = organizer, a Google iCalUID); an invitation imported from an
+  email can name any organizer. A verified starter's event gets that person
+  as the starter and their DM as the home (`meet` must be on there), mode
+  `chat`; any other event gets the home `meetBot.calendarHome` (Ivan's DM),
+  mode `listen` locked and tasks off. Every calendar join is announced in
+  its home place ("/meet stop cancels it"). An event (id and start) is
+  joined once. Our own reader keeps the calendar token on the VPS instead
+  of handing it to Recall's Calendar V2.
 - **Talk-service stop or crash:** a stop makes every meeting's bot leave and
   ends it (`service-stop`) within the 8 s stop. Call ids, bot ids and Live
   session ids are saved in the state directory until ended (the
@@ -304,31 +313,33 @@ polygram-talk (VPS)
 
 ### 3. Recall adapter
 
-`lib/talk/meet/transport-recall.js`:
+`lib/talk/meet/recall.js`:
 
 ```
-join({ meetingUrl, pageUrl, eventsUrl }) → { botId }   // retries 507 every 30 s, ≤ 10×
+createBot({ meetingUrl, botName, pageUrl, eventsUrl, loginGroupId?, maxSeconds }) → { botId }   // 507 retried every 30 s, ≤ 10×
 leave(botId)
-sendChat(botId, text, { pin }) → ok | refused          // ≤ 500 chars, plain
-status(botId) → joining | waiting | in-call | ended { subCode }
-parseEvent(req) → null | participant | speech | chat
+sendChat(botId, text, { pin }) // ≤ 500 chars, one plain line
+status(botId) → { state: joining | waiting | in-call | ended, code, subCode }
+verifyRecallRequest({ secret, headers, body }), parseRecallEvent(payload) → speech | chat | participant | null
 ```
 
 Create Bot: `bot_name` "Shumabit (AI)"; `google_meet.google_login_group_id`
-only when `meetBot.recall.googleLoginGroupId` is set (option b later);
-`join_at` for a calendar event; variant `web_4_core`, `output_media.camera` = the bot page
+only when `POLYGRAM_TALK_MEET_RECALL_LOGIN_GROUP` is set (option b later);
+variant `web_4_core`, `output_media.camera` = the bot page
 (`https://chat.umi.store/talk/meet/bot/#<single-use page token>`), `recording_config` with
 `retention: null` and one webhook realtime endpoint for
-`participant_events.join`, `.leave`, `.speech_on`, `.chat_message` (no
-transcription provider: GPT-Live transcribes), `automatic_leave` (waiting
-room 600 s, nobody joined 600 s, everyone left 30 s, in call 3,600 s).
+`participant_events.speech_on` and `.chat_message` (no transcription
+provider: GPT-Live transcribes), `automatic_leave` (waiting room 600 s,
+nobody joined 600 s, everyone left 30 s, in call = the meeting's maximum).
 Status by Retrieve Bot every 10 s until in the call, then every 60 s.
 
 Events reach `/talk/meet/events/<random per-meeting segment>` on the
 existing HTTP server behind Caddy's `/talk/` route: body size capped,
 signature and timestamp window verified before parsing, the bot id must be
-the meeting's, unknown or ended meetings dropped, the bot's own participant
-ignored (phase 0 finds how Recall marks it; never matched by name).
+the meeting's, unknown or ended meetings dropped. The bot's own lines are
+recognised by their text (what it posted), whatever name Recall shows; its
+own speaker events by its name, which holds for the signed-out bot (a
+signed-in bot needs its participant id: Stage 2).
 
 ### 4. The bot page
 
@@ -342,10 +353,12 @@ ignored (phase 0 finds how Recall marks it; never matched by name).
   service by long-poll (`POST /talk/api/meet/next`): `arm` opens the gate
   at the next onset of model speech (output above speech level after at
   least 300 ms below it); if the model is already speaking when `arm`
-  arrives, the page answers `busy` (section 5); `close` cuts at once (20 ms
-  fade); `clip` plays the disclosure clip.
-- **Fails closed:** the gate closes when a long-poll or ping fails.
-- **Heartbeat** like the call page, so the registry's idle end works.
+  arrives, the page answers `busy` (section 5); `open` opens it now (talk
+  mode); `close` cuts at once (20 ms fade).
+- **Fails closed:** the gate closes when a poll or report fails or a poll
+  hangs 30 s; the page reports its gate with each poll, so the service
+  reopens it in talk mode or re-arms a running window.
+- **Heartbeat:** each poll keeps the registry's call alive.
 - **Video:** the persona orb, animated by the gated output.
 
 ### 5. Modes and when the bot speaks
@@ -355,7 +368,7 @@ The talk service decides; the page only obeys. Three modes (Ivan,
 
 | Mode | Voice (gate) | Meet chat | Tasks |
 |---|---|---|---|
-| `chat` (default) | silent; armed only when addressed by name, then the follow-up window | answers to chat questions and task results | yes |
+| `chat` (default) | silent; armed only when addressed by name, for the addressed window | answers to chat questions and task results | yes |
 | `listen` | never | nothing but the mode line | no |
 | `talk` | open: it converses as in a `/talk` call, no name needed | task results | yes |
 
@@ -388,9 +401,10 @@ The talk service decides; the page only obeys. Three modes (Ivan,
   opens on it. Nobody hears a reply that starts mid-sentence. Phase 0
   measures the time from the name delta to the first output audio.
 - **Addressed window** (`chat` mode): from the name until 10 s after the
-  bot's last audible output; within it GPT-Live judges whether a line is for
-  it (no name needed) and the gate is re-armed after each reply; outside it
-  the gate is closed and GPT-Live's replies are dropped unheard.
+  bot's last audible output, and never past a minute after the name was
+  last heard (the model cannot keep it open by talking); within it the gate
+  stays open and GPT-Live judges whether a line is for it (no name needed);
+  outside it the gate is closed and GPT-Live's replies are dropped unheard.
 - **`talk` mode:** the gate stays open; GPT-Live's own full-duplex turn
   taking applies (it stops when someone talks over it), and results wait for
   a pause as below, so it never starts over people.
@@ -454,8 +468,8 @@ startup `input` empty (no topic messages), backend tools `ask_agent` only
   reply to this task is said or posted in that meeting, so reply only what
   every participant may hear, and if the answer must not go there, say it
   needs Telegram**; the only go is the header's user typing in Telegram. The
-  untrusted block holds the asker's Meet name, the participant names and the
-  request. Header `via="meet"`, powers as D5.
+  untrusted block holds the request, prefixed with the asker's Meet name
+  (in `talk` mode the current speaker's). Header `via="meet"`, powers as D5.
 - **Phase 2, roles:** `ask_agent({ task, role })` to a mailbox role's
   session (`mailbox.roles.<role>.target`), accepted only when the starter is
   a member of that role's chat (typed-message parity); parallel tasks, each
@@ -467,7 +481,7 @@ startup `input` empty (no topic messages), backend tools `ask_agent` only
 ### 9. Limits and the end
 
 - A meeting ends at 60 minutes in phase 1, so the code's one-hour limits
-  hold unchanged; a goodbye a minute before.
+  hold unchanged.
 - Minutes count toward `voiceCallDailyMinutes` per place and
   `voiceCallApp.monthlyMinutes` per bot, waiting-room time included;
   meetings count toward the talk service's 8 live calls.
@@ -489,13 +503,13 @@ the existing `voiceCallOpenAI`:
     { "telegramId": 68861949, "email": "<Ivan's umi.store address>" },
     { "telegramId": 451328391, "email": "<Dina's umi.store address>" }
   ],
-  "calendarHome": { "chatId": 68861949 },
-  "recall": { "region": "ap-northeast-1", "googleLoginGroupId": null }
+  "calendarHome": { "chatId": 68861949 }
 }
 ```
 
-Recall's API host is always `https://<region>.recall.ai` (the account is
-in `ap-northeast-1`). Keys in owner-only 0600 files read on each use,
+Recall's settings are polygram-talk environment variables
+(`POLYGRAM_TALK_MEET_*`, docs/voice-call-setup.md §11); its API host is
+always `https://<region>.recall.ai` (the account is in `ap-northeast-1`). Keys in owner-only 0600 files read on each use,
 header only, no redirects: the Recall API key
 (`~/.config/polygram/recall.key`), Recall's webhook secret, and the
 calendar token (`google-calendar.json`: an OAuth client of the umi.store
@@ -507,14 +521,17 @@ hard stop).
 ## Privacy and security
 
 - **Disclosure:** the bot's tile shows "Shumabit (AI)"; on joining it posts
-  and pins (English and Russian):
-  "Shumabit is UMI's AI assistant. It listens to this call and answers when
-  addressed. Audio is processed by Recall.ai and OpenAI. Say or type
-  "Shumabit, leave" to remove it." Only if that post is refused does the
-  page play the same sentence as a fixed clip (OpenAI's advice for exact
-  wording), in every mode, also when someone joins later (at most once per
-  2 minutes). The `/meet` reply reminds the starter to tell external guests
-  beforehand.
+  and pins (English and Russian): "UMI's AI assistant Shumabit is in this
+  call. It listens to this call and answers when called by name. Audio is
+  processed by Recall.ai and OpenAI. Say or type "Shumabit, leave" to remove
+  it." Where Meet refuses the pin it is posted unpinned; where the chat
+  refuses it altogether the bot leaves (`no-disclosure`): it never stays
+  without saying what it is. The `/meet` reply reminds the starter to tell
+  external guests beforehand.
+- **Calendar invitations** from anyone make the bot join (listen-only) and
+  hand the transcript to the calendar home's session; recommended in the
+  bot account's Google Calendar settings: add invitations only from known
+  senders.
 - **Where data goes:** Recall (the meeting's media, in memory only); OpenAI
   (the meeting's audio and transcripts through GPT-Live, and the role work
   when a place runs on Codex; API data is not used for training, abuse logs
@@ -529,9 +546,10 @@ hard stop).
   participant list is information, not a guard.
 - **Webhooks** are verified before parsing; nothing in an event can name a
   task target or a user.
-- **Same-user gap:** the Recall key is readable by agent sessions running as
-  the bot's user, like the bot token and the IPC secret. The Google SSO
-  private key is made on Ivan's Mac and not kept on the VPS; the bot's
+- **Same-user gap:** the Recall key, the webhook secret and the calendar
+  token are readable by agent sessions running as the bot's user, like the
+  bot token and the IPC secret; a request id read from the database can be
+  claimed while it is requested. The bot's
   Google account holds nothing but invites; the Workspace super-admin uses
   2-step verification.
 
@@ -560,11 +578,12 @@ line goes, ≈ $3/h.
 | Recall sign-in broken or Create Bot keeps failing | End line with the sub-code. |
 | The page's Live session fails or closes | The call's reasons apply; the bot leaves with an end line. |
 | The page loses the talk service | The gate closes (fails closed); a lost heartbeat ends the call as for calls. |
-| External chat blocked | Quiet-mode answers cannot be posted: the bot says once that it can't write here and switches to `addressed`. |
+| Meet chat refused | The disclosure goes unpinned; refused altogether, the bot leaves (`no-disclosure`). |
 | The page hears the bot itself | Echo cancellation in the page; if phase 0 shows a loop, the sideband mutes GPT-Live's input while the gate is open (loses barge-in). |
 | GPT-Live misses its name (transcription) | The person repeats it; phase 0 sets the name variants; a role name or chat works too. |
 | GPT-Live replies when not addressed | Dropped by the gate; if phase 0 shows it often, a rate-limited note tells it those replies were not heard. |
-| Webhook endpoint marked failed | No speaker notes or chat: the bot leaves with end line "lost the meeting". |
+| Webhook endpoint marked failed (service unreachable a minute) | No more speaker notes or chat commands for that meeting; the voice and the gate keep working. |
+| The service stops | Bots leave before it exits; after a crash the next start sends leftover bots away. |
 | Home session busy or paused | The task waits; after 10 minutes the bot says the answer will be in Telegram. |
 
 ## Test plan
@@ -582,7 +601,7 @@ job asks for notes.
 
 Talk service: adapter request shapes with a fake `fetch` (the region host,
 `retention: null`, `web_4_core`, `bot_name`, no login group unless
-configured, no key in URLs, no redirects, the 507 retry, `join_at`);
+configured, no key in URLs, no redirects, the 507 retry);
 webhook verification (signature, timestamp, bot id, size, unknown segment,
 the bot itself); the start: a single-use page token, the callId never in
 the page URL, meet calls refused on `/api/task`, `/api/call/tasks`,
@@ -642,7 +661,9 @@ itself; "Shumabit, leave"; the end line and the notes.
 - Re-adopting live meetings after a talk-service restart.
 - Voice confirmation by the starter's own voice; recognising outsiders by
   email (Recall's calendar matching).
-- Health checks for the Recall login and the SSO certificate's expiry.
+- The bot's own participant id (a signed-in bot shows its account name).
+- A limit on simultaneous calendar meetings per home place; a replay
+  cache for webhooks.
 - Rate limits per participant on chat questions; a task cap tuned from use.
 
 ## Reuse and new code
@@ -655,20 +676,19 @@ itself; "Shumabit, leave"; the end line and the notes.
 | Call rows, caps, membership, task numbering, result capture, end job | `lib/voice-call/*` |
 | IPC client, call registry, heartbeat and silence end | `lib/talk/{daemon-client,calls}.js` |
 
-New: `lib/talk/meet/{transport-recall,meeting}.js` (meeting: gate control,
-address detection, the Recall speakers source, modes, chat), the bot page and
-its gate, routes `/talk/meet/events/…` and `/talk/api/meet/{connect,ping,next}`
-with the page token, `voice-call/meet-live.json` and the disclosure clip;
-engine changes: per-call prompts in `openai-engine.js` (today one set at
-construction) and a meet branch in `buildSessionConfig` (no place lines,
-empty `input`, `ask_agent` only); `openai-call.js` options (no diarizer, an
-external speakers source, the addressed window and `not-addressed`
-outcome, results through the gate or the chat, a 1.5 s pause, unheard
-output left out of the transcript); the `/meet` command,
-`meet_poll`/`meet_claim`/`meet_update`, a migration adding `kind`,
-`meet_url`, `request_id`, `bot_id`, `mode` and the `requested`/`stopping`
-states to `voice_calls`, supersede per kind, the meet framing and its job
-powers.
+New: `lib/talk/meet/{recall,meeting,manager,calendar}.js` (Recall
+adapter; the brain: gate, modes, address detection, chat; the talk
+service's meeting manager; the calendar reader), the bot page
+(`voice-call/web/meet-bot.{html,css,js}`, `meet-gate.js`), routes
+`/talk/meet/bot/`, `/talk/meet/events/…` and
+`/talk/api/meet/{token,connect,next,report}`, `voice-call/meet-live.json`;
+engine changes (meet prompts, `buildMeetSessionConfig`, `openai-call.js`
+meeting hooks); the `/meet` command, `meet_poll`/`meet_claim`/
+`meet_update`/`meet_mode`/`meet_request`, migration 038 (`kind`,
+`request_id`, `meet_url`, `bot_id`, `mode`, `tasks_allowed`, `mode_locked`,
+`event_key`; statuses `requested` and `stopping`), supersede per kind, the
+meet task wording and job powers, the end job's notes;
+`scripts/meet-recall-probe.js` (phase 0) and `scripts/meet-calendar-auth.js`.
 
 ## Rollout
 
@@ -704,6 +724,12 @@ Nothing in Google Admin for option (c): no SSO, no new Workspace.
    `~/.config/polygram/google-calendar.json`, 0600, on the VPS).
 4. **Starters' emails:** Ivan's and Dina's umi.store addresses for
    `meetBot.starters`.
+5. **Recall webhook secret:** Recall dashboard (ap-northeast-1) →
+   Developers → API keys → create the workspace verification secret, save
+   it on the VPS as `~/.config/polygram/recall-webhook.secret` (0600).
+6. **Bot account's calendar setting** (as `shumabit@umi.store`, Google
+   Calendar → Settings → Event settings): add invitations to the calendar
+   only from known senders.
 
 ## Sources
 
