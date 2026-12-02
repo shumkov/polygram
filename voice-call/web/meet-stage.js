@@ -36,7 +36,11 @@
     let level = 0;
     let lastStatus = '';
     let lastStyle = { transform: '', filter: '' };
+    let stopped = false;
     const t0 = win.performance.now();
+    // A timer, not requestAnimationFrame: the bot's browser renders the page
+    // for a camera and may not run animation frames.
+    const next = () => { if (!stopped) win.setTimeout(() => frame(win.performance.now()), 33); };
 
     function usePersona(m) {
       persona.manifest = m;
@@ -140,7 +144,7 @@
       if (persona.manifest) drawPersona(t, now, st, lv); else drawOrb(t, st, lv);
       const text = statusText(st);
       if (text !== lastStatus) { status.textContent = text; lastStatus = text; }
-      win.requestAnimationFrame(frame);
+      next();
     }
 
     async function start() {
@@ -149,10 +153,16 @@
         const m = res.ok ? await res.json() : null;
         if (L.validPersona(m)) usePersona(m);
       } catch (e) { /* the orb stays */ }
-      win.requestAnimationFrame(frame);
+      next();
     }
 
-    return { start };
+    /** Stops drawing; the status line keeps its last text (a final state). */
+    function stop(text) {
+      stopped = true;
+      if (text) status.textContent = text;
+    }
+
+    return { start, stop };
   }
 
   return { createMeetStage, statusText };

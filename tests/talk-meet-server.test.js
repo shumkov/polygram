@@ -164,7 +164,7 @@ test('a meeting from request to "Shumabit, leave"', async (t) => {
   // The bot's name heard by GPT-Live arms the gate.
   h.sideband.connections[0].send({ type: 'session.input_transcript.delta', event_id: 'in_1', delta: 'Шумабит, сколько у нас денег?', start_ms: 0, end_ms: 900 });
   const next = await h.post('/api/meet/next', { pageKey });
-  assert.deepEqual(next.body, { commands: ['arm'] });
+  assert.deepEqual(next.body, { commands: ['arm'], working: false });
 
   // Webhooks: unsigned refused; a signed speaker change becomes a note to GPT-Live.
   const speech = event('participant_events.speech_on', { participant: { id: 7, name: 'Dina' }, data: null });
@@ -221,8 +221,8 @@ test('talk mode: the page\'s gate is opened on its first poll, and again after i
   await waitFor(() => h.recallCalls.create.length === 1);
   const token = h.recallCalls.create[0].pageUrl.split('#')[1];
   const { pageKey } = (await h.post('/api/meet/token', { token })).body;
-  assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body, { commands: ['open'] });
-  assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body, { commands: ['open'] });
+  assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body.commands, ['open']);
+  assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body.commands, ['open']);
 });
 
 test('a disclosure Meet will not pin goes unpinned; one it will not take at all ends the meeting', async (t) => {

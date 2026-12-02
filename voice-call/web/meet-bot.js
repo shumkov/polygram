@@ -52,6 +52,8 @@
     let ended = false;
     // A task is open (the service says so: status:working / status:idle).
     let working = false;
+    let stage = null;
+    const finish = (text) => { if (stage) stage.stop(text); else show(text); };
     let pending = [];
     let sending = false;
 
@@ -84,21 +86,25 @@
       onConnect: () => { report({ type: 'connected' }); },
       onDisconnect: () => {
         if (gate) gate.fail();
-        show('disconnected');
+        finish('Disconnected');
         post('report', { pageKey, events: [{ type: 'lost', at: Date.now() }] }).catch(() => {});
         ended = true;
       },
     });
     gate = MeetGate.createMeetGate({ now: Date.now, setOpen: (on) => session.setGate(on), report });
-    // The tile: the persona (from the talk service's root), waves, the status line.
-    MeetStage.createMeetStage({
-      base: new URL('../../', location.href),
-      canvas: document.getElementById('waves'),
-      sticker: document.getElementById('sticker'),
-      status: stateLine,
-      state: () => ({ audible: gate.audible(), thinking: gate.state() === 'armed', working }),
-      levels: () => ({ input: session.getInputVolume(), output: session.getOutputVolume() }),
-    }).start();
+    // The tile: the persona (from the talk service's root), waves, the
+    // status line. It is cosmetic: a failure there never stops the voice.
+    try {
+      stage = MeetStage.createMeetStage({
+        base: new URL('../../', location.href),
+        canvas: document.getElementById('waves'),
+        sticker: document.getElementById('sticker'),
+        status: stateLine,
+        state: () => ({ audible: gate.audible(), thinking: gate.state() === 'armed', working }),
+        levels: () => ({ input: session.getInputVolume(), output: session.getOutputVolume() }),
+      });
+      stage.start();
+    } catch (e) { stage = null; }
 
     let lastNextAt = Date.now();
     setInterval(() => {
@@ -109,16 +115,17 @@
 
     while (!ended) {
       try {
-        const { commands = [] } = await post('next', { pageKey, gate: gate.state() }, AbortSignal.timeout(NEXT_TIMEOUT_MS));
+        const { commands = [], working: busy } = await post('next', { pageKey, gate: gate.state() }, AbortSignal.timeout(NEXT_TIMEOUT_MS));
         lastNextAt = Date.now();
+        if (typeof busy === 'boolean') working = busy;
         for (const cmd of commands) {
-          if (cmd === 'end') { ended = true; gate.command('close'); await session.endSession(); show('left'); break; }
+          if (cmd === 'end') { ended = true; gate.command('close'); await session.endSession(); finish('Left the meeting'); break; }
           if (cmd === 'status:working' || cmd === 'status:idle') { working = cmd === 'status:working'; continue; }
           gate.command(cmd);
         }
       } catch (e) {
         gate.fail();
-        if (e.code === 'unknown-call' || e.code === 'gone') { ended = true; await session.endSession(); show('left'); break; }
+        if (e.code === 'unknown-call' || e.code === 'gone') { ended = true; await session.endSession(); finish('Left the meeting'); break; }
         await new Promise((r) => setTimeout(r, RETRY_MS));
       }
     }
