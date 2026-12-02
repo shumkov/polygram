@@ -171,6 +171,16 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
     resume() { return audio === 'running' ? Promise.resolve() : new Promise(() => {}); }
     close() { this.closed = true; return Promise.resolve(); }
+    // GPT-Live's levels: the microphone stream reads levels.input, the
+    // reply's (a FakeMediaStream) levels.output; openai-engine.js scales
+    // RMS by 4.
+    createAnalyser() {
+      const node = { fftSize: 0, kind: 'input', getFloatTimeDomainData: (buf) => buf.fill(levels[node.kind] / 4) };
+      return node;
+    }
+    createMediaStreamSource(stream) {
+      return { connect: (node) => { node.kind = stream instanceof FakeMediaStream ? 'output' : 'input'; } };
+    }
   }
 
   const conversations = [];
@@ -937,6 +947,46 @@ describe('voice call page: a chat on GPT-Live', () => {
       [{ callId: 'call-1', paused: true }, { callId: 'call-1', paused: false }]);
     assert.deepEqual(page.requests.filter((r) => r.url === 'api/call/mute').map((r) => r.body),
       [{ callId: 'call-1', muted: true }, { callId: 'call-1', muted: false }]);
+  });
+
+  // Ivan (0.72.x): he could not interrupt the talker. His voice over the
+  // talker's audio for BARGE_IN_MS mutes that audio at once and tells the
+  // service (which tells the session to stop); the audio comes back once
+  // the talker goes quiet.
+  test('barge-in: the caller\'s voice over the talker mutes its audio at once and tells the service; quiet brings it back', async () => {
+    const page = await live({ wallClock: true });
+    page.replyArrives();
+    const mode = () => { for (const i of page.intervals) if (!i.cleared && i.ms === 100) i.fn(); };
+    page.levels.output = 0.5;
+    page.runFrames(1);
+    mode();
+    assert.equal(page.el('state').textContent, 'Speaking');
+    page.levels.input = 0.5;
+    page.runFrames(10); // 160 ms: not yet
+    assert.equal(page.players[0].muted, false);
+    page.runFrames(10); // 320 ms of his voice over the talker
+    await settle();
+    assert.equal(page.players[0].muted, true, 'the talker is muted on the page at once');
+    assert.deepEqual(page.requests.filter((r) => r.url === 'api/call/barge-in').map((r) => r.body), [{ callId: 'call-1' }]);
+    page.runFrames(20);
+    await settle();
+    assert.equal(page.requests.filter((r) => r.url === 'api/call/barge-in').length, 1, 'once per stretch of speech');
+    // The talker stops: its next reply is heard.
+    page.levels.output = 0;
+    page.levels.input = 0;
+    page.runFrames(30);
+    mode();
+    page.runFrames(1);
+    assert.equal(page.players[0].muted, false);
+    // Muted or paused, his voice is not a barge-in.
+    page.levels.output = 0.5;
+    page.runFrames(1);
+    mode();
+    page.el('mute').click();
+    page.levels.input = 0.5;
+    page.runFrames(30);
+    await settle();
+    assert.equal(page.requests.filter((r) => r.url === 'api/call/barge-in').length, 1);
   });
 
   test('mute disables the microphone track; End closes the peer and tells the talk service', async () => {

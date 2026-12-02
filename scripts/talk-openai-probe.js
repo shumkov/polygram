@@ -9,6 +9,7 @@
  *        [--then-text "Посчитай, сколько мы потратили на рекламу в ноябре."
  *         | --follow-up-text "А какая была пятая кампания?" --expect Songkran]
  *        [--result-file /tmp/result.txt]
+ *        [--barge-in-text "Стоп, подожди, у меня вопрос." [--barge-in-instruction]]
  *        [--voice marin] [--backend-model gpt-6-luna] [--out ./probe]
  *   node scripts/talk-openai-probe.js --key-file … --webrtc-check [--standby]
  *
@@ -46,7 +47,14 @@
  * question about the result is spoken once the result was, and the probe
  * checks that the model answered, that the answer holds the --expect text
  * (pick one that only the whole answer has, not the spoken gist), and that
- * no new task was started.
+ * no new task was started. With --barge-in-text the prompt should ask for
+ * a long spoken answer (general knowledge: nothing is delegated); once the
+ * model has spoken 2 s of it, the barge-in text is spoken over it, and the
+ * probe measures on the session timeline how long the model kept talking
+ * over the caller (its voiced output after the barge-in until its first
+ * gap). --barge-in-instruction also sends the talk service's barge-in
+ * instruction 300 ms in, as the call page does when it hears the caller
+ * over the talker.
  *
  * Cost guard: the session is closed after --max-s seconds (default 90, at
  * most 180): about $0.05 a minute plus a few backend tokens. The key goes
@@ -87,7 +95,29 @@ const DEFAULT_TIMING = {
   // The model has spoken the result once its output has been quiet this long.
   spokenQuietMs: 3_000,
   closeWaitMs: 5_000,
+  // Barge-in: the model's voiced output before the barge-in prompt starts,
+  // and when the page would have detected it.
+  bargeAfterMs: 2_000,
+  bargeDetectMs: 300,
 };
+// A gap in the model's voiced output this long ends its talking over a
+// barge-in.
+const OVERRUN_GAP_MS = 300;
+
+/**
+ * How long the model kept talking after `at` (ms on the session timeline):
+ * its voiced output segments ([start, end]) from `at` until the first gap
+ * of OVERRUN_GAP_MS; a reply after the gap does not count.
+ */
+function overrunAfter(segments, at) {
+  let end = at;
+  for (const [start, stop] of [...segments].sort((a, b) => a[0] - b[0])) {
+    if (stop <= at) continue;
+    if (start - end > OVERRUN_GAP_MS) break;
+    end = Math.max(end, stop);
+  }
+  return end - at;
+}
 
 function fail(message) {
   throw Object.assign(new Error(message), { code: 'usage' });
@@ -95,7 +125,7 @@ function fail(message) {
 
 function parseArgs(argv) {
   const args = {
-    keyFile: null, audio: null, text: null, thenText: null, followUpText: null, expect: null, resultFile: null, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
+    keyFile: null, audio: null, text: null, thenText: null, followUpText: null, expect: null, resultFile: null, bargeInText: null, bargeInInstruction: false, elevenlabsKeyFile: null, voice: 'marin', backendModel: undefined, standby: false, webrtcCheck: false, out: null, maxS: 90,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -107,6 +137,8 @@ function parseArgs(argv) {
     else if (a === '--follow-up-text') args.followUpText = next();
     else if (a === '--expect') args.expect = next();
     else if (a === '--result-file') args.resultFile = next();
+    else if (a === '--barge-in-text') args.bargeInText = next();
+    else if (a === '--barge-in-instruction') args.bargeInInstruction = true;
     else if (a === '--elevenlabs-key-file') args.elevenlabsKeyFile = next();
     else if (a === '--voice') args.voice = next();
     else if (a === '--backend-model') args.backendModel = next();
@@ -130,6 +162,9 @@ function parseArgs(argv) {
   if (args.followUpText && !args.elevenlabsKeyFile) fail('--follow-up-text needs --elevenlabs-key-file: the follow-up is spoken too');
   if (args.followUpText && !args.expect) fail('--follow-up-text needs --expect: the text its answer must hold');
   if (args.resultFile && !path.isAbsolute(args.resultFile)) fail('--result-file must be an absolute path');
+  if (args.bargeInText && !args.elevenlabsKeyFile) fail('--barge-in-text needs --elevenlabs-key-file: it is spoken over the answer');
+  if (args.bargeInText && (args.thenText || args.followUpText)) fail('--barge-in-text stands alone: drop --then-text and --follow-up-text');
+  if (args.bargeInInstruction && !args.bargeInText) fail('--barge-in-instruction needs --barge-in-text');
   if (args.audio && args.elevenlabsKeyFile) fail('give --audio or --elevenlabs-key-file, not both');
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(args.voice)) fail('--voice must be a GPT-Live voice name');
   if (args.backendModel && !/^[A-Za-z0-9._:()-]{1,80}$/.test(args.backendModel)) fail('--backend-model is not a model name');
@@ -229,7 +264,7 @@ async function runProbe(args, deps = {}) {
   const decode = deps.decodeAudio || decodeAudio;
   const promptPcm = await decode(args.audio || await speakText(args.text, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch));
   if (!promptPcm.length) throw new Error('the prompt decoded to no audio');
-  const second = args.thenText || args.followUpText;
+  const second = args.thenText || args.followUpText || args.bargeInText;
   const thenPcm = second ? await decode(await speakText(second, args.elevenlabsKeyFile, deps.fetch || globalThis.fetch)) : null;
   let resultText = null;
   if (args.resultFile) {
@@ -295,7 +330,10 @@ async function runProbe(args, deps = {}) {
     let promptAt = null;
     let playing = promptPcm;
     let promptOffset = 0;
+    // The input sent so far: the session timeline's position, for a barge-in.
+    let inputSentMs = 0;
     micTimer = setInterval(() => {
+      inputSentMs += CHUNK_MS;
       let chunk = silence;
       if (promptAt !== null && now() >= promptAt && promptOffset < playing.length) {
         chunk = playing.subarray(promptOffset, promptOffset + chunkBytes);
@@ -309,6 +347,8 @@ async function runProbe(args, deps = {}) {
     const observed = {
       delegated: false, delegations: 0, task: null, tasks: [], outputSent: false, appendSent: null, ackAt: null, spokenAfterAck: '', lastOutputAt: 0,
       secondAt: null, spokenAfterSecond: '',
+      // The model's voiced output on the session timeline, for a barge-in.
+      voicedSegments: [], voicedOutputMs: 0,
     };
     const call = { callId: 'probe-call', callerName: 'Ivan', tasks: new Map(), taskCount: 0, turns: [] };
     const stub = createStubTasks({ delayMs: timing.stubDelayMs });
@@ -324,7 +364,13 @@ async function runProbe(args, deps = {}) {
           if (observed.ackAt || observed.appendSent) observed.spokenAfterAck += event.delta;
           if (observed.secondAt !== null) observed.spokenAfterSecond += event.delta;
         }
-        if (event.type === 'session.output_audio.delta' && speechLevel(event.delta) >= SPEECH_RMS) observed.lastOutputAt = now();
+        if (event.type === 'session.output_audio.delta' && speechLevel(event.delta) >= SPEECH_RMS) {
+          observed.lastOutputAt = now();
+          if (Number.isFinite(event.start_ms) && Number.isFinite(event.end_ms) && event.end_ms > event.start_ms) {
+            observed.voicedSegments.push([event.start_ms, event.end_ms]);
+            observed.voicedOutputMs += event.end_ms - event.start_ms;
+          }
+        }
         controller?.handleEvent(event);
       },
     });
@@ -367,6 +413,23 @@ async function runProbe(args, deps = {}) {
       }
       return true;
     };
+    if (args.bargeInText) {
+      // A long answer, then the barge-in spoken over it.
+      const talking = await waitUntil(() => observed.voicedOutputMs >= timing.bargeAfterMs);
+      check('the model is answering at length', talking, `${observed.voicedOutputMs} ms of voiced output`);
+      if (talking) {
+        const bargeAt = inputSentMs;
+        playing = thenPcm;
+        promptOffset = 0;
+        promptAt = now();
+        print(`  barge-in: ${(thenPcm.length / (SAMPLE_RATE * 2)).toFixed(1)} s of audio (${args.bargeInText}) at ${bargeAt} ms on the timeline${args.bargeInInstruction ? ', with the instruction' : ''}`);
+        if (args.bargeInInstruction) setTimeout(() => controller.bargeIn(), timing.bargeDetectMs).unref?.();
+        const quiet = await waitUntil(() => now() - promptAt >= 1_500 && now() - observed.lastOutputAt >= timing.spokenQuietMs);
+        result.bargeOverrunMs = overrunAfter(observed.voicedSegments, bargeAt);
+        check('the model stopped after the barge-in', quiet, `it talked ${result.bargeOverrunMs} ms over the caller`);
+      }
+      return result;
+    }
     check('the model delegated', await waitUntil(() => observed.delegated));
     check('the backend called ask_agent with a task', await waitUntil(() => observed.task !== null), observed.task ? `${observed.task.length} chars` : '');
     check('the backend got the task id back', await waitUntil(() => observed.outputSent));
@@ -515,4 +578,4 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main();
 
-module.exports = { parseArgs, runProbe, runWebrtcCheck, syntheticOffer, decodeAudio, DEFAULT_TEXT, HARD_MAX_S };
+module.exports = { parseArgs, runProbe, runWebrtcCheck, syntheticOffer, decodeAudio, overrunAfter, DEFAULT_TEXT, HARD_MAX_S };

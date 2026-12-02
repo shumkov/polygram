@@ -352,3 +352,58 @@ the background work.
   уточню… Седьмая в списке — [название]. Подробности уже в чате.", a
   delegation that started nothing). The ElevenLabs talker is covered by
   unit tests only.
+
+## Barge-in and pauses (2026-12-02)
+
+Ivan on 0.72.x said he could not interrupt the talker, and that it jumped
+in at any short pause. GPT-Live has no turn-taking settings: it is full
+duplex, `wake_policy` and `vad_threshold` apply only to standby, and
+`session.update` takes only delegation settings. It also has no cancel
+event for speech in progress. Its docs (read 2026-12-02) say to control
+playback at the client, and that `session.instructions.append` "can
+interrupt speech in progress".
+
+- **Page barge-in.** The caller can speak over the talker's audio. When
+  the level stays above `BARGE_IN_LEVEL` (0.1; plain speech is 0.06, so
+  the talker's echo left after echo cancellation does not trip it) for
+  300 ms, and the call is neither muted nor paused:
+  - the page mutes the talker's audio at once (the player element; the
+    levels still read the reply's stream);
+  - it posts `api/call/barge-in`;
+  - the audio comes back once the talker goes quiet, so its next reply
+    is heard, or after 6 s at most.
+- **Service.** The controller appends "The caller is interrupting you:
+  stop speaking now and listen…" with `session.instructions.append`, at
+  most every 2 s. Each report is logged with its count (`openai barge-in
+  ref n= sent=`).
+- **Pauses.** The talker instructions now carry a turn-taking policy:
+  - a pause inside an unfinished thought is not the end of the caller's
+    turn;
+  - wait for a complete question or statement;
+  - no backchannels;
+  - stop mid-sentence when interrupted.
+
+  The ElevenLabs talker uses `skip_turn` on an unfinished thought.
+- **No client-side hold.** Holding the talker's first 700 ms after the
+  caller's speech was rejected. WebRTC audio can only be dropped, not
+  delayed, so it would cut the start of correct answers. The page also
+  has no transcript to tell a finished question from a pause. When the
+  talker jumps into a pause and the caller goes on, the barge-in above
+  catches it. Normal replies get no added latency; a barge-in mutes 300 ms
+  after the caller starts.
+- **Probe, real GPT-Live on the VPS, one run each, 48 s billed.** The
+  probe asks for a two-minute history of Bangkok, then speaks "Стоп,
+  подожди, подожди. У меня вопрос." over the answer. Time the model kept
+  talking over the caller, on the session timeline:
+
+  | Instructions | Barge-in instruction | Talked over the caller |
+  |---|---|---|
+  | 0.72.3 (deployed) | none | 760 ms |
+  | new | none | 320 ms |
+  | new | sent 300 ms in | 560 ms |
+
+  With clean synthetic audio, Live stops by itself within a second, and
+  the appended instruction did not measurably shorten that. Ivan's case
+  is likely on the client (echo, microphone level, buffered playback).
+  The page-side mute is what stops the voice reaching him at once. This
+  is unproven on a real phone.

@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { parseArgs, runProbe, runWebrtcCheck, decodeAudio } = require('../scripts/talk-openai-probe');
+const { parseArgs, runProbe, runWebrtcCheck, decodeAudio, overrunAfter } = require('../scripts/talk-openai-probe');
 const { startFakeWsServer } = require('./_helpers/fake-ws-server');
 
 const KEY = 'sk-test-0123456789abcdefghijklmnop';
@@ -51,7 +51,7 @@ function fakeTts() {
 const spokenPrompt = (tts) => ({ fetch: tts.fetchImpl, decodeAudio: async () => SPOKEN });
 
 /** A fake Live API that delegates, takes the task id back and speaks the result. */
-async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () => true, answerOnTurn = () => null } = {}) {
+async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () => true, answerOnTurn = () => null, talkOnFirstTurn = false } = {}) {
   const seen = { primary: [], sideband: [] };
   let sideband = null;
   let primary = null;
@@ -71,6 +71,15 @@ async function fakeLive(t, { delegate = true, startError = null, askOnTurn = () 
         // text only.
         if (msg.type === 'session.input_audio.append') {
           const voiced = Buffer.from(msg.audio, 'base64').some((b) => b !== 0);
+          // A long spoken answer (no delegation): 3 s of voiced output.
+          if (voiced && !inSpeech && talkOnFirstTurn && turn === 0) {
+            turn += 1;
+            const pcm = Buffer.alloc(4800);
+            for (let i = 0; i < 2400; i += 1) pcm.writeInt16LE(i % 2 ? 4000 : -4000, i * 2);
+            for (let i = 0; i < 30; i += 1) {
+              sideband?.send({ type: 'session.output_audio.delta', event_id: `oa${i}`, delta: pcm.toString('base64'), start_ms: 1000 + i * 100, end_ms: 1100 + i * 100 });
+            }
+          }
           if (voiced && !inSpeech && delegate) {
             turn += 1;
             const id = `item_${turn}`;
@@ -362,5 +371,41 @@ describe('talk-openai-probe --webrtc-check', () => {
     });
     assert.equal(result.ok, true, lines.join('\n'));
     assert.equal(api.requests.at(-1).url, 'https://api.openai.test/v1/live/sessions/live_check/hangup');
+  });
+});
+
+// Ivan (0.72.x): he could not interrupt the talker. --barge-in-text speaks
+// over a long answer and measures, on the session timeline, how long the
+// model kept talking over the caller; --barge-in-instruction also sends
+// the service's barge-in instruction 300 ms in, as the page would.
+describe('talk-openai-probe: barge-in', () => {
+  test('the overrun is the model\'s voiced output after the barge-in until its first gap', () => {
+    const segs = [[0, 900], [900, 1800], [1800, 2400], [3100, 3600]];
+    assert.equal(overrunAfter(segs, 1000), 1400, 'until 2400; the reply after a gap does not count');
+    assert.equal(overrunAfter(segs, 2500), 0, 'already quiet');
+    assert.equal(overrunAfter([], 1000), 0);
+  });
+
+  test('a long answer, then the barge-in prompt over it; with the instruction flag the session is told to stop', async (t) => {
+    const fake = await fakeLive(t, { delegate: false, talkOnFirstTurn: true });
+    const keys = keyFile(t);
+    const lines = [];
+    const tts = fakeTts();
+    const args = parseArgs(['--key-file', keys.file, '--elevenlabs-key-file', keys.elevenlabs, '--text', 'Расскажи подробно про Бангкок',
+      '--barge-in-text', 'Стоп, подожди', '--barge-in-instruction', '--max-s', '30']);
+    const result = await runProbe(args, { ...fake.deps, timing: { ...fake.deps.timing, bargeAfterMs: 1000, bargeDetectMs: 50 }, ...spokenPrompt(tts), print: (l) => lines.push(l) });
+    assert.deepEqual(result.checks.map((c) => c.name).slice(2, 4), ['the model is answering at length', 'the model stopped after the barge-in'], lines.join('\n'));
+    assert.equal(result.checks.find((c) => c.name === 'the model is answering at length').ok, true, lines.join('\n'));
+    assert.ok(Number.isInteger(result.bargeOverrunMs), lines.join('\n'));
+    assert.ok(fake.seen.sideband.some((m) => m.type === 'session.instructions.append'), 'the barge-in instruction went out');
+    assert.deepEqual(tts.requests.map((r) => r.body.text), ['Расскажи подробно про Бангкок', 'Стоп, подожди']);
+  });
+
+  test('arguments: --barge-in-text needs a spoken prompt and stands alone', () => {
+    assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--barge-in-text', 'Стоп']).bargeInText, 'Стоп');
+    assert.equal(parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--barge-in-text', 'Стоп', '--barge-in-instruction']).bargeInInstruction, true);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--audio', '/a.m4a', '--barge-in-text', 'Стоп']), /--barge-in-text needs --elevenlabs-key-file/);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--barge-in-text', 'Стоп', '--then-text', 'x']), /--barge-in-text stands alone/);
+    assert.throws(() => parseArgs(['--key-file', '/k', '--elevenlabs-key-file', '/e', '--barge-in-instruction']), /--barge-in-instruction needs --barge-in-text/);
   });
 });
