@@ -6,7 +6,7 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { drainQueuesForChat, countInFlight, buildBusySnapshot } = require('../lib/queue-utils');
+const { drainQueuesForChat, countInFlight, buildBusySnapshot, listWorkingSessions } = require('../lib/queue-utils');
 
 describe('drainQueuesForChat', () => {
   test('drops items under the top-level chat key', () => {
@@ -107,6 +107,66 @@ describe('buildBusySnapshot', () => {
     });
     assert.equal(snap.in_flight, 1);
     assert.deepEqual(snap.sessions, [{ session_key: '-200', in_flight: 1 }]);
+  });
+
+  // Background work outlives its turn: no handler counts it, yet a restart
+  // kills it. A session with both counts once, by its handlers.
+  test('counts each session whose background work runs, once', () => {
+    const snap = buildBusySnapshot({
+      inFlightHandlers: new Map([['-100:5', 2]]),
+      backgroundSessions: ['-100:5', '-100:7'],
+      botName: 'shumabit',
+    });
+    assert.equal(snap.in_flight, 3);
+    assert.deepEqual(
+      [...snap.sessions].sort((a, b) => a.session_key.localeCompare(b.session_key)),
+      [{ session_key: '-100:5', in_flight: 2, background: true }, { session_key: '-100:7', in_flight: 1, background: true }],
+    );
+  });
+
+  // A restart cuts off work no handler accounts for. Orchestra's pin sees a
+  // background shell only on its 5-second tick after the turn ends, so the
+  // pane is probed too; a session with a handler is already counted and is
+  // never probed.
+  describe('listWorkingSessions', () => {
+    const idle = { captured: true, busy: false, backgroundShell: false };
+    const cli = (state, extra = {}) => ({ probeBusyState: async () => state, hasActiveBackgroundWork: () => false, ...extra });
+    const pmOf = (procs) => ({ keys: () => [...procs.keys()], get: (key) => procs.get(key) });
+
+    test('the turn just ended and its background shell is not pinned yet', async () => {
+      const procs = new Map([['-1004462674958:576', cli({ ...idle, backgroundShell: true, shellCount: 1 })]]);
+      assert.deepEqual(await listWorkingSessions(pmOf(procs)), ['-1004462674958:576']);
+    });
+
+    test('counts pinned work, Claude still streaming, and probes that cannot answer', async () => {
+      const procs = new Map([
+        ['pinned', { hasActiveBackgroundWork: () => true }],
+        ['codex-turn', { inFlight: true }],
+        ['streaming', cli({ ...idle, busy: true })],
+        ['no-pane', cli({ captured: false, busy: false, backgroundShell: false })],
+        ['throws', cli(null, { probeBusyState: async () => { throw new Error('tmux gone'); } })],
+        ['hangs', cli(null, { probeBusyState: () => new Promise(() => {}) })],
+        ['idle', cli(idle)],
+        ['closed', cli({ ...idle, busy: true }, { closed: true })],
+        ['sdk', {}],
+      ]);
+      const warnings = [];
+      assert.deepEqual(await listWorkingSessions(pmOf(procs), { probeMs: 20, logger: { warn: (line) => warnings.push(line) } }),
+        ['pinned', 'codex-turn', 'streaming', 'no-pane', 'throws', 'hangs']);
+      assert.deepEqual(warnings, [
+        '[busy] no-pane counts as working: its pane probe captured no pane',
+        '[busy] throws counts as working: its pane probe failed (Error)',
+        '[busy] hangs counts as working: its pane probe timed out',
+      ], 'a probe that could not answer says so');
+    });
+
+    test('a session with a handler in flight is not probed', async () => {
+      let probes = 0;
+      const procs = new Map([['-100:5', cli(idle, { probeBusyState: async () => { probes++; return idle; } })]]);
+      assert.deepEqual(await listWorkingSessions(pmOf(procs), { inFlightHandlers: new Map([['-100:5', 1]]) }), []);
+      assert.equal(probes, 0);
+      assert.deepEqual(await listWorkingSessions(null), []);
+    });
   });
 
   test('an idle bot reports zero and an empty session list', () => {

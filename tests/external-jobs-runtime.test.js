@@ -205,6 +205,27 @@ test('the send hook fires once after admission and never for a deferred or refus
   assert.equal(g.calls.length, 0);
 });
 
+// Recovery (a queued job's wake, or an unknown job's) never hands a live
+// process to the spawn path: Orchestra kills and respawns an idle CLI process
+// whose spawn settings drifted, which would end any background work its last
+// turn left running. A live process is probed; a closed session is spawned.
+test('recovery probes a live process without respawning it, and spawns a closed session', async () => {
+  let current; let starts = 0; let probes = 0; let confirms = 0;
+  const f = fixture({ pm: { get: () => current }, getOrSpawnForChat: async () => { starts++; current = f.entry; return current; } });
+  f.deps.config.bot.externalJobs.routes = { daily: { chatId: '-1001', threadId: '2995' } };
+  f.entry.probeBusyState = async () => { probes++; return { busy: false }; };
+  const runtime = createExternalJobRuntime(f.deps);
+  current = f.entry;
+  assert.equal(await runtime.recoverInactive(job, () => { confirms++; }), true);
+  assert.deepEqual({ starts, probes, confirms }, { starts: 0, probes: 1, confirms: 1 }, 'a live process is probed, never respawned');
+  current = { ...f.entry, closed: true };
+  assert.equal(await runtime.recoverInactive(job, () => { confirms++; }), true);
+  assert.deepEqual({ starts, probes, confirms }, { starts: 1, probes: 2, confirms: 2 }, 'a closed session is spawned and proven idle');
+  current = { backend: 'sdk', inFlight: false };
+  assert.equal(await runtime.recoverInactive(job, () => { confirms++; }), true);
+  assert.deepEqual({ starts, probes, confirms }, { starts: 2, probes: 3, confirms: 3 }, 'a process left on another backend is replaced');
+});
+
 test('a failed recovery attempt logs its cause by code before reporting no idle proof', async () => {
   const warnings = [];
   const f = fixture({

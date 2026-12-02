@@ -9,10 +9,16 @@ allowlisting does not isolate clients sharing the bot's IPC credential.
 `bots.<bot>.externalJobs` contains `enabled`, optional `maxPending` (default
 1000), optional `maxConcurrent` (default 4), and `routes`, an object whose keys
 identify configured destinations. Jobs for different conversations run
-concurrently, up to `maxConcurrent` dispatched turns at once; each
-conversation still runs one job at a time, in submission order. A busy
-conversation keeps its job queued until the next scheduling pass (a submit, a
-resume, a finished turn or the 60-second timer).
+concurrently, up to `maxConcurrent` dispatched turns and session wakes at
+once; each conversation still runs one job at a time, in submission order. A
+busy conversation keeps its job queued until the next scheduling pass (a
+submit, a resume, a finished turn or the 60-second timer). A job also waits
+while an earlier job of its conversation has ended without proof that its turn
+is over (`inactive: false`, for example background work still running). If
+that conversation then has no live process (a restart, an eviction or a stop
+closed it), the scheduling pass wakes it: it spawns the session, as the queued
+job's own dispatch would, and a positive idle probe of the fresh process
+proves the old turn over. An `unknown` job keeps its explicit recovery.
 Each route has `chatId` and optional `threadId`. Forum destinations require an
 explicit configured isolated topic, or `"general": true` with no `threadId` for
 the forum's General topic. General is the session polygram keys by the bare

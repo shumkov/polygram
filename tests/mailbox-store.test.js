@@ -187,7 +187,7 @@ test('a stored message reads back with every field', (t) => {
   assert.deepEqual(store.get('m_0000000000000001'), {
     id: 'm_0000000000000001', bot_name: 'test', kind: 'ask', from_addr: 'role:orchestrator', to_addr: 'role:marketing',
     route_id: 'marketing', body: 'What is the campaign budget?', in_reply_to: null, depth: 1, body_hash: 'h1', notice_sent: 0, created_at: now(),
-    idem_key: null, ref: null, origin_name: null, summary: null, from_label: null, to_label: null, target_card: null, link: null, approved_by: null, delivery: 'wake',
+    idem_key: null, ref: null, origin_name: null, summary: null, from_label: null, to_label: null, target_card: null, link: null, approved_by: null, delivery: 'wake', card_owed: 0,
   });
   assert.equal(store.get('m_missing'), null);
 });

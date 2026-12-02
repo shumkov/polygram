@@ -29,7 +29,7 @@ const {
   resolveSessionForSpawn,
 } = require('./lib/db/sessions');
 const { buildPromptParts, resolvePromptBackend } = require('./lib/prompt');
-const { countInFlight } = require('./lib/queue-utils');
+const { countInFlight, listWorkingSessions } = require('./lib/queue-utils');
 const { createIpcHandlers } = require('./lib/ipc/handlers');
 const { createExternalJobService } = require('./lib/external-jobs/service');
 const { prepareReport, createReportDelivery } = require('./lib/external-jobs/delivery');
@@ -5890,6 +5890,10 @@ async function main() {
         botName: BOT_NAME,
         daemonIdentity,
         getInFlightHandlers: () => inFlightHandlers,
+        // A restart also kills work no handler accounts for (a background
+        // shell, Claude still working after its turn was resolved), so the
+        // busy pre-flight counts those sessions too.
+        getBackgroundSessions: () => listWorkingSessions(pm, { inFlightHandlers }),
         handleSendOverIpc: (req) => handleSendOverIpc(req),
         requestForegroundCanaryTarget: (req) => (
           foregroundCanaryAuthorizer.probe(req)

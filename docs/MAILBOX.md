@@ -349,6 +349,12 @@ Cards go out one at a time, in the order their messages committed, so each
 topic reads in commit order. A card's own link is recorded only when
 Telegram's receipt proves the chat and topic it landed in; a card that landed
 anywhere else is never linked.
+Once a daemon's shutdown has begun, it posts no more cards (its delivery
+fence would refuse them). A card queued then, or one the daemon never
+reached, stays owed (`card_owed`), and the next daemon posts it, with the
+sender's copy as configured, when its mailbox starts; the delivery, still
+queued, waits for it. A card whose post started is never posted again, since
+it may have landed.
 In an `open` bot, a card links only into its own chat, since an open bot may
 span unrelated chats. Rich and HTML cards carry the same links. A header that
 would exceed 512 UTF-16 units renders without links. A failure to compute a
@@ -590,8 +596,10 @@ with backoff from 1 to 30 minutes while the session is paused or busy.
   Active stops keep the 👍 reaction; idle stops stay silent. No pause notice
   is posted. `/automation status` reports the actual pause and job counts;
   `enabled` does not guarantee that inactivity has been proven. If a stopped
-  process was destroyed, queued work waits for a recovered process's idle
-  proof; the unknown-job recovery poller does not recover `interrupted` jobs.
+  process was destroyed, the next queued job wakes the session: the
+  external-jobs drain spawns it and waits for a fresh process's idle proof
+  (see [`EXTERNAL_JOBS_API.md`](./EXTERNAL_JOBS_API.md)). The unknown-job
+  recovery poller does not recover `interrupted` jobs.
 - Mailbox roles are identified by their resolved session, including General.
   A non-mailbox route sharing a role session follows the same interrupt-only
   stop policy. Dedicated infrastructure and recorded-notification destinations

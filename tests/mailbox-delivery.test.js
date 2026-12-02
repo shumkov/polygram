@@ -179,6 +179,86 @@ test('an uncertain delivery gets a recovery probe with backoff and a notice, and
   assert.ok(f.turns.some((job) => job.requestId === `mailbox:${tell.id}`), 'the recovered session takes new work');
 });
 
+// The photoroom role, 2026-12-02: the 90-minute ceiling resolved a delivery's
+// turn while Claude was still working (a background shell ran too), so the
+// job settled without an inactivity proof. A restart then closed the session,
+// and checkInactive has no live process to probe. A later wake to that role
+// sat queued ("Previous turn inactivity is not confirmed") until a human wrote
+// in the topic. The queued wake must spawn the session, as its own dispatch
+// would, and prove the old turn over.
+test('a wake to a role whose session a restart closed after an unproven turn spawns it and is delivered', async (t) => {
+  const f = fixture(t, {
+    turn: async (job, fx) => ({ outcome: 'succeeded', text: '', inactive: fx.turns.length > 1 }),
+    recoverInactive: async (job, confirm) => { confirm(); return true; },
+  });
+  const token = f.human('orchestrator');
+  const first = f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'Review the new drop' });
+  await f.jobs.tick();
+  assert.equal(f.job('marketing', `mailbox:${first.id}`).inactive, 0, 'the turn ended without proof that Claude stopped working');
+  await f.jobs.tick(); await f.mailbox.tick();
+  assert.deepEqual(f.recoveries, [], 'nothing spawns a closed session while no work waits for it');
+
+  const wake = f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'The drop is ready for review' });
+  await f.jobs.tick(); await f.jobs.tick(); await f.jobs.tick();
+  assert.deepEqual(f.recoveries, [`mailbox:${first.id}`], 'the waiting wake recovers the job that blocks it');
+  assert.equal(f.job('marketing', `mailbox:${first.id}`).inactive, 1);
+  assert.deepEqual(f.turns.map((job) => job.requestId), [`mailbox:${first.id}`, `mailbox:${wake.id}`], 'the wake starts a turn');
+});
+
+// A wake that cannot prove the session idle (a spawn failed, Claude still
+// works) waits a minute: a pass also runs on every submit and settled turn.
+test('an unconfirmed wake waits a minute before it tries again', async (t) => {
+  let idle = false;
+  const f = fixture(t, {
+    turn: async (job, fx) => ({ outcome: 'succeeded', text: '', inactive: fx.turns.length > 1 }),
+    recoverInactive: async (job, confirm) => { if (!idle) return false; confirm(); return true; },
+  });
+  const token = f.human('orchestrator');
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'First' });
+  await f.jobs.tick();
+  const wake = f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'Second' });
+  await f.jobs.tick(); await f.jobs.tick();
+  f.mailbox.send(token, { to: 'ops', kind: 'tell', body: 'Elsewhere' });
+  await f.jobs.tick();
+  assert.equal(f.recoveries.length, 1, 'other passes do not retry the wake');
+  f.advance(59000); await f.jobs.tick();
+  assert.equal(f.recoveries.length, 1, 'not before a minute');
+  idle = true;
+  f.advance(2000); await f.jobs.tick(); await f.jobs.tick(); await f.jobs.tick();
+  assert.equal(f.recoveries.length, 2);
+  assert.ok(f.turns.some((job) => job.requestId === `mailbox:${wake.id}`));
+});
+
+// A wake holds a dispatch slot; when it ends unconfirmed, the freed slot
+// serves another session at once rather than at the minute tick.
+test('a slot freed by an unconfirmed wake serves another session at once', async (t) => {
+  const f = fixture(t, {
+    jobs: { maxConcurrent: 1 },
+    turn: async (job, fx) => ({ outcome: 'succeeded', text: '', inactive: fx.turns.length > 1 }),
+  });
+  const token = f.human('orchestrator');
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'First' });
+  await f.jobs.tick();
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'Second' });
+  const other = f.mailbox.send(token, { to: 'ops', kind: 'tell', body: 'Elsewhere' });
+  // Only the passes the service schedules itself: no tick from the test.
+  for (let n = 0; n < 30; n++) await new Promise(setImmediate);
+  assert.equal(f.recoveries.length, 1);
+  assert.ok(f.turns.some((job) => job.requestId === `mailbox:${other.id}`), 'the other session ran without waiting for the timer');
+});
+
+// An unknown outcome keeps its owner's recovery (here the mailbox's), so a
+// queued job never wakes the session over it.
+test('a queued wake does not recover an unknown delivery in place of its owner', async (t) => {
+  const f = fixture(t, { turn: async (job, fx) => { if (fx.turns.length === 1) throw new Error('Lost turn receipt'); return { outcome: 'succeeded', inactive: true }; } });
+  const token = f.human('orchestrator');
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'First' });
+  await f.jobs.tick();
+  f.mailbox.send(token, { to: 'marketing', kind: 'tell', body: 'Second' });
+  await f.jobs.tick(); await f.jobs.tick();
+  assert.deepEqual(f.recoveries, [], 'the drain leaves an unknown job to the mailbox');
+});
+
 test('an uncertain notice turn is recovered too', async (t) => {
   const f = fixture(t, {
     turn: async (job) => { if (job.requestId.startsWith('mailbox-notice:')) throw new Error('Lost turn receipt'); return { outcome: 'succeeded', inactive: true }; },
