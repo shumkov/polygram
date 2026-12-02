@@ -42,8 +42,10 @@ Not listed:
 
 - synonyms (`/reset`, `/clear`, `/abort`, `/cancel`): one name per action;
 - commands that need an argument to do anything (`/pair <code>`,
-  `/unpair <user>`, `/automation pause|resume|status`, `/meet <link>|stop|chat|listen|talk`:
-  Shumabit in Google Meet, docs/meet-bot-spec.md);
+  `/unpair <user>`, `/automation pause|resume|status`);
+- `/meet [link]|stop|chat|listen|talk` (Shumabit in Google Meet,
+  docs/meet-bot-spec.md): only meeting starters in places with `meet` on
+  use it; alone, it creates a meeting;
 - operator-only commands (`/pair-code`, `/pairings`, `/unpair`, `/rewind`,
   `/automation`): the operator knows them, and an admin-chat scope would
   hold almost nothing usable (`pair-code` is not a valid Telegram command
