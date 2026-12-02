@@ -352,6 +352,21 @@ describe('real tasks through the daemon', () => {
     assert.equal((await h.post('/api/call/tasks', { callId: 'OtherCallIdOtherCallId' })).status, 404);
   });
 
+  // Ivan's call on 0.71.0: queued tasks read as lost. The service keeps
+  // each pending task's phase and place in the queue, for the talker's task
+  // list and its "still on it" lines.
+  test('a pending task\'s phase and queue position are kept and passed on', async (t) => {
+    let state = { state: 'pending', phase: 'queued', position: 2, progress: { label: 'Waiting to start', elapsedS: 5 } };
+    const h = await harness(t, { stub: false, daemon: { taskStatus: () => state } });
+    await h.start();
+    await h.post('/api/task', { callId: CALL_ID, task: 'orders' });
+    const body = (await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body;
+    assert.deepEqual([body.state, body.phase, body.position], ['pending', 'queued', 2]);
+    state = { state: 'pending', phase: 'running' };
+    const running = (await h.post('/api/task/status', { callId: CALL_ID, taskId: 't1' }).then(h.json)).body;
+    assert.deepEqual([running.phase, running.position], ['running', undefined]);
+  });
+
   test('a pending task whose status nobody polls, or the daemon keeps refusing, does not hold a silent call open', async (t) => {
     // The call ends after its silence unless a task is pending. The page gives
     // a task up when its poll fails; the service's copy stays pending, so only

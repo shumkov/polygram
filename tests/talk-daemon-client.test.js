@@ -181,6 +181,31 @@ describe('talk daemon client', () => {
     }
   });
 
+  // Ivan's call on 0.71.0: queued tasks read as lost. A pending task says
+  // whether it runs or waits, and where in its session's queue.
+  test('a pending task\'s phase and queue position pass only in their known shapes', async (t) => {
+    const options = fixture(t);
+    let reply = null;
+    await startDaemon(t, options, () => ({}), {
+      submit: () => ({ taskId: 't1' }),
+      status: () => reply,
+      end: () => ({}),
+    });
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    const callId = 'AbCdEfGhIjKlMnOpQrStUv';
+    const waiting = { label: 'Waiting to start', elapsedS: 3 };
+    reply = { state: 'pending', phase: 'queued', position: 3, progress: waiting };
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending', phase: 'queued', position: 3, progress: waiting });
+    reply = { state: 'pending', phase: 'running', position: 2 };
+    assert.deepEqual(await client.taskStatus({ callId, taskId: 't1' }), { state: 'pending', phase: 'running' }, 'a running task has no place in the queue');
+    for (const [phase, position] of [['queued', 0], ['queued', 1.5], ['queued', 1001], ['queued', '2'], ['later', 2]]) {
+      reply = { state: 'pending', phase, position };
+      const got = await client.taskStatus({ callId, taskId: 't1' });
+      assert.equal(got.position, undefined, JSON.stringify(reply));
+      if (phase !== 'queued') assert.equal(got.phase, undefined);
+    }
+  });
+
   test('an unknown task state or a malformed task id is DAEMON_BAD_RESPONSE; a refusal keeps its code', async (t) => {
     const options = fixture(t);
     await startDaemon(t, options, () => ({}), {

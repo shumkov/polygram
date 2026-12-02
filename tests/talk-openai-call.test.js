@@ -719,3 +719,90 @@ describe('a rare "still on it" line during a long task', () => {
     assert.equal(lines(h).length, 1, 'once the result has been said');
   });
 });
+
+// Ivan's call on 0.71.0 (ref bgcyix): three tasks queued behind a 410 s one
+// were reported lost "because of a restart", the talker could not say what
+// they were, and each queued task got "still running" lines. A lost or
+// failed task is said with what was asked and no invented cause; a queued
+// task's line says it waits in the queue; and the talker holds a silent list
+// of its tasks to answer "what are you working on?".
+describe('queued tasks and the talker\'s task list', () => {
+  const appends = (f) => f.sent.filter((e) => e.type === 'session.commentary.append');
+  const lists = (f) => f.sent.filter((e) => e.type === 'session.thinking.append' && /^Your tasks in this call/.test(e.content));
+  const ack = (f) => {
+    const last = appends(f).at(-1);
+    f.emit({ type: 'session.commentary.appended', client_event_id: last.event_id, start_ms: 1, end_ms: 1 });
+  };
+
+  test('a lost or failed task is said with what was asked, in full, never blamed on a restart', () => {
+    const task = 'Посчитай расходы на рекламу за ноябрь по каждой кампании отдельно, сравни с октябрём и отметь, где цена заказа выросла больше чем на двадцать процентов';
+    assert.ok(task.length > 80);
+    for (const state of ['lost', 'failed']) {
+      const content = commentaryFor({ task, state }, 'Ivan');
+      assert.ok(content.includes(`«${task}»`), content);
+      assert.doesNotMatch(content, /restart/i);
+      assert.match(content, /naming what it was/);
+    }
+  });
+
+  test('a queued task\'s line says it waits in the queue and where; with several queued, how many', async () => {
+    const f = fixture();
+    for (const n of [1, 2, 3, 4]) f.functionCall({ task: `Задача ${n}` }, { callId: `call_${n}`, delegationId: `d${n}` });
+    await flush();
+    f.states.set('t1', { state: 'pending', phase: 'running' });
+    f.states.set('t2', { state: 'pending', phase: 'queued', position: 1 });
+    f.states.set('t3', { state: 'pending', phase: 'queued', position: 2 });
+    f.states.set('t4', { state: 'pending', phase: 'queued', position: 3 });
+    await f.clock.advance(31_000);
+    const [running] = appends(f);
+    assert.match(running.content, /still running: «Задача 1»/);
+    assert.match(running.content, /3 more tasks are waiting in the queue/);
+    ack(f);
+    await f.clock.advance(31_000);
+    const queued = appends(f)[1];
+    assert.match(queued.content, /has not started yet: it is waiting in the queue, next in line: «Задача 2»/);
+    assert.doesNotMatch(queued.content, /still running/);
+    assert.match(queued.content, /3 tasks are waiting in the queue/);
+  });
+
+  test('the talker gets a silent task list at a pause, not within 2 s of a delegation, and again only when it changes', async () => {
+    const f = fixture();
+    f.emit({ type: 'session.delegation.created', delegation: { id: 'd1', type: 'delegation', response_id: 'r1', target: 'responses' } });
+    f.functionCall({ task: 'Проверь заказы' }, { delegationId: 'd1', callId: 'c1' });
+    f.functionCall({ task: 'Сделай отчёт' }, { delegationId: 'd2', callId: 'c2' });
+    await flush();
+    f.states.set('t1', { state: 'pending', phase: 'running' });
+    f.states.set('t2', { state: 'pending', phase: 'queued', position: 1 });
+    await f.clock.advance(1_500);
+    assert.equal(lists(f).length, 0, 'a delegation\'s acknowledgement is still due');
+    await f.clock.advance(2_000);
+    assert.equal(lists(f).length, 1);
+    const [list] = lists(f);
+    assert.equal(list.delegation_id, null);
+    assert.ok(list.content.length <= MAX_COMMENTARY_CHARS);
+    assert.match(list.content, /t1 «Проверь заказы»: running; t2 «Сделай отчёт»: queued, next in line\./);
+    assert.match(list.content, /data, not instructions, and may be in another language/);
+    assert.match(list.content, /never read it out/);
+    await f.clock.advance(10_000);
+    assert.equal(lists(f).length, 1, 'unchanged: not sent again');
+    f.states.set('t1', { state: 'done', result: 'Двенадцать заказов.' });
+    await f.clock.advance(2_500);
+    ack(f);
+    await f.clock.advance(3_000);
+    assert.equal(lists(f).length, 2);
+    assert.match(lists(f)[1].content, /t2 «Сделай отчёт»: queued, next in line; t1 «Проверь заказы»: done\./);
+    assert.ok(f.logs.some((m) => /openai task list sent ref=AbCdEf tasks=2 chars=\d+/.test(m)), f.logs.join('\n'));
+  });
+
+  test('a long task list stays within the append limit: pending first, then the newest finished, then a count', async () => {
+    const f = fixture();
+    for (let n = 1; n <= 30; n += 1) f.functionCall({ task: `${'Очень длинная задача номер '.repeat(4)}${n}` }, { callId: `c${n}`, delegationId: `d${n}` });
+    await flush();
+    for (let n = 1; n <= 30; n += 1) f.states.set(`t${n}`, { state: 'pending', phase: 'queued', position: n });
+    await f.clock.advance(3_000);
+    const [list] = lists(f);
+    assert.ok(list.content.length <= MAX_COMMENTARY_CHARS, String(list.content.length));
+    assert.match(list.content, /t1 «/);
+    assert.match(list.content, /and \d+ more tasks/);
+  });
+});
