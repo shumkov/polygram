@@ -314,3 +314,11 @@ the background work.
   `tests/talk-llm.test.js` (the shim note keeps 3,000 characters and the
   follow-up line), `tests/speakable.test.js`, `tests/voice-call-tasks.test.js`
   (3,000 characters with tables kept), and the instruction tests.
+- **Verified (2026-12-02, real GPT-Live on the VPS).** `talk-openai-probe.js
+  --result-file … --follow-up-text "А какая кампания была седьмой по
+  списку?" --expect марафон` with a 1,700-character result whose 7th item
+  is past the commentary cut: this design passes (the reference in 2
+  parts, the answer names the item, no new task); 0.69.0 fails ("Сейчас
+  уточню… Седьмая в списке — [название]. Подробности уже в чате.", a
+  delegation that started nothing). The ElevenLabs talker is covered by
+  unit tests only.
