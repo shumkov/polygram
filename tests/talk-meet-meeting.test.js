@@ -17,7 +17,6 @@ function brain(opts = {}) {
   const b = createMeetingBrain({
     now: () => t,
     onGate: (cmd) => out.gate.push(cmd),
-    onChat: (text) => out.chat.push(text),
     onInstruction: (text) => out.instructions.push(text),
     onThinking: (text) => out.thinking.push(text),
     onModeChange: (mode) => out.modes.push(mode),

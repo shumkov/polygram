@@ -43,7 +43,7 @@ function signed(body) {
   return { 'webhook-id': id, 'webhook-timestamp': ts, 'webhook-signature': `v1,${sig}` };
 }
 
-async function harness(t) {
+async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-meet-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const keyFile = path.join(dir, 'openai.key');
@@ -85,7 +85,7 @@ async function harness(t) {
       daemonCalls.claim.push(requestId);
       pollAnswer = { requests: [], active: [{ requestId: REQ, mode: 'chat' }], stops: [] };
       return {
-        callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode: 'chat', modeLocked: false, tasksAllowed: true,
+        callId: CALL_ID, link: 'https://meet.google.com/abc-defg-hij', mode, modeLocked: false, tasksAllowed: true,
         chatLabel: 'Ivan DM', callerName: 'Ivan', place: { kind: 'private', label: 'Ivan DM', role: null },
         silenceEndS: 600, maxDurationS: 3600, engine: 'openai', openai: { voice: 'cinder', idleTimeoutS: 30 },
       };
@@ -100,7 +100,10 @@ async function harness(t) {
   const recall = {
     createBot: async (args) => { recallCalls.create.push(args); return { botId: BOT_ID }; },
     leave: async (botId) => { recallCalls.leave.push(botId); },
-    sendChat: async (botId, text, opts) => { recallCalls.chat.push({ text, opts }); },
+    sendChat: async (botId, text, opts) => {
+      recallCalls.chat.push({ text, opts });
+      if (chatRefuse(text, opts)) throw Object.assign(new Error('refused'), { code: 'RECALL_HTTP_400' });
+    },
     status: async () => ({ state: 'in-call', code: 'in_call_recording', subCode: null }),
   };
   const { server, shutdown } = createTalkServer({
@@ -210,4 +213,31 @@ test('after a crash, a restart sends the leftover bots away and ends their calls
   assert.deepEqual(left, [BOT_ID]);
   assert.deepEqual(ended, [{ callId: CALL_ID, transcript: '', reason: 'service-restart' }]);
   assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('talk mode: the page\'s gate is opened on its first poll, and again after it failed closed', async (t) => {
+  const h = await harness(t, { mode: 'talk' });
+  await waitFor(() => h.recallCalls.create.length === 1);
+  const token = h.recallCalls.create[0].pageUrl.split('#')[1];
+  const { pageKey } = (await h.post('/api/meet/token', { token })).body;
+  assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body, { commands: ['open'] });
+  assert.deepEqual((await h.post('/api/meet/next', { pageKey, gate: 'closed' })).body, { commands: ['open'] });
+});
+
+test('a disclosure Meet will not pin goes unpinned; one it will not take at all ends the meeting', async (t) => {
+  const pinRefused = await harness(t, { chatRefuse: (text, opts) => opts?.pin === true });
+  await waitFor(() => pinRefused.recallCalls.chat.some((c) => /AI assistant/.test(c.text) && !c.opts?.pin));
+  assert.ok(pinRefused.daemonCalls.end.every((e) => e.reason !== 'no-disclosure'));
+  const refused = await harness(t, { chatRefuse: () => true });
+  await waitFor(() => refused.daemonCalls.end.some((e) => e.reason === 'no-disclosure'));
+  assert.ok(refused.recallCalls.leave.includes(BOT_ID));
+});
+
+test('the call page\'s API never reaches a meeting', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.daemonCalls.update.length === 1);
+  assert.equal((await h.post('/api/call/ping', { callId: CALL_ID })).status, 404);
+  assert.equal((await h.post('/api/task', { callId: CALL_ID, task: 'x' })).status, 404);
+  assert.equal((await h.post('/api/call/end', { callId: CALL_ID })).status, 404);
+  assert.ok(h.daemonCalls.end.every((e) => e.reason !== 'page-end'));
 });

@@ -40,6 +40,7 @@
  *   POLYGRAM_TALK_MEET_RECALL_REGION  default ap-northeast-1 (the API host is https://<region>.recall.ai)
  *   POLYGRAM_TALK_MEET_WEBHOOK_SECRET_FILE  Recall's workspace verification secret (whsec_…, owner-only)
  *   POLYGRAM_TALK_MEET_PUBLIC_BASE    the service's public https base, e.g. https://chat.umi.store/talk
+ *   POLYGRAM_TALK_MEET_RECALL_LOGIN_GROUP  optional: a Recall Google login group id (a signed-in bot)
  *   POLYGRAM_TALK_MEET_CALENDAR_FILE  optional: the bot account's calendar token
  *                                     (scripts/meet-calendar-auth.js); on, invited meetings are joined
  *   POLYGRAM_IPC_DIR                  optional, as for the daemon
@@ -130,6 +131,7 @@ function readSettings(env) {
       webhookSecretFile: absolute('POLYGRAM_TALK_MEET_WEBHOOK_SECRET_FILE'),
       publicBase,
       calendarFile: env.POLYGRAM_TALK_MEET_CALENDAR_FILE ? absolute('POLYGRAM_TALK_MEET_CALENDAR_FILE') : null,
+      loginGroupId: env.POLYGRAM_TALK_MEET_RECALL_LOGIN_GROUP || null,
     };
   }
   return {
@@ -194,6 +196,7 @@ function main() {
         publicBase: settings.meet.publicBase,
         webhookSecretFile: settings.meet.webhookSecretFile,
         stateDir: path.join(settings.stateDir, 'meet-calls'),
+        loginGroupId: settings.meet.loginGroupId,
       };
     } catch (err) {
       fail(`the Meet bot is misconfigured: ${err.code || err.message}`);

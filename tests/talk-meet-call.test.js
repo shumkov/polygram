@@ -22,6 +22,7 @@ function setup({ allow = true, speak = true } = {}) {
   const submitted = [];
   const states = new Map();
   let heard = false;
+  const call = { callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [] };
   const brain = {
     inputDelta: (text) => brainCalls.push(['input', text]),
     outputActivity: () => brainCalls.push(['output']),
@@ -30,7 +31,7 @@ function setup({ allow = true, speak = true } = {}) {
     speakResults: () => speak,
   };
   const live = createLiveCall({
-    call: { callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [] },
+    call,
     sideband: { isOpen: () => true, send: (e) => { sent.push(e); return true; } },
     tasks: {
       submit: async (task) => { submitted.push(task); states.set('t1', { state: 'pending' }); return { taskId: 't1' }; },
@@ -61,7 +62,7 @@ function setup({ allow = true, speak = true } = {}) {
     event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: `c_${delegationId}`, name: 'ask_agent', arguments: JSON.stringify({ task }) } },
   });
   const endDelegation = (delegationId = 'd1') => emit({ type: 'response.event', delegation_id: delegationId, event: { type: 'response.done' } });
-  return { live, emit, sent, posted, brainCalls, submitted, states, askAgent, endDelegation, advance, setHeard: (v) => { heard = v; } };
+  return { live, call, emit, sent, posted, brainCalls, submitted, states, askAgent, endDelegation, advance, setHeard: (v) => { heard = v; } };
 }
 
 const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -132,7 +133,7 @@ describe('a GPT-Live call in a meeting', () => {
     s.emit({ type: 'session.output_transcript.delta', delta: 'unheard reply', start_ms: 600, end_ms: 900 });
     s.setHeard(true);
     s.emit({ type: 'session.output_transcript.delta', delta: 'Привет!', start_ms: 5000, end_ms: 5400 });
-    const texts = s.live.turnsForTest().map((turn) => turn.text);
+    const texts = s.call.turns.map((turn) => turn.text);
     assert.ok(texts.includes('Привет!'));
     assert.ok(!texts.some((text) => text.includes('unheard')));
     assert.ok(s.brainCalls.some(([k]) => k === 'output'));

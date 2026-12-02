@@ -87,7 +87,7 @@
 
     while (!ended) {
       try {
-        const { commands = [] } = await post('next', { pageKey });
+        const { commands = [] } = await post('next', { pageKey, gate: gate.state() });
         for (const cmd of commands) {
           if (cmd === 'end') { ended = true; gate.command('close'); await session.endSession(); show('left'); break; }
           gate.command(cmd);

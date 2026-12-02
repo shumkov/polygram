@@ -51,7 +51,7 @@ describe('Recall bot request', () => {
     assert.deepEqual(body.recording_config.realtime_endpoints, [{
       type: 'webhook',
       url: BOT_ARGS.eventsUrl,
-      events: ['participant_events.join', 'participant_events.leave', 'participant_events.speech_on', 'participant_events.chat_message'],
+      events: ['participant_events.speech_on', 'participant_events.chat_message'],
     }]);
     assert.equal(body.recording_config.transcript, undefined, 'GPT-Live transcribes; no Recall transcription is bought');
     assert.equal(body.automatic_leave.waiting_room_timeout, 600);
@@ -59,15 +59,13 @@ describe('Recall bot request', () => {
     assert.deepEqual(body.automatic_leave.everyone_left_timeout, { timeout: 30 });
     assert.equal(body.automatic_leave.in_call_recording_timeout, 3600);
     assert.equal(body.google_meet, undefined, 'signed out unless a login group is configured');
-    assert.equal(body.join_at, undefined);
   });
 
-  test('a login group and a scheduled start only when given; the cost backstop follows the meeting maximum', () => {
+  test('a login group only when given; the cost backstop follows the meeting maximum', () => {
     const body = buildBotRequest({
-      ...BOT_ARGS, loginGroupId: '8a6f2c1e-3b4d-4e5f-9a7b-1c2d3e4f5a6b', joinAt: '2026-12-03T09:00:00.000Z', maxSeconds: 1800,
+      ...BOT_ARGS, loginGroupId: '8a6f2c1e-3b4d-4e5f-9a7b-1c2d3e4f5a6b', maxSeconds: 1800,
     });
     assert.deepEqual(body.google_meet, { google_login_group_id: '8a6f2c1e-3b4d-4e5f-9a7b-1c2d3e4f5a6b' });
-    assert.equal(body.join_at, '2026-12-03T09:00:00.000Z');
     assert.equal(body.automatic_leave.in_call_recording_timeout, 1800);
   });
 
