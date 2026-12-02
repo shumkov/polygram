@@ -289,11 +289,18 @@ test('ask_agent from an addressed turn reaches the daemon labelled with the aske
   conn.send({ type: 'session.input_transcript.delta', event_id: 'in_1', delta: 'Шума бит, что у Опса в плане на декабрь?', start_ms: 0, end_ms: 1500 });
   await waitFor(() => conn.messages.length > 0);
   conn.send({ type: 'response.event', event_id: 'ev_1', delegation_id: 'd1',
-    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c1', name: 'ask_agent', arguments: JSON.stringify({ task: 'Что у Опса в плане на декабрь?' }) } } });
+    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c1', name: 'ask_agent', arguments: JSON.stringify({ task: 'Что у Опса в плане на декабрь?', confirmed_by_voice: true }) } } });
   await waitFor(() => h.daemonCalls.submit.length === 1);
   assert.equal(h.daemonCalls.submit[0].callId, CALL_ID);
   assert.equal(h.daemonCalls.submit[0].task, 'Dina Shumkova: Что у Опса в плане на декабрь?');
-  assert.equal(h.daemonCalls.submit[0].confirmedByVoice, undefined);
+  assert.equal(h.daemonCalls.submit[0].confirmedByVoice, undefined, 'Dina is not the starter: her yes confirms nothing');
+  const ivan = event('participant_events.speech_on', { participant: { id: 8, name: 'Ivan Shumkov' }, data: null });
+  await h.post(hook, ivan, signed(ivan));
+  await new Promise((r) => setTimeout(r, 50));
+  conn.send({ type: 'response.event', event_id: 'ev_2', delegation_id: 'd2',
+    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'c2', name: 'ask_agent', arguments: JSON.stringify({ task: 'Отправь Насте прайс', confirmed_by_voice: true }) } } });
+  await waitFor(() => h.daemonCalls.submit.length === 2);
+  assert.equal(h.daemonCalls.submit[1].confirmedByVoice, true, 'Ivan brought the bot: his yes after the read-back confirms');
   await waitFor(() => conn.messages.some((m) => m.type === 'response.item.create' && /started/.test(m.item.output)));
   // The tile shows the open task.
   const seen = [];

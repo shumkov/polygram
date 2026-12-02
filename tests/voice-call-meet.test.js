@@ -237,13 +237,13 @@ describe('a meeting\'s tasks', () => {
     return f.meet.claim({ requestId: f.meet.poll().requests[0].requestId }).callId;
   }
 
-  test('never voice-confirmed, marked as a meeting\'s job', (t) => {
+  test('a read-back the starter confirmed in the meeting is kept, marked as a meeting\'s job', (t) => {
     const f = fixture(t);
     const callId = claimed(f);
-    f.service.submit({ callId, taskId: 't1', task: 'Dina: send Nastya the price list', confirmedByVoice: true });
+    f.service.submit({ callId, taskId: 't1', task: 'Ivan Shumkov: send Nastya the price list', confirmedByVoice: true });
     const [job] = f.jobs;
     assert.equal(job.payload.voiceCall.meet, true);
-    assert.equal(job.payload.voiceCall.confirmedByVoice, undefined);
+    assert.equal(job.payload.voiceCall.confirmedByVoice, true);
     assert.match(job.task, /^\[Google Meet task 1\]/);
     assert.match(job.task, /not who asked/);
     assert.doesNotMatch(job.task, /the way a typed message is carried/);
@@ -260,7 +260,7 @@ describe('a meeting\'s tasks', () => {
     const [job] = seen;
     assert.match(job.inputBlock, /via="meet"/);
     assert.match(job.inputBlock, new RegExp(`user_id="${IVAN}"`));
-    assert.doesNotMatch(job.inputBlock, /confirmed_by_voice/);
+    assert.doesNotMatch(job.inputBlock, /confirmed_by_voice/, 'not confirmed: no attribute');
     assert.equal(job.voiceCallCaller.meet, true);
     assert.equal(submitted.requestId, taskRequestId(callKeyOf(callId), 1));
   });
@@ -270,7 +270,8 @@ describe('a meeting\'s tasks', () => {
       const task = renderJobVoice({ backend, voiceCall: 'task', meet: true });
       assert.match(task, /Google Meet/);
       assert.match(task, /every participant may hear/);
-      assert.match(task, /never confirmed from a meeting/);
+      assert.match(task, /confirmed_by_voice="true"/);
+      assert.doesNotMatch(task, /never confirmed from a meeting/);
       const end = renderJobVoice({ backend, voiceCall: 'end', meet: true });
       assert.match(end, /notes/);
     }

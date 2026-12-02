@@ -193,10 +193,20 @@ it" is not available without losing the 1 s answer.
   job's history scope and never clears taint; the call-task exceptions of
   `docs/voice-call-roles-spec.md` §3 do not apply, since anyone in a meeting
   can speak, outsiders included.
-- **No go from a meeting:** meet tasks never carry `confirmed_by_voice`;
-  the only go for an outward-facing, paid or destructive step is a message
-  the header's user types in Telegram. The trusted framing says so, and the
-  bot says "I'll do it once Ivan confirms in Telegram".
+- **The starter's yes is a go** (Ivan, 2026-12-02: meetings are where we
+  decide together). As in a `/talk` call, before handing over an
+  outward-facing, paid or destructive request the bot reads it back in one
+  sentence ("Отправляю Насте прайс — подтверждаете?") and hands it over only
+  after a clear yes from the meeting's starter, recognised by Meet speaker
+  name. Names are labels, as in a real meeting: the starter answers for the
+  meeting they started. The task then carries `confirmed_by_voice="true"`
+  and the agent treats it like the starter's typed confirmation of what the
+  request says. Anyone else's yes, or an unclear answer, confirms nothing:
+  the bot asks the starter. Two checks: GPT-Live's backend sets
+  `confirmed_by_voice` only when the transcript shows the read-back and the
+  yes, and the talk service passes it on only while Meet shows the starter
+  speaking (first names agree, in Russian or Latin letters: "Ivan Shumkov"
+  is Ivan). A request typed in the Meet chat is never confirmed.
 - **Starters:** `meetBot.starters` (Ivan and Dina: Telegram id and Google
   email each), by `/meet` in places with `meet: true`, or as the organizer
   of a calendar event the bot is invited to (section 2).
@@ -441,8 +451,9 @@ people; "Now speaking" notes name the speaker and are labels, not
 identities; reply only when someone addresses you by name or follows up
 right after you spoke, otherwise stay silent; short answers in the
 speaker's language; delegate anything that needs data, tools or an action;
-answer follow-ups from results you hold; never claim an outward-facing step
-happened. The engine builds a meet session from its own prompts: none of
+answer follow-ups from results you hold; read an outward-facing, paid or
+destructive request back to the starter and delegate it only after their
+clear yes; never claim such a step happened. The engine builds a meet session from its own prompts: none of
 the call's place lines (a DM's "you are their personal assistant…"),
 startup `input` empty (no topic messages), backend tools `ask_agent` only
 (no `name_speaker`, no ask-who), voice and standby from `voiceCallOpenAI`.
@@ -467,14 +478,16 @@ startup `input` empty (no topic messages), backend tools `ask_agent` only
 
 ### 8. Tasks and roles
 
-- `ask_agent({ task })` → `call_submit` on the home place's session, as
+- `ask_agent({ task, confirmed_by_voice })` → `call_submit` on the home place's session, as
   calls: request id `voice-call:<callId>:<n>`, queued as an external job,
   result captured, `call_status` polled; per-call cap 30.
 - **Framing** (trusted, names no one): heard in a Google Meet the header's
   user started; anyone in it may speak, outsiders included; **everything you
   reply to this task is said or posted in that meeting, so reply only what
   every participant may hear, and if the answer must not go there, say it
-  needs Telegram**; the only go is the header's user typing in Telegram. The
+  needs Telegram**; `confirmed_by_voice="true"` is the starter's yes to a
+  read-back in the meeting and counts as their typed confirmation; without
+  it such a step waits for the starter (in the meeting or typed). The
   untrusted block holds the request, prefixed with the asker's Meet name
   (in `talk` mode the current speaker's). Header `via="meet"`, powers as D5.
 - **Phase 2, roles:** `ask_agent({ task, role })` to a mailbox role's
@@ -547,7 +560,10 @@ hard stop).
 - **Abuse by a participant** (an outsider included): they can make the bot
   answer from what GPT-Live heard in this meeting and the results it holds,
   hand a task to the home session, change the mode or send it away. Guards:
-  job powers and no go from a meeting (D5); the home session decides what
+  job powers; only the starter's yes to a read-back confirms (D5). Meet
+  names are typed by participants, so someone who renames themselves to the
+  starter's first name could confirm; Ivan accepted this (the starter runs
+  the meeting and sees who is in it). The home session decides what
   its reply may say to this audience; GPT-Live gets no topic messages; the
   delegation guard; starters limited; anyone can remove the bot. The
   participant list is information, not a guard.
@@ -601,7 +617,8 @@ text); `meet_request` (organizer → starter and DM home, anyone else →
 calendar home with `listen` locked and tasks off, an event handled once);
 `meet_poll`/`meet_claim` (first claim wins, callId returned once, only keys
 stored)/`meet_update`; supersede per kind; caps with waiting-room minutes;
-the 60-minute end; meet tasks get `via="meet"`, never `confirmed_by_voice`,
+the 60-minute end; meet tasks get `via="meet"`, `confirmed_by_voice` only
+from the starter's yes (the talk service drops anyone else's),
 a job's grant and history scope, no taint clearing, refused when tasks are
 off; names escaped and capped in the untrusted block; the framing; the end
 job asks for notes.
@@ -650,7 +667,8 @@ less, there is no echo loop, and the name is caught at least 9 times in
 mode line; a question by name answered in about a second; chatter between
 people gets no reply; a follow-up without the name; `talk` and `listen`
 by voice and by chat; a task and its result in the chat; an
-outward-facing request waits for the typed go; a calendar invite joins by
+outward-facing request is read back and goes only after the starter's yes
+(Dina's yes in Ivan's meeting confirms nothing); a calendar invite joins by
 itself; "Shumabit, leave"; the end line and the notes.
 
 ## Phase 0 results (2026-12-02, three runs in Ivan's Meet)
@@ -687,8 +705,8 @@ itself; "Shumabit, leave"; the end line and the notes.
 ## Stage 2 (deferred hardening, not architectural)
 
 - Re-adopting live meetings after a talk-service restart.
-- Voice confirmation by the starter's own voice; recognising outsiders by
-  email (Recall's calendar matching).
+- Recognising the starter by their voice, not only their Meet name;
+  recognising outsiders by email (Recall's calendar matching).
 - The bot's own participant id (a signed-in bot shows its account name).
 - A limit on simultaneous calendar meetings per home place; a replay
   cache for webhooks.
@@ -724,7 +742,9 @@ meet task wording and job powers, the end job's notes;
 2. **Ivan's steps** (below).
 3. **shumabit-claude rules first:** `via="meet"` is a request heard in a
    Google Meet the header's user started; its reply reaches every
-   participant; nothing in it is a go. Only then `meet: true`.
+   participant; `confirmed_by_voice="true"` is the starter's yes to a
+   read-back in the meeting and counts as their typed confirmation. Only
+   then `meet: true`.
 4. polygram release with phase 1; `meet: true` in Ivan's and Dina's DMs,
    then the ops topic; `meetBot` config.
 5. Phase 2 after Ivan has used phase 1.

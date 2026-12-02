@@ -734,7 +734,10 @@ covers `/talk/meet/…` and `/talk/api/meet/…`: no Caddy change.
    shumabit). Minutes count toward the call caps.
 6. **shumabit-claude rules first**: a header with `via="meet"` is a request
    heard in a Google Meet that the header's user started; its reply reaches
-   everyone in the meeting; nothing in it is a go.
+   everyone in the meeting; `confirmed_by_voice="true"` means the starter
+   said yes to the bot's read-back in the meeting and counts as their typed
+   confirmation, and without it an outward-facing, paid or destructive step
+   waits for the starter.
 7. **Check**: `/meet https://meet.google.com/xxx-yyyy-zzz` in Ivan's DM; admit
    "Shumabit (AI)"; the pinned disclosure and "Mode: chat" appear; "Шумабит,
    сколько …?" gets a spoken answer within about two seconds; talking among

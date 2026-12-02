@@ -13,13 +13,14 @@ const assert = require('node:assert/strict');
 
 const { createLiveCall, MEET_QUIET_MS } = require('../lib/talk/openai-call');
 
-function setup({ allow = true, speak = true } = {}) {
+function setup({ allow = true, speak = true, confirmable = false } = {}) {
   let t = 1_000_000;
   const timers = [];
   const sent = [];
   const posted = [];
   const brainCalls = [];
   const submitted = [];
+  const options = [];
   const states = new Map();
   let heard = false;
   const call = { callId: 'AbCdEfGhIjKlMnOpQrStUv', callerName: 'Ivan', turns: [] };
@@ -34,10 +35,10 @@ function setup({ allow = true, speak = true } = {}) {
     call,
     sideband: { isOpen: () => true, send: (e) => { sent.push(e); return true; } },
     tasks: {
-      submit: async (task) => { submitted.push(task); states.set('t1', { state: 'pending' }); return { taskId: 't1' }; },
+      submit: async (task, opts) => { submitted.push(task); options.push(opts); states.set('t1', { state: 'pending' }); return { taskId: 't1' }; },
       refresh: async (id) => states.get(id),
     },
-    meeting: { brain, onResult: (item) => posted.push(item), heard: () => heard },
+    meeting: { brain, onResult: (item) => posted.push(item), heard: () => heard, confirmable: () => confirmable },
     now: () => t,
     setTimer: (fn, ms) => { const x = { fn, at: t + ms, cleared: false, unref() {} }; timers.push(x); return x; },
     clearTimer: (x) => { if (x) x.cleared = true; },
@@ -57,12 +58,12 @@ function setup({ allow = true, speak = true } = {}) {
     }
     t = until;
   }
-  const askAgent = (task, delegationId = 'd1') => emit({
+  const askAgent = (task, delegationId = 'd1', extra = {}) => emit({
     type: 'response.event', delegation_id: delegationId,
-    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: `c_${delegationId}`, name: 'ask_agent', arguments: JSON.stringify({ task }) } },
+    event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: `c_${delegationId}`, name: 'ask_agent', arguments: JSON.stringify({ task, ...extra }) } },
   });
   const endDelegation = (delegationId = 'd1') => emit({ type: 'response.event', delegation_id: delegationId, event: { type: 'response.done' } });
-  return { live, call, emit, sent, posted, brainCalls, submitted, states, askAgent, endDelegation, advance, setHeard: (v) => { heard = v; } };
+  return { live, call, emit, sent, posted, brainCalls, submitted, options, states, askAgent, endDelegation, advance, setHeard: (v) => { heard = v; } };
 }
 
 const flush = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -137,5 +138,18 @@ describe('a GPT-Live call in a meeting', () => {
     assert.ok(texts.includes('Привет!'));
     assert.ok(!texts.some((text) => text.includes('unheard')));
     assert.ok(s.brainCalls.some(([k]) => k === 'output'));
+  });
+});
+
+describe('confirmation in a meeting', () => {
+  test('a read-back confirmed by the starter carries the confirmation; anyone else\'s yes does not', async () => {
+    const starter = setup({ confirmable: true });
+    starter.askAgent('send Nastya the price list', 'd1', { confirmed_by_voice: true });
+    await flush();
+    assert.deepEqual(starter.options[0], { confirmedByVoice: true });
+    const other = setup({ confirmable: false });
+    other.askAgent('send Nastya the price list', 'd1', { confirmed_by_voice: true });
+    await flush();
+    assert.deepEqual(other.options[0], {});
   });
 });

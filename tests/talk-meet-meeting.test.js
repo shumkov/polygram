@@ -9,7 +9,7 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createMeetingBrain, matchCommand, findName } = require('../lib/talk/meet/meeting');
+const { createMeetingBrain, matchCommand, findName, isStarterSpeaker } = require('../lib/talk/meet/meeting');
 
 function brain(opts = {}) {
   let t = 1_000_000;
@@ -300,5 +300,16 @@ describe('the window cannot be kept open by the bot itself', () => {
     }
     assert.ok(out.gate.includes('close'));
     assert.equal(b.allowDelegation(), false);
+  });
+});
+
+describe('who may confirm in a meeting (Ivan, 2026-12-02: the starter\'s yes counts)', () => {
+  test('the Meet speaker is the starter when the first names agree, in Russian or English', () => {
+    assert.equal(isStarterSpeaker('Ivan Shumkov', 'Ivan'), true);
+    assert.equal(isStarterSpeaker('Иван Шумков', 'Ivan'), true);
+    assert.equal(isStarterSpeaker('Dina Shumkova', 'Dina'), true);
+    assert.equal(isStarterSpeaker('Dina Shumkova', 'Ivan'), false);
+    assert.equal(isStarterSpeaker(null, 'Ivan'), false);
+    assert.equal(isStarterSpeaker('Ivan', null), false);
   });
 });
