@@ -821,3 +821,86 @@ test('e2e: real claude — cancel mid-turn is cheap (warm reuse, no respawn) and
     try { fs.rmSync(cwd, { recursive: true, force: true }); } catch {}
   }
 });
+
+// A voice-call task's answer must reach the call even when claude's reply
+// tool names no turn (production, 2026-12-02: every call task's reply came
+// with turn_id undefined, so no result was ever captured). Polygram then
+// attributes a final reply to the session's head turn, through that turn's
+// dispatch origin (polygram.js headRequestIdOf, lib/voice-call/tasks.js).
+// This checks that assumption against real claude: when each final reply of
+// an external job's turn is dispatched, the head of the queue is that job's
+// turn, and a reply that names a turn names that one.
+test('e2e: real claude — a job turn\'s final reply is attributable to the head turn, named or not', {
+  skip: RUN ? false : 'set E2E_REAL_CLAUDE=1 to run (spawns real claude)',
+  timeout: 180_000,
+}, async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'polygram-e2e-headturn-'));
+  // isolateUserConfig skips user settings, where the bypass-mode accept is
+  // kept, so the accept dialog would stall the spawn: accept it per project.
+  fs.mkdirSync(path.join(cwd, '.claude'));
+  fs.writeFileSync(path.join(cwd, '.claude', 'settings.local.json'), JSON.stringify({ skipDangerousModePermissionPrompt: true }));
+  const chatConfig = { cwd, permissionMode: 'bypassPermissions', isolateUserConfig: true };
+  const requestId = 'vc:e2e-headturn:t1';
+  const seen = []; // { turnId, interim, head }
+  let ownTurnId = null;
+
+  const proc = new CliProcess({
+    sessionKey: 'e2e-headturn:1', chatId: '987654360', threadId: null, label: 'e2e-headturn',
+    // Its own tmux server, started from this process, so claude gets this
+    // process's environment (its credentials), not the default server's.
+    tmuxRunner: createTmuxRunner({ socketName: 'polygram-e2e-headturn' }), botName: 'e2etest',
+    claudeBin: resolvePinnedClaudeBin(CLAUDE_CLI_PINNED_VERSION),
+    toolDispatcher: async ({ toolName, turnId, interim, text }) => {
+      if (toolName === 'reply') {
+        seen.push({ turnId: turnId ?? null, interim: interim === true, head: proc.pendingQueue[0]?.context?.origin?.requestId ?? null, text });
+      }
+      return { ok: true, message_id: 300 + seen.length };
+    },
+    logger: { warn: (...a) => console.error('[e2e:warn]', ...a), error: (...a) => console.error('[e2e:err]', ...a), log: () => {}, debug: () => {} },
+    db: { logEvent: () => {} },
+  });
+
+  try {
+    await proc.start({ cwd, chatConfig, existingSessionId: null });
+    // The prompt a call task's turn gets in production: the task line, the
+    // caller's <channel> header (no turn_id of its own) and the job-turn
+    // paragraph, built by the same functions.
+    const { renderTask } = require('../lib/voice-call/tasks');
+    const { buildChannelAttrs, xmlEscape } = require('../lib/prompt');
+    const { buildExternalJobPrompt } = require('../lib/external-jobs/runtime');
+    const { renderJobVoice } = require('../lib/external-jobs/voice');
+    const attrs = buildChannelAttrs({
+      chatId: '987654360', msgId: null, user: 'Ivan', userId: '987654360', ts: new Date().toISOString(), threadId: '', topicName: '',
+      extra: { via: 'voice-call', call_task: '1', confirmed_by_voice: null },
+    });
+    const request = 'Answer in one short sentence that ends with EXACTLY the token CALL-RESULT-4242.';
+    const prompt = buildExternalJobPrompt({
+      task: renderTask(1),
+      inputBlock: `<channel ${attrs}>\n<untrusted-input>${xmlEscape(request)}</untrusted-input>\n</channel>`,
+      voice: renderJobVoice({ backend: 'cli', voiceCall: 'task', group: false }),
+    });
+    await proc.send(
+      prompt,
+      {
+        timeoutMs: 150_000, maxTurnMs: 170_000,
+        context: {
+          streamer: noopStreamer, reactor: noopReactor, threadId: null,
+          onTurnId: (id) => { ownTurnId = id; },
+          origin: { kind: 'external-event', eventId: 'job-e2e-headturn', requestId, routeId: 'session:e2e-headturn:1' },
+        },
+      },
+    );
+
+    const finals = seen.filter((r) => !r.interim);
+    console.error(`[e2e] final replies: ${finals.length}; naming a turn: ${finals.filter((r) => r.turnId).length}`);
+    assert.ok(finals.length >= 1, `claude must deliver a final reply. seen=${JSON.stringify(seen).slice(0, 300)}`);
+    assert.ok(finals.some((r) => /CALL-RESULT-4242/.test(r.text || '')), `the answer must be in a final reply. seen=${JSON.stringify(seen).slice(0, 300)}`);
+    for (const r of finals) {
+      assert.equal(r.head, requestId, 'the head turn at dispatch is the job\'s turn');
+      assert.ok(r.turnId === null || r.turnId === ownTurnId, `a named turn is the job's own (named ${r.turnId}, own ${ownTurnId})`);
+    }
+  } finally {
+    try { await proc.kill('e2e-done'); } catch {}
+    try { fs.rmSync(cwd, { recursive: true, force: true }); } catch {}
+  }
+});

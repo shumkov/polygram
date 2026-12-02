@@ -228,7 +228,9 @@ describe('custom LLM: what goes upstream', () => {
     // The gist out loud, never only a pointer to the chat.
     assert.equal(lines[3], 'Say the substance of this result to Ivan in one or two short spoken sentences, in the language Ivan just spoke'
       + ' (for a list, the top two or three items by their key words and how many more there are), then add that the details are in the chat.'
-      + ' Never say only that it is in the chat or that you are sending it.');
+      + ' Never say only that it is in the chat or that you are sending it.'
+      + ' Answer follow-up questions about this result (what is in it, why, the second item) from this text: hand nothing over for them,'
+      + ' and never say to look in the chat when the answer is here.');
   });
 
   test('the caller\'s name and the chat label (a topic name any admin sets) cannot add prompt lines or tags', () => {
@@ -886,3 +888,17 @@ describe('the call block', () => {
   });
 });
 
+
+// Ivan, 2026-12-02: "there is no dialogue". The note keeps the task's whole
+// answer (up to 3,000 characters), stays in every later request (its marker
+// stays in ElevenLabs' history), and tells the talker to answer follow-ups
+// from it instead of handing anything over or pointing at the chat.
+describe('a result to talk about', () => {
+  test('the note carries the whole answer and says follow-ups are answered from it', () => {
+    const answer = `Реклама в ноябре: 82 000 ₽. ${'Кампания с деталями. '.repeat(130)}Последняя строка.`;
+    assert.ok(answer.length > 2000 && answer.length < 3000);
+    const note = shim.resultNote('t1', { task: 'Посчитай расходы на рекламу за ноябрь', state: 'done', result: answer }, 'Dina');
+    assert.match(note, /Последняя строка\./);
+    assert.match(note, /Answer follow-up questions about this result \(what is in it, why, the second item\) from this text: hand nothing over for them, and never say to look in the chat when the answer is here\./);
+  });
+});

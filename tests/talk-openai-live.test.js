@@ -89,6 +89,38 @@ describe('the session configuration', () => {
     assert.equal(tool.parameters.properties.confirmed_by_voice.type, 'boolean');
   });
 
+  // Ivan's call on 0.68.1: after a delivered result the talker kept saying
+  // it was calculating, and no task existed. The voice may promise only
+  // work it delegated; data and calculations always go to the backend; the
+  // backend starts a task for anything but a bare name introduction, and a
+  // request after a delivered result is new work.
+  test('no promise without a delegation; every request but a bare name starts a task', () => {
+    const prompts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'openai-live.json'), 'utf8'));
+    assert.match(prompts.instructions, /Never say you are checking, calculating, looking something up or doing something unless you delegated it in that same turn/);
+    assert.match(prompts.instructions, /any calculation on data or any number from orders, sheets, reports or spending: you cannot see that data/);
+    assert.match(prompts.instructions, /A new request after a result is new work: delegate it/);
+    assert.match(prompts.backendInstructions, /Every delegation that is not only a name introduction or only a question about a result already delivered must call ask_agent/);
+    assert.match(prompts.backendInstructions, /Call name_speaker alone only when the turn does nothing but introduce or correct a name/);
+    assert.match(prompts.backendInstructions, /when the person also asks for anything, call both: name_speaker first, then ask_agent/);
+    assert.match(prompts.backendInstructions, /A new request after a delivered result is a new request: call ask_agent for it/);
+    assert.doesNotMatch(prompts.backendInstructions, /never because of a result that was already delivered/);
+  });
+
+  // Ivan, 2026-12-02: "there is no dialogue: I can only ask, and it dumps
+  // things into the chat". A question about a delivered result is answered
+  // from its whole answer (the reference the talk service sends); only new
+  // data, an action or a refresh is handed over again.
+  test('a question about a delivered result is answered from it, not delegated', () => {
+    const prompts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'openai-live.json'), 'utf8'));
+    assert.match(prompts.instructions, /- It is a question about a result already delivered in this call \(what it says, an item or a detail of it\): answer it from that result as it stands\./);
+    assert.match(prompts.instructions, /Each result's whole answer is in your silent notes, quoted as "Reference for task …"; never say to look in the chat when the answer is there\./);
+    assert.match(prompts.instructions, /Delegate again about a delivered result only for new data, an action, or when the speaker asks to refresh or recheck it\./);
+    assert.match(prompts.backendInstructions, /Every delegation that is not only a name introduction or only a question about a result already delivered must call ask_agent\./);
+    assert.match(prompts.backendInstructions, /A question only about a result already delivered in this call \(what it says, an item or a detail of it\) is answered from that result: do not call ask_agent\./);
+    assert.match(prompts.backendInstructions, /Call ask_agent again about a delivered result only for new data, an action, or when the caller asks to refresh or recheck it\./);
+    assert.match(prompts.backendInstructions, /After a question about a delivered result, reply with one short line: the answer is in that result\./);
+  });
+
   test('tasks go through Responses delegation to gpt-6-luna with ask_agent and name_speaker, one call at a time', () => {
     const { delegation } = config();
     assert.equal(delegation.type, 'responses');

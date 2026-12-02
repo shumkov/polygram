@@ -594,6 +594,11 @@ function resolveReplyTo(msg) {
   return { replyToId };
 }
 
+// The job request the session's head turn runs (its dispatch origin), or
+// undefined for a person's turn: what a voice call's task progress and its
+// reply capture key on.
+const headRequestIdOf = (entry) => entry?.pendingQueue?.[0]?.context?.origin?.requestId;
+
 function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, voiceReply = false } = {}) {
   const chatId = msg.chat.id.toString();
   const threadId = msg.message_thread_id?.toString() || '';
@@ -5000,7 +5005,9 @@ async function main() {
     onFinalReplyDelivered: (info) => {
       // Each consumer on its own: one that throws must not starve the other.
       try { voiceReplies?.onFinalReplyDelivered(info); } catch (err) { console.error(`[voice-reply] final-reply record failed: ${err.message}`); }
-      try { voiceCallService?.onFinalReplyDelivered(info); } catch (err) { console.error(`[voice-call] final-reply record failed: ${err.message}`); }
+      // The channels reply tool often names no turn: the session's head turn
+      // (its dispatch origin's request id) says which job it answers.
+      try { voiceCallService?.onFinalReplyDelivered({ ...info, requestId: headRequestIdOf(pm?.get(info.sessionKey)) }); } catch (err) { console.error(`[voice-call] final-reply record failed: ${err.message}`); }
     },
     logEvent,
     logger: console,
@@ -5102,7 +5109,7 @@ async function main() {
   // the job request it runs, so only a task's own turn counts (CLI and Codex
   // alike). Late-bound: the voice call service is created after pm.
   const noteCallActivity = (sessionKey, activity, entry) => {
-    const requestId = entry?.pendingQueue?.[0]?.context?.origin?.requestId;
+    const requestId = headRequestIdOf(entry);
     if (typeof requestId !== 'string' || !requestId.startsWith('voice-call:')) return;
     try { voiceCallService?.noteActivity(sessionKey, { ...activity, requestId }); } catch (err) { console.error(`[voice-call] activity record failed: ${err.message}`); }
   };
@@ -5374,6 +5381,7 @@ async function main() {
     getJobs: () => externalJobService,
     tg, bot, botName: BOT_NAME,
     getRole: (sessionKey) => mailboxService?.roleInfo?.(sessionKey) ?? null,
+    hasBackgroundWork: (sessionKey) => pm?.get(sessionKey)?.hasActiveBackgroundWork?.() === true,
     logEvent, logger: console,
   });
   const jobPresence = createJobPresence({

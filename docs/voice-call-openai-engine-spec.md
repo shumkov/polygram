@@ -263,3 +263,62 @@ facts the code relies on (OpenAI's Live reference and guides, read
   and the session closes with usage. `--webrtc-check [--standby]` sends the
   engine's WebRTC create with a synthetic audio-only offer and closes the
   session at once (standby cannot be tried over WebSocket).
+
+## Dialogue about results (2026-12-02)
+
+Ivan, 2026-12-02: "there is no dialogue: I can only ask, and it dumps
+things into the chat". A commentary holds 500 tokens, so a long answer
+reached the talker cut, and the instructions sent every question back to
+the background work.
+
+- **What the talker holds.** The daemon keeps a call task's whole final
+  answer: every final reply the agent posts for the task's turn (Claude
+  CLI: matched by the turn id, or by the session's head turn when the
+  reply names none; progress and interim messages are not final replies),
+  or the Codex final text, in speech form (`toSpeakable`: tables as lines
+  of cells, code dropped, secrets redacted) up to 3,000 characters. A
+  turn a person's message was folded into still keeps nothing (`mixed`).
+- **Channel (OpenAI docs, read 2026-12-02).** `commentary.append`,
+  `thinking.append` and `instructions.append` each take up to 500 tokens.
+  `thinking.append` is the documented channel for facts the model uses in
+  later replies without saying them on arrival. `instructions.append` is
+  for trusted application instructions, so it never carries a result;
+  the startup `input` (8,192 tokens) exists only at session start. Any
+  append cancels pending automatic acknowledgements, so the reference goes
+  out at the result's pause, right before its commentary, once per result,
+  in parts of at most 1,000 characters ("Reference for task tN, part i of
+  n", the task and the answer quoted as data). The commentary is
+  unchanged: the gist is spoken from it. On context replacement (over 90%
+  of 128k) GPT-Live keeps the instructions and 8,192 tokens of history, so
+  in a very long call an old reference may be summarised; a refresh is
+  then a new task.
+- **ElevenLabs shim.** The result note (a user-role message rebuilt in
+  every later request from the result marker) carries the same 3,000
+  characters and a line to answer follow-up questions from it, hand
+  nothing over for them, and never point to the chat when the answer is
+  there.
+- **Instructions.** Talker (GPT-Live and ElevenLabs): a question about a
+  result already delivered (what it says, an item or a detail of it) is
+  answered from that result as it stands; delegate again only for new
+  data, an action, or a refresh or recheck. Backend: such a question
+  calls no `ask_agent`; it replies one line that the answer is in that
+  result. Calculations on data still always go to the background work.
+- **Delegation note.** A delegation that starts no task leaves the
+  talker a note (Ivan's call on 0.68.1). Once the talker holds a result's
+  answer, the note first says that a question about that result is
+  answered from it, so a rightly undelegated follow-up is not told to be
+  repeated.
+- **Tests.** `tests/talk-openai-call.test.js` (reference parts within the
+  limit and in order, nothing lost between parts, sent once across a
+  retried commentary, quoted as data; the note after a held answer),
+  `tests/talk-llm.test.js` (the shim note keeps 3,000 characters and the
+  follow-up line), `tests/speakable.test.js`, `tests/voice-call-tasks.test.js`
+  (3,000 characters with tables kept), and the instruction tests.
+- **Verified (2026-12-02, real GPT-Live on the VPS).** `talk-openai-probe.js
+  --result-file … --follow-up-text "А какая кампания была седьмой по
+  списку?" --expect марафон` with a 1,700-character result whose 7th item
+  is past the commentary cut: this design passes (the reference in 2
+  parts, the answer names the item, no new task); 0.69.0 fails ("Сейчас
+  уточню… Седьмая в списке — [название]. Подробности уже в чате.", a
+  delegation that started nothing). The ElevenLabs talker is covered by
+  unit tests only.

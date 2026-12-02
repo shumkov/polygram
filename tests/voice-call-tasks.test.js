@@ -47,7 +47,7 @@ function baseConfig(keyFile) {
   };
 }
 
-function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }), start = false, getChatMember = null } = {}) {
+function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }), start = false, getChatMember = null, hasBackgroundWork } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-call-tasks-'));
   const keyFile = path.join(dir, 'voice-call.key');
   const config = baseConfig(keyFile);
@@ -60,7 +60,7 @@ function fixture(t, { dispatch = async () => ({ deferred: true, reason: 'test' }
   const service = createVoiceCallService({
     config, db, getSessionKey, resolveBackend, getBotUsername: () => 'shumobot', getChatMember,
     getJobs: () => jobs, now: () => clock, logEvent: (kind, detail) => events.push({ kind, detail }),
-    logger: { warn() {}, error() {}, log() {} },
+    logger: { warn() {}, error() {}, log() {} }, hasBackgroundWork,
   });
   const sent = [];
   jobs = createExternalJobService({
@@ -404,8 +404,8 @@ describe('progress', () => {
 });
 
 describe('result capture', () => {
-  async function runTask(t, dispatch, { chatId = DM, threadId = null } = {}) {
-    const f = fixture(t, { dispatch, start: true });
+  async function runTask(t, dispatch, { chatId = DM, threadId = null, hasBackgroundWork } = {}) {
+    const f = fixture(t, { dispatch, start: true, hasBackgroundWork });
     const callId = f.open(chatId, threadId);
     f.service.submit({ callId, taskId: 't1', task: 'orders' });
     await f.tick();
@@ -448,6 +448,66 @@ describe('result capture', () => {
     assert.match(status.result, /^Twelve orders this week; the key/);
     assert.ok(!status.result.includes('sk-live-0123456789'));
     assert.ok(!status.result.includes('typed meanwhile') && !status.result.includes('private recap'));
+  });
+
+  // Production, 2026-12-02 (shumabit, role topic -1004292131077:142): every
+  // Claude CLI call task settled "done" with nothing to read, because the
+  // channels reply tool arrived with turn_id undefined, so no reply matched
+  // the job's turn. The session's head turn (its dispatch origin names the
+  // job's request) says whose reply it is.
+  test('Claude CLI: a reply naming no turn is the task\'s when its turn is the session\'s head; the result is spoken', async (t) => {
+    const reported = [];
+    const { status } = await runTask(t, async (job, hooks, service) => {
+      hooks.onTurnId('turn-job');
+      const report = (info) => service.onFinalReplyDelivered({ sessionKey: PRIVATE_CLI, text: 'Twelve orders this week, two unpaid.', ...info });
+      reported.push(report({ turnId: null, requestId: job.requestId }));
+      // Another job's turn, or another session, never claims it.
+      reported.push(report({ turnId: null, requestId: 'voice-call:BbCdEfGhIjKlMnOpQrStUv:1', text: 'not ours' }));
+      reported.push(service.onFinalReplyDelivered({ sessionKey: DM, turnId: null, requestId: job.requestId, text: 'other session' }));
+      // A reply naming another turn is not claimed by the head turn either.
+      reported.push(report({ turnId: 'turn-human', requestId: job.requestId, text: 'a person\'s turn' }));
+      return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'private recap', channelsAcknowledged: true };
+    }, { chatId: PRIVATE_CLI });
+    assert.deepEqual(reported, [true, false, false, false]);
+    assert.deepEqual(status, { state: 'done', result: 'Twelve orders this week, two unpaid.' });
+  });
+
+  // Review of the head-turn capture: a background shell or subagent an
+  // earlier turn left running does not stop the job, which starts once
+  // Claude stops streaming. When that work finishes, the CLI folds its
+  // notification into the job's turn, and Claude's reply about it names no
+  // turn: the head-turn fallback would read it out in the call. A task
+  // admitted while its session has background work is mixed: nothing is
+  // read out, the answer stays in the chat.
+  test('Claude CLI: a task admitted while earlier background work runs is mixed; without it the head-turn reply is spoken', async (t) => {
+    const asked = [];
+    const targets = [];
+    const run = (busy) => runTask(t, async (job, hooks, service) => {
+      targets.push(job.target.sessionKey);
+      hooks.onSend?.();
+      hooks.onTurnId('turn-job');
+      service.onFinalReplyDelivered({ sessionKey: PRIVATE_CLI, turnId: null, requestId: job.requestId, text: 'The backup finished: 3 GB copied.' });
+      return { outcome: 'succeeded', backend: 'cli', turnId: 'turn-job', text: 'x', channelsAcknowledged: true };
+    }, { chatId: PRIVATE_CLI, hasBackgroundWork: (sessionKey) => { asked.push(sessionKey); return busy; } });
+    const busy = await run(true);
+    assert.deepEqual(busy.status, { state: 'done', result: '' });
+    assert.ok(busy.f.events.some((e) => e.kind === 'voice-call-task-settled' && e.detail.reason === 'mixed'));
+    assert.deepEqual(asked, targets.slice(0, 1), 'asked at admission, for the task\'s own session');
+    const idle = await run(false);
+    assert.deepEqual(idle.status, { state: 'done', result: 'The backup finished: 3 GB copied.' });
+  });
+
+  // Ivan, 2026-12-02: "there is no dialogue". The talker answers follow-ups
+  // from the task's whole answer, so it gets up to 3,000 characters of it,
+  // with a table's rows as lines.
+  test('a call task\'s result keeps its whole answer, up to 3,000 characters, tables read as lines', async (t) => {
+    const rows = Array.from({ length: 40 }, (_, i) => `| Кампания ${i + 1} | ${(i + 1) * 100} ₽ |`).join('\n');
+    const answer = `Реклама в ноябре: 82 000 ₽.\n\n| Кампания | Сумма |\n|---|---|\n${rows}\n\n${'Подробности по каждой кампании. '.repeat(40)}`;
+    const { status } = await runTask(t, async () => ({ outcome: 'succeeded', backend: 'codex', text: answer }));
+    assert.equal(status.state, 'done');
+    assert.match(status.result, /^Реклама в ноябре: 82 000 ₽\./);
+    assert.match(status.result, /Кампания 2 — 200 ₽/);
+    assert.ok(status.result.length > 1500 && status.result.length <= 3000, String(status.result.length));
   });
 
   test('Claude CLI: no matched reply is done with nothing to read; the raw turn text is never spoken', async (t) => {
