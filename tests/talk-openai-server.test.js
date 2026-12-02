@@ -327,12 +327,10 @@ describe('a GPT-Live call in progress', () => {
     assert.equal((await h.post('/api/call/tasks', { callId: CALL_ID })).body.resultReady, undefined);
   });
 
-  // Ivan, 2026-12-02: Mute on the call screen. The service mutes the
-  // session's input, holds a result until unmute (the page is told one is
-  // ready) and speaks it after.
-  test('mute: the session\'s input is muted, a result waits for unmute, then it is spoken', async (t) => {
-    let state = { state: 'pending' };
-    const h = await harness(t, { daemon: { taskStatus: async () => state } });
+  // Ivan, after testing 0.72.1 (2026-12-02): Mute only stops the model
+  // hearing (a result is spoken as it arrives); Pause also holds results
+  // until resume (the page is told one is ready).
+  async function oneTask(h) {
     await h.start();
     await h.connect();
     const conn = sidebandConn(h);
@@ -341,7 +339,26 @@ describe('a GPT-Live call in progress', () => {
       event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_1', name: 'ask_agent', arguments: JSON.stringify({ task: 'Проверь заказы' }) } },
     });
     await waitFor(() => h.calls.submit.length === 1);
+    return conn;
+  }
+
+  test('mute: the session\'s input is muted and a result is still spoken', async (t) => {
+    let state = { state: 'pending' };
+    const h = await harness(t, { daemon: { taskStatus: async () => state } });
+    const conn = await oneTask(h);
     assert.deepEqual((await h.post('/api/call/mute', { callId: CALL_ID, muted: true })).body, { ok: true, muted: true });
+    await waitFor(() => conn.messages.some((m) => m.type === 'session.input_audio.mute'));
+    state = { state: 'done', result: '14 новых заказов.' };
+    await waitFor(() => conn.messages.some((m) => m.type === 'session.commentary.append'), 6000);
+    assert.equal((await h.post('/api/call/mute', { callId: CALL_ID, muted: 'yes' })).status, 400);
+    assert.equal((await h.post('/api/call/mute', { callId: 'OtherCallIdOtherCallId', muted: true })).status, 404);
+  });
+
+  test('pause: the input is muted, a result waits for resume, then it is spoken', async (t) => {
+    let state = { state: 'pending' };
+    const h = await harness(t, { daemon: { taskStatus: async () => state } });
+    const conn = await oneTask(h);
+    assert.deepEqual((await h.post('/api/call/pause', { callId: CALL_ID, paused: true })).body, { ok: true, paused: true });
     await waitFor(() => conn.messages.some((m) => m.type === 'session.input_audio.mute'));
     state = { state: 'done', result: '14 новых заказов.' };
     let ready = false;
@@ -350,12 +367,12 @@ describe('a GPT-Live call in progress', () => {
       if (!ready) await new Promise((r) => setTimeout(r, 50));
     }
     assert.equal(ready, true, 'the page hears a result is held');
-    assert.ok(!conn.messages.some((m) => m.type === 'session.commentary.append'), 'nothing spoken while muted');
-    await h.post('/api/call/mute', { callId: CALL_ID, muted: false });
+    assert.ok(!conn.messages.some((m) => m.type === 'session.commentary.append'), 'nothing spoken while paused');
+    await h.post('/api/call/pause', { callId: CALL_ID, paused: false });
     await waitFor(() => conn.messages.some((m) => m.type === 'session.input_audio.unmute'));
     await waitFor(() => conn.messages.some((m) => m.type === 'session.commentary.append'), 6000);
-    assert.equal((await h.post('/api/call/mute', { callId: CALL_ID, muted: 'yes' })).status, 400);
-    assert.equal((await h.post('/api/call/mute', { callId: 'OtherCallIdOtherCallId', muted: true })).status, 404);
+    assert.equal((await h.post('/api/call/pause', { callId: CALL_ID, paused: 1 })).status, 400);
+    assert.equal((await h.post('/api/call/pause', { callId: 'OtherCallIdOtherCallId', paused: true })).status, 404);
   });
 
   test('OpenAI ending the session ends the call (voice-ended); the page then hears the call is gone', async (t) => {

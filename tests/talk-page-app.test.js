@@ -54,6 +54,7 @@ class FakeElement {
   appendChild(child) { this.children.push(child); return child; }
   removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null; }
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   click() { if (!this.disabled) for (const fn of this.listeners.click || []) fn({ type: 'click' }); }
   // A 2D context that records the drawing calls it gets.
@@ -69,7 +70,7 @@ class FakeElement {
   }
 }
 
-const IDS = ['chat', 'openChat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'progressLabel', 'progressTime', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
+const IDS = ['chat', 'openChat', 'pause', 'pauseLabel', 'muteLabel', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'progressLabel', 'progressTime', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
 
 const WALL0 = Date.UTC(2026, 10, 30, 12, 0, 0);
 
@@ -425,6 +426,31 @@ describe('voice call page: a task that could not be handed over', () => {
       page.runFrames(1);
       assert.deepEqual(page.userMessages, [`⟦refused:${reason}⟧`], reason);
     }
+  });
+
+  // ElevenLabs: the page holds a result marker while paused, never while
+  // only muted.
+  test('a result waits while paused and is told after resume; muted, it is told at once', async () => {
+    const page = openPage({ taskAnswer: { status: 429, body: { error: 'too-many-tasks' } } });
+    await settle();
+    page.el('pause').click();
+    await settle();
+    await page.sessions[0].clientTools.ask_agent({ task: 'orders', label: 'Заказы' });
+    page.runFrames(1);
+    assert.deepEqual(page.userMessages, [], 'held while paused');
+    assert.equal(page.el('state').textContent, 'Paused · result ready');
+    page.el('pause').click();
+    await settle();
+    page.runFrames(1);
+    assert.deepEqual(page.userMessages, ['⟦refused:too-many-tasks⟧']);
+
+    const muted = openPage({ taskAnswer: { status: 429, body: { error: 'too-many-tasks' } } });
+    await settle();
+    muted.el('mute').click();
+    await settle();
+    await muted.sessions[0].clientTools.ask_agent({ task: 'orders', label: 'Заказы' });
+    muted.runFrames(1);
+    assert.deepEqual(muted.userMessages, ['⟦refused:too-many-tasks⟧'], 'told while muted');
   });
 
   test('the next task handed over clears the notice', async () => {
@@ -873,6 +899,36 @@ describe('voice call page: a chat on GPT-Live', () => {
     await settle();
     assert.equal(page.players[0].plays, 2);
     assert.equal(page.el('notice').textContent, '');
+  });
+
+  // Ivan, after testing 0.72.1 (2026-12-02): Pause next to Mute. Pause
+  // turns the microphone off and tells the service (results wait); with both
+  // on, the microphone stays off until both are off; Pause wins the status.
+  test('pause and resume; with mute, the microphone stays off until both are off', async () => {
+    const page = await live();
+    page.el('pause').click();
+    await settle();
+    assert.equal(page.micTracks[0].enabled, false);
+    assert.equal(page.el('state').textContent, 'Paused');
+    assert.equal(page.el('pause').getAttribute('aria-pressed'), 'true');
+    assert.equal(page.el('pause').getAttribute('aria-label'), 'Resume');
+    assert.equal(page.el('pauseLabel').textContent, 'Resume');
+    page.el('mute').click();
+    await settle();
+    assert.equal(page.el('state').textContent, 'Paused', 'Pause wins');
+    assert.equal(page.el('muteLabel').textContent, 'Unmute');
+    page.el('pause').click();
+    await settle();
+    assert.equal(page.micTracks[0].enabled, false, 'still muted');
+    assert.equal(page.el('state').textContent, 'Muted');
+    page.el('mute').click();
+    await settle();
+    assert.equal(page.micTracks[0].enabled, true);
+    assert.equal(page.el('state').textContent, 'Listening');
+    assert.deepEqual(page.requests.filter((r) => r.url === 'api/call/pause').map((r) => r.body),
+      [{ callId: 'call-1', paused: true }, { callId: 'call-1', paused: false }]);
+    assert.deepEqual(page.requests.filter((r) => r.url === 'api/call/mute').map((r) => r.body),
+      [{ callId: 'call-1', muted: true }, { callId: 'call-1', muted: false }]);
   });
 
   test('mute disables the microphone track; End closes the peer and tells the talk service', async () => {

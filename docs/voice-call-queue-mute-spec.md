@@ -92,6 +92,27 @@ Bangkok, GPT-Live, a marketing role topic).
   bot's calls run with `standby_s=null`, so a muted call stays active
   ($0.05/min) and silent.
 
+**Split into Mute and Pause** (Ivan, after testing 0.72.1, 2026-12-02).
+The single button above became two:
+
+- **Mute:** the talker does not hear the caller (the page's track is off,
+  `api/call/mute`, `session.input_audio.mute`). Everything else goes on:
+  tasks run, results are spoken as they arrive, still-on-it lines play.
+  This lets Ivan talk to someone in the room. The status line shows
+  "Muted".
+- **Pause:** the behaviour described above, now on its own button
+  (`api/call/pause`, the controller's `setHeld`). The talker neither hears
+  nor speaks, results wait ("Paused · result ready") and are spoken after
+  Resume, and still-on-it lines do not play (the ElevenLabs shim also skips
+  them). The status line shows "Paused".
+- **Both on:** Pause wins. The session's input and the microphone stay off
+  while either control is on, and the silence end does not close a call
+  while either is on.
+- **Layout:** each control is a round button with a label under it (Mute /
+  Unmute, Pause / Resume, Chat, Captions, End). Below 360 px the controls
+  shrink so all five fit on one line. Checked at 320, 375, 430, 700×360,
+  384×640 and 1280×800: no overlap and no horizontal scroll.
+
 ### 3. The caller's language
 
 - **Instructions.**

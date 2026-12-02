@@ -61,6 +61,19 @@ describe('silence end', () => {
     assert.deepEqual(f.dropped, ['silence']);
   });
 
+  // Pause (2026-12-02) holds the silence end the same way.
+  test('a paused call is not ended for its silence; resuming restarts the ten minutes', () => {
+    const f = fixture();
+    f.registry.hold(f.call, true);
+    f.advance(30 * MIN);
+    assert.deepEqual(f.dropped, []);
+    f.registry.hold(f.call, false);
+    f.advance(10 * MIN - 30_000);
+    assert.deepEqual(f.dropped, [], 'resuming restarted the clock');
+    f.advance(30_000);
+    assert.deepEqual(f.dropped, ['silence']);
+  });
+
   test('a word, the talker speaking or a result restarts the ten minutes', () => {
     const f = fixture();
     f.advance(9 * MIN);

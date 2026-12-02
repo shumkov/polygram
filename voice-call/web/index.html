@@ -27,17 +27,37 @@
   <div class="notice" id="notice" role="alert" hidden></div>
   <div class="caps" id="caps" aria-live="polite"></div>
   <nav class="bar">
-    <button class="btn" id="mute" type="button" aria-label="Mute" aria-pressed="false" disabled>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    <button class="ctl" id="mute" type="button" aria-label="Mute" aria-pressed="false" disabled>
+      <span class="btn" aria-hidden="true">
+        <svg class="ico-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        <svg class="ico-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path d="M4 3l16 18"/></svg>
+      </span>
+      <span class="lbl" id="muteLabel">Mute</span>
     </button>
-    <button class="btn" id="openChat" type="button" aria-label="Open chat" title="Open chat" hidden>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
+    <button class="ctl" id="pause" type="button" aria-label="Pause" aria-pressed="false" disabled>
+      <span class="btn" aria-hidden="true">
+        <svg class="ico-off" viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg>
+        <svg class="ico-on" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10-6.5a1 1 0 0 0 0-1.7l-10-6.5A1 1 0 0 0 8 5.5z"/></svg>
+      </span>
+      <span class="lbl" id="pauseLabel">Pause</span>
     </button>
-    <button class="btn" id="captions" type="button" aria-label="Captions" aria-pressed="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 12h4M13 12h4M7 15h7"/></svg>
+    <button class="ctl" id="openChat" type="button" aria-label="Open chat" title="Open chat" hidden>
+      <span class="btn" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>
+      </span>
+      <span class="lbl">Chat</span>
     </button>
-    <button class="btn end" id="end" type="button" aria-label="End call" disabled>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    <button class="ctl" id="captions" type="button" aria-label="Captions" aria-pressed="true">
+      <span class="btn" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 12h4M13 12h4M7 15h7"/></svg>
+      </span>
+      <span class="lbl">Captions</span>
+    </button>
+    <button class="ctl end" id="end" type="button" aria-label="End call" disabled>
+      <span class="btn" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </span>
+      <span class="lbl">End</span>
     </button>
   </nav>
 </main>

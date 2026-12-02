@@ -65,8 +65,10 @@ describe('captions and results', () => {
     assert.equal(L.canDeliver({ ...base, thinkingSince: now - 1000 }), false);
     // A talker that chose not to answer does not block results forever.
     assert.equal(L.canDeliver({ ...base, thinkingSince: now - L.THINKING_TIMEOUT_MS }), true);
-    // Ivan, 2026-12-02: a result that arrives while muted waits for unmute.
-    assert.equal(L.canDeliver({ ...base, muted: true }), false);
+    // Ivan, after testing 0.72.1: a result waits while paused; muted, it is
+    // still said.
+    assert.equal(L.canDeliver({ ...base, paused: true }), false);
+    assert.equal(L.canDeliver({ ...base, muted: true }), true);
   });
 
   test('state line: idle, connecting, live modes, tasks, ended', () => {
@@ -80,7 +82,12 @@ describe('captions and results', () => {
     // A result waits for the caller's voice to wake a paused session.
     assert.equal(L.stateLabel({ ...live, resultReady: true }), 'Result ready — say something');
     assert.equal(L.stateLabel({ ...live, resultReady: true, mode: 'speaking' }), 'Speaking');
-    // Muted, a result is held until unmute (Ivan, 2026-12-02).
+    // Pause wins over everything live; a held result is shown (Ivan, after
+    // testing 0.72.1).
+    assert.equal(L.stateLabel({ ...live, paused: true }), 'Paused');
+    assert.equal(L.stateLabel({ ...live, paused: true, muted: true, mode: 'speaking', pendingTasks: 2 }), 'Paused');
+    assert.equal(L.stateLabel({ ...live, paused: true, resultReady: true }), 'Paused · result ready');
+    assert.equal(L.stateLabel({ ...live, muted: true, pendingTasks: 1 }), 'Muted · working on it');
     assert.equal(L.stateLabel({ ...live, muted: true, resultReady: true }), 'Muted · result ready');
     assert.equal(L.stateLabel({ ...live, phase: 'ended' }), 'Call ended · tap to call again');
   });
