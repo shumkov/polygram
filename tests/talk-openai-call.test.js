@@ -836,31 +836,75 @@ describe('data in another language', () => {
   });
 });
 
-// Ivan, 2026-12-02: Mute on the call screen. While muted the session's
-// input is muted, and nothing is appended: results, still-on-it cues and
-// the task list wait; a held result is spoken after unmute.
-describe('mute', () => {
-  test('mute and unmute go to the session; a result waits while muted and is spoken after unmute', async () => {
+// Ivan, after testing 0.72.1 (2026-12-02): two controls. Mute: the model
+// does not hear the caller, but everything else goes on (results are
+// spoken as they arrive, still-on-it lines play), so he can talk to
+// someone in the room. Pause: no hearing and nothing said; results wait
+// and are spoken after resume. Pause wins when both are on.
+describe('mute and pause', () => {
+  const inputs = (f) => f.sent.filter((e) => /^session\.input_audio\./.test(e.type)).map((e) => e.type);
+  const said = (f) => f.sent.filter((e) => e.type === 'session.commentary.append');
+
+  test('mute: the session\'s input is muted, and a result is still spoken as it arrives', async () => {
     const f = fixture();
     f.functionCall({ task: 'Проверь заказы' });
     await flush();
     f.live.setMuted(true);
-    assert.deepEqual(f.sent.filter((e) => /^session\.input_audio\./.test(e.type)).map((e) => e.type), ['session.input_audio.mute']);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute']);
+    f.live.setMuted(true);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute'], 'muting twice sends once');
+    f.states.set('t1', { state: 'done', result: 'Двенадцать заказов.' });
+    await f.clock.advance(2_500);
+    assert.equal(said(f).length, 1, 'spoken while muted');
+    assert.deepEqual([f.live.state().muted, f.live.state().held, f.live.state().resultReady], [true, false, false]);
+    f.live.setMuted(false);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute', 'session.input_audio.unmute']);
+    assert.ok(f.logs.some((m) => /openai input muted ref=AbCdEf/.test(m)), f.logs.join('\n'));
+  });
+
+  test('mute: still-on-it lines play', async () => {
+    const f = fixture();
+    f.functionCall({ task: 'Долгая задача' });
+    await flush();
+    f.live.setMuted(true);
+    await f.clock.advance(31_000);
+    assert.equal(said(f).filter((e) => /still running/.test(e.content)).length, 1);
+  });
+
+  test('pause: input muted, nothing appended; a result waits and is spoken after resume', async () => {
+    const f = fixture();
+    f.functionCall({ task: 'Проверь заказы' });
+    await flush();
+    f.live.setHeld(true);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute']);
     f.states.set('t1', { state: 'done', result: 'Двенадцать заказов.' });
     await f.clock.advance(40_000);
-    assert.equal(f.sent.filter((e) => e.type === 'session.commentary.append').length, 0, 'nothing is said while muted');
+    assert.equal(said(f).length, 0, 'nothing is said while paused, no still-on-it line either');
     assert.equal(f.sent.filter((e) => e.type === 'session.thinking.append').length, 0, 'nor appended silently');
-    assert.equal(f.live.state().muted, true);
-    assert.equal(f.live.state().resultReady, true, 'the page shows a result is held');
-    f.live.setMuted(true);
-    assert.equal(f.sent.filter((e) => e.type === 'session.input_audio.mute').length, 1, 'muting twice sends once');
-    f.live.setMuted(false);
-    assert.equal(f.sent.filter((e) => e.type === 'session.input_audio.unmute').length, 1);
+    assert.deepEqual([f.live.state().held, f.live.state().resultReady], [true, true]);
+    f.live.setHeld(false);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute', 'session.input_audio.unmute']);
     await f.clock.advance(1_000);
-    assert.equal(f.sent.filter((e) => e.type === 'session.commentary.append').length, 1, 'spoken after unmute');
+    assert.equal(said(f).length, 1, 'spoken after resume');
     assert.equal(f.live.state().resultReady, false);
-    f.emit({ type: 'session.input_audio.unmuted', client_event_id: 'x' });
-    assert.ok(f.logs.some((m) => /openai input muted ref=AbCdEf/.test(m)), f.logs.join('\n'));
+  });
+
+  test('mute and pause together: pause wins; the input stays muted until both are off', async () => {
+    const f = fixture();
+    f.functionCall({ task: 'Проверь заказы' });
+    await flush();
+    f.live.setMuted(true);
+    f.live.setHeld(true);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute'], 'already muted: nothing more to send');
+    f.states.set('t1', { state: 'done', result: 'Двенадцать заказов.' });
+    await f.clock.advance(2_500);
+    assert.equal(said(f).length, 0, 'held while paused, muted or not');
+    f.live.setHeld(false);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute'], 'still muted: the input stays off');
+    await f.clock.advance(1_000);
+    assert.equal(said(f).length, 1, 'resumed: the result is spoken though still muted');
+    f.live.setMuted(false);
+    assert.deepEqual(inputs(f), ['session.input_audio.mute', 'session.input_audio.unmute']);
   });
 });
 
