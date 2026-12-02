@@ -275,7 +275,7 @@ describe('results at a pause', () => {
     assert.ok(f.logs.some((m) => /result not delivered .*id=t1 code=session_busy attempts=3/.test(m)));
   });
 
-  test('an append never acknowledged is sent again after the ack timeout, but not in standby, where the timeline stops', async () => {
+  test('an append never acknowledged is sent again after the ack timeout, but not while the session is paused, where the timeline stops', async () => {
     const f = fixture();
     await withResult(f);
     await f.clock.advance(2_500);
@@ -283,17 +283,36 @@ describe('results at a pause', () => {
     await f.clock.advance(ACK_TIMEOUT_MS + 500);
     assert.equal(appends(f).length, 2);
 
+    // Sent while active; the session paused before acknowledging it.
     const g = fixture();
     await withResult(g);
-    g.emit({ type: 'session.paused' });
     await g.clock.advance(2_500);
-    assert.equal(appends(g).length, 1, 'a result is still appended in standby');
+    assert.equal(appends(g).length, 1);
+    g.emit({ type: 'session.paused' });
     await g.clock.advance(ACK_TIMEOUT_MS * 3);
     assert.equal(appends(g).length, 1);
     g.emit({ type: 'session.resumed' });
     g.emit({ type: 'session.commentary.appended', client_event_id: appends(g)[0].event_id, start_ms: 1, end_ms: 1 });
     await g.clock.advance(ACK_TIMEOUT_MS * 2);
     assert.equal(appends(g).length, 1);
+  });
+
+  test('a result ready while the session is paused is not appended (Live drops it): it waits for the caller\'s speech, and the page hears it is ready', async () => {
+    // Ivan's /talk call on 0.70.2 (ref NmDfWo): a 101 s task finished after
+    // the session had paused for 60 s of silence; the result was appended
+    // into the paused session, never acknowledged, and never spoken.
+    const f = fixture();
+    f.emit({ type: 'session.paused' });
+    await withResult(f);
+    await f.clock.advance(ACK_TIMEOUT_MS * 3);
+    assert.equal(appends(f).length, 0, 'nothing is appended into a paused session');
+    assert.equal(f.sent.filter((e) => e.type === 'session.thinking.append').length, 0);
+    assert.equal(f.live.state().resultReady, true);
+    assert.equal(f.logs.filter((m) => /openai result held ref=AbCdEf id=t1: the session is paused/.test(m)).length, 1, f.logs.join('\n'));
+    f.emit({ type: 'session.resumed' });
+    await f.clock.advance(2_500);
+    assert.equal(appends(f).length, 1, 'spoken once the caller\'s speech woke the session');
+    assert.equal(f.live.state().resultReady, false);
   });
 
   test('while the sideband is down the result waits; failed and lost tasks are said briefly', async () => {

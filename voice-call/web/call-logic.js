@@ -340,10 +340,12 @@
   }
 
   /** The status line under the orb. */
-  function stateLabel({ phase, mode, thinking, muted, pendingTasks }) {
+  function stateLabel({ phase, mode, thinking, muted, pendingTasks, resultReady = false }) {
     if (phase === 'idle') return 'Tap to talk';
     if (phase === 'connecting') return 'Connecting…';
     if (phase === 'ended') return 'Call ended · tap to call again';
+    // GPT-Live paused for silence: the caller's voice wakes it to speak.
+    if (resultReady && mode !== 'speaking') return 'Result ready — say something';
     let base;
     if (mode === 'speaking') base = 'Speaking';
     else if (thinking) base = 'Thinking…';

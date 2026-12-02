@@ -135,7 +135,10 @@ Ivan's second set (2026-12-02):
   silence (reflected audio still reaches the sideband).
 - Standby (`wake_policy: speech`, `idle_timeout_s` 5–60, WebRTC only):
   $0.02/min after the timeout without input or output transcript, woken by
-  any speech; active $0.05/min. Input transcript deltas arrive on the
+  any speech; active $0.05/min. A paused session drops a result appended
+  to it, so meetings, like calls, send `wake_policy` alone (no pause) by
+  default; with an opt-in pause a result is posted to the Meet chat at once
+  and spoken only after the next speech wakes the session. Input transcript deltas arrive on the
   sideband as the model hears them.
 
 **Self-hosted, for later:** Attendee (open source; Docker, Postgres, Redis,
@@ -255,7 +258,7 @@ polygram-talk (VPS)
 - **Enable:** `meet: true` on a chat or topic (never read from bot or
   `defaults`), with the call requirements (external jobs on, Claude CLI or
   Codex, an isolated topic or a forum's General); `voiceCallOpenAI` settings
-  as for calls (voice cinder, standby on).
+  as for calls (voice cinder, no pause).
 - **`/meet <link> [listen|chat|talk]`**: link
   `^https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}$` (query dropped);
   fresh messages only, no `sender_chat`, no bots, the sender in
@@ -587,9 +590,9 @@ hard stop).
 |---|---|
 | Recall bot, `web_4_core` (first 5 h free) | 0.60 |
 | GPT-Live while anyone talks ($0.05/min) | up to 3.00 |
-| GPT-Live in standby during silences ($0.02/min) | 1.20 for a silent hour |
+| GPT-Live during silences, active by default ($0.05/min) | 3.00 for a silent hour (1.20 with an opt-in pause) |
 | Backend model for delegations (`gpt-6-luna`) | ≈ 0 |
-| **Total for a talking meeting** | **≈ $3.3–3.6/h** |
+| **Total for a meeting hour** | **≈ $3.6/h** |
 
 The same in every mode: GPT-Live still listens, and replies the gate drops
 are billed too. The home and role sessions' turns run on the

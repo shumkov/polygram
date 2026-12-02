@@ -23,8 +23,9 @@
  *
  * --webrtc-check instead sends the talk service's own WebRTC create
  * (POST /v1/live/sessions) with a synthetic audio-only offer, no data
- * channel, and reports whether Live accepts it; with --standby the session
- * asks for standby (wake_policy and idle_timeout_s 60). A created session
+ * channel, and reports whether Live accepts it. It asks for what calls ask
+ * for by default, wake_policy alone (wait for the first words, then stay
+ * active); with --standby also idle_timeout_s 60 (pauses). A created session
  * is closed at once; no audio flows (about 15 s billed at creation).
  *
  * The prompt is spoken audio, streamed at real time like a microphone:
@@ -455,11 +456,11 @@ async function runWebrtcCheck(args, deps = {}) {
   const session = live.buildSessionConfig({
     prompts,
     call: { callerName: 'Ivan', chatLabel: 'probe', context: '' },
-    settings: { voice: args.voice, idleTimeoutS: args.standby ? CHECK_IDLE_TIMEOUT_S : 0 },
+    settings: { voice: args.voice, idleTimeoutS: args.standby ? CHECK_IDLE_TIMEOUT_S : null },
     backendModel: args.backendModel,
     now: Date.now(),
   });
-  const what = `standby ${args.standby ? `on (idle_timeout_s ${CHECK_IDLE_TIMEOUT_S})` : 'off'}, data channel locked, offer without a data channel`;
+  const what = `${args.standby ? `wake_policy with idle_timeout_s ${CHECK_IDLE_TIMEOUT_S}` : 'wake_policy alone (the call default)'}, data channel locked, offer without a data channel`;
   let created;
   try {
     created = await live.createLiveSession({ key, session, offer: syntheticOffer(), fetchImpl, apiBase });

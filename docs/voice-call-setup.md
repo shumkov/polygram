@@ -519,11 +519,12 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    `--webrtc-check` (about 15 s billed) instead sends the talk service's
    own WebRTC create with a synthetic audio-only offer and closes the
    session at once: it shows whether Live takes the engine's exact session
-   and an offer without a data channel. Add `--standby` to check the
-   standby fields too (`wake_policy`, `idle_timeout_s` 60): standby exists
-   only on WebRTC and SIP sessions, so the WebSocket probe cannot test it.
-   A result appended in standby is spoken: Ivan's phone calls on 0.63.1
-   showed it.
+   and an offer without a data channel. It sends what calls send,
+   `wake_policy` alone; add `--standby` to check `idle_timeout_s` 60 too
+   (standby exists only on WebRTC and SIP sessions, so the WebSocket probe
+   cannot test it). A result appended in standby is not spoken: a paused
+   session drops it (Ivan's call on 0.70.2), so calls do not pause by
+   default.
 3. **The talk service.** Add to the unit and restart `polygram-talk`; the
    start line then says `openai=on`:
 
@@ -551,14 +552,16 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    } }
    ```
 
-   `voice`: a GPT-Live voice (default `marin`). `idleTimeoutS` is the
-   standby: the session waits for speech before it starts and pauses at the
-   standby rate after that many seconds without speech (5–60, default 60).
-   Leave it on. `0` turns standby off and is not recommended: a call on
-   0.63.1 without it connected over WebRTC but GPT-Live never heard the
-   caller, while with 60 the same chat heard him, ran a task and spoke the
-   result. A value that is set but not understood refuses `/talk` and the
-   call (`VOICE_CALL_NOT_CONFIGURED`).
+   `voice`: a GPT-Live voice (default `marin`). Leave `idleTimeoutS` unset:
+   the session then waits for the caller's first words and stays active
+   until the call ends, so every result is spoken. `5`–`60` opts into
+   pauses after that many seconds without speech (the standby rate); a
+   result that finishes during a pause then waits for the caller's next
+   words, and the page says "Result ready — say something". `0` sends no
+   wake policy and is not recommended: a call on 0.63.1 without one
+   connected over WebRTC but GPT-Live never heard the caller. A value that
+   is set but not understood refuses `/talk` and the call
+   (`VOICE_CALL_NOT_CONFIGURED`).
 5. **Phone test.** `/talk`, Start call. Check Russian, an
    interruption, and a task: the result should be spoken once you are
    quiet. In `journalctl -u polygram-talk`: `call start … engine=openai`,
@@ -570,8 +573,9 @@ closes the sessions it left open (`<state dir>/openai-sessions/`).
    speech), and at the end
    `openai session end … reason=close_requested s=<billed seconds>`.
 
-Cost: $0.05 a minute active, $0.02 on standby, billed per second to the
-OpenAI project (creating a session bills 15 s up front, credited), plus a
+Cost: $0.05 a minute active for the whole call (the 10-minute silence end
+bounds a forgotten one; $0.02 a minute only in an opt-in pause), billed per
+second to the OpenAI project (creating a session bills 15 s up front, credited), plus a
 few backend tokens per task. Rollback: remove `voiceCallEngine` (or set it
 to `elevenlabs`) and restart the daemon. Keep the key file and
 `POLYGRAM_TALK_OPENAI_KEY_FILE` until `/var/lib/polygram-talk/openai-sessions/`
@@ -656,7 +660,7 @@ Mini App is already registered. After the release with group calls:
      finance, accountant) live in UMI production planning
      `-1004292131077`, which this list does not include; add
      `"-1004292131077": { "voiceCall": true }` for them.
-   - `voiceCallEngine: "openai"` at bot level makes GPT-Live (standby 60 s)
+   - `voiceCallEngine: "openai"` at bot level makes GPT-Live (no pause)
      every chat's engine; a chat can set `"elevenlabs"` for itself.
    - `voiceCallDailyMinutes` stays at its default, 120 per chat or topic;
      set it on a chat or topic to change it. `monthlyMinutes` 1600 is the

@@ -153,3 +153,21 @@ describe('confirmation in a meeting', () => {
     assert.deepEqual(other.options[0], {});
   });
 });
+
+describe('a paused meeting session', () => {
+  test('a result ready while paused is posted to the Meet chat at once and spoken only after someone speaks', async () => {
+    const h = setup();
+    h.emit({ type: 'session.paused' });
+    h.askAgent('what is the plan');
+    await flush();
+    h.states.set('t1', { state: 'done', result: 'Winter collection launch.' });
+    await h.advance(10_000);
+    assert.equal(h.posted.length, 1, 'the chat does not wait for the voice');
+    const appends = () => h.sent.filter((e) => e.type === 'session.commentary.append');
+    assert.equal(appends().length, 0);
+    h.emit({ type: 'session.resumed' });
+    await h.advance(5_000);
+    assert.equal(appends().length, 1);
+    assert.equal(h.posted.length, 1, 'posted once');
+  });
+});

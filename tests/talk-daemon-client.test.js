@@ -92,6 +92,9 @@ describe('talk daemon client', () => {
     const out = await client.validateCall({ initData: 'i', startToken: 's' });
     assert.equal(out.engine, 'openai');
     assert.deepEqual(out.openai, { voice: 'marin', idleTimeoutS: 60 });
+    // null: wake on speech and never pause (the default).
+    answer = { engine: 'openai', openai: { voice: 'marin', idleTimeoutS: null } };
+    assert.deepEqual((await client.validateCall({ initData: 'i', startToken: 's' })).openai, { voice: 'marin', idleTimeoutS: null });
     // The silence end: the daemon's value, 600 when it sends none, 0 off.
     assert.equal(out.silenceEndS, 600);
     for (const silenceEndS of [0, 60, 900, 3600]) {

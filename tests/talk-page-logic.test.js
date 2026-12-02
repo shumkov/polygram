@@ -75,6 +75,9 @@ describe('captions and results', () => {
     assert.equal(L.stateLabel({ ...live, muted: true }), 'Muted');
     assert.equal(L.stateLabel({ ...live, thinking: true }), 'Thinking…');
     assert.equal(L.stateLabel({ ...live, mode: 'speaking', pendingTasks: 1 }), 'Speaking · working on it');
+    // A result waits for the caller's voice to wake a paused session.
+    assert.equal(L.stateLabel({ ...live, resultReady: true }), 'Result ready — say something');
+    assert.equal(L.stateLabel({ ...live, resultReady: true, mode: 'speaking' }), 'Speaking');
     assert.equal(L.stateLabel({ ...live, phase: 'ended' }), 'Call ended · tap to call again');
   });
 

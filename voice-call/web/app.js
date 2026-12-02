@@ -108,7 +108,7 @@
     pending: new Map(), ready: [], pollTimer: null, pingTimer: null, hiddenTimer: null,
     // The call's engine, and on GPT-Live the tasks the service handed over
     // (the page polls their list) and the caller's voice turn tracker.
-    engine: null, serverTasks: [], tasksTimer: null, voice: null, micRelay: null,
+    engine: null, serverTasks: [], resultReady: false, tasksTimer: null, voice: null, micRelay: null,
     // GPT-Live: the abort for a start in progress, and a reply waiting for a tap.
     abort: null, audioBlocked: false,
     // What the talker last showed with show_emotion, when it last spoke, and
@@ -128,7 +128,7 @@
     const tasks = openTasks();
     el.state.textContent = L.stateLabel({
       phase: s.phase, mode: s.mode, muted: s.muted,
-      thinking: s.thinkingSince != null, pendingTasks: tasks.length,
+      thinking: s.thinkingSince != null, pendingTasks: tasks.length, resultReady: s.resultReady,
     });
     const live = s.phase === 'live';
     el.mute.disabled = !live;
@@ -174,8 +174,9 @@
     const attempt = s.attempt;
     if (!callId) return;
     try {
-      const { tasks } = await api('api/call/tasks', { callId });
+      const { tasks, resultReady } = await api('api/call/tasks', { callId });
       if (s.attempt !== attempt) return;
+      s.resultReady = resultReady === true;
       const at = Date.now();
       s.serverTasks = (Array.isArray(tasks) ? tasks : []).map((item) => ({
         taskId: item.taskId, label: L.taskLabel(null), progress: item.progress ? { ...item.progress, at } : null,
@@ -589,6 +590,7 @@
     s.audioBlocked = false;
     s.pending.clear();
     s.serverTasks = [];
+    s.resultReady = false;
     s.voice = null;
     s.ready = [];
     s.thinkingSince = null;

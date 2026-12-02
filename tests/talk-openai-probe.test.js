@@ -327,12 +327,12 @@ describe('talk-openai-probe --webrtc-check', () => {
     for (const line of lines) assert.ok(!line.includes(KEY));
   });
 
-  test('without --standby neither standby field is sent', async (t) => {
+  test('without --standby the create sends the call default: wake_policy alone, no idle timeout', async (t) => {
     const { file } = keyFile(t);
     const api = fakeApi();
     await runWebrtcCheck(parseArgs(['--key-file', file, '--webrtc-check']), { fetch: api.fetchImpl, apiBase: 'https://api.openai.test', sidebandBase: 'ws://127.0.0.1:9', timing: { closeWaitMs: 100 }, print: () => {} });
     const { session } = api.requests[0].body;
-    assert.equal('wake_policy' in session, false);
+    assert.deepEqual(session.wake_policy, { type: 'speech' });
     assert.equal('idle_timeout_s' in session, false);
   });
 

@@ -279,6 +279,32 @@ describe('a GPT-Live call in progress', () => {
     assert.ok(h.logs.some((l) => /openai session end ref=AbCdEf reason=close_requested s=12/.test(l)), h.logs.join('\n'));
   });
 
+  test('a result that finished while the session was paused waits for the caller\'s voice; the page is told it is ready', async (t) => {
+    let state = { state: 'pending' };
+    const h = await harness(t, { daemon: { taskStatus: async () => state } });
+    await h.start();
+    await h.connect();
+    const conn = sidebandConn(h);
+    conn.send({
+      type: 'response.event', event_id: 'e1', delegation_id: 'item_1',
+      event: { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_1', name: 'ask_agent', arguments: JSON.stringify({ task: 'Проверь заказы' }) } },
+    });
+    await waitFor(() => h.calls.submit.length === 1);
+    conn.send({ type: 'session.paused', event_id: 'e2' });
+    state = { state: 'done', result: '14 новых заказов.' };
+    // The service polls the task every 2 s; then the page's poll says so.
+    let ready = false;
+    for (const until = Date.now() + 6000; !ready && Date.now() < until;) {
+      ready = (await h.post('/api/call/tasks', { callId: CALL_ID })).body.resultReady === true;
+      if (!ready) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(ready, true, 'the page hears a result is ready');
+    assert.ok(!conn.messages.some((m) => m.type === 'session.commentary.append'), 'nothing appended into the paused session');
+    conn.send({ type: 'session.resumed', event_id: 'e3' });
+    await waitFor(() => conn.messages.some((m) => m.type === 'session.commentary.append'), 6000);
+    assert.equal((await h.post('/api/call/tasks', { callId: CALL_ID })).body.resultReady, undefined);
+  });
+
   test('OpenAI ending the session ends the call (voice-ended); the page then hears the call is gone', async (t) => {
     const h = await harness(t);
     await h.start();

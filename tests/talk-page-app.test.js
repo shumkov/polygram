@@ -143,7 +143,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
       : url === 'api/call/ping' ? { status: pingStatus, body: pingBody || (pingStatus === 200 ? { ok: true } : { error: 'unknown-call' }) }
       : url === 'api/task' ? (taskAnswer || { status: 200, body: { taskId: `t${requests.length}` } })
         : url === 'api/task/status' ? { status: 200, body: { state: status.task, result: 'Twelve orders.', ...(status.progress ? { progress: status.progress } : {}) } }
-          : url === 'api/call/tasks' ? { status: 200, body: { tasks: status.callTasks } }
+          : url === 'api/call/tasks' ? { status: 200, body: { tasks: status.callTasks, ...(status.resultReady ? { resultReady: true } : {}) } }
           : { status: 200, body: { ended: true } };
     return { ok: res.status < 400, status: res.status, json: async () => res.body };
   };
@@ -971,6 +971,15 @@ describe('voice call page: live status', () => {
     await settle();
     assert.equal(page.el('task').hidden, true);
     assert.equal(page.el('progress').hidden, true);
+    // A result waiting for a paused session to wake asks the caller to speak.
+    page.status.resultReady = true;
+    page.runTimers();
+    await settle();
+    assert.equal(page.el('state').textContent, 'Result ready — say something');
+    page.status.resultReady = false;
+    page.runTimers();
+    await settle();
+    assert.equal(page.el('state').textContent, 'Listening');
   });
 });
 

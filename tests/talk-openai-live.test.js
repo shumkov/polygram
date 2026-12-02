@@ -134,26 +134,30 @@ describe('the session configuration', () => {
     assert.equal(config({ backendModel: 'gpt-6-sol' }).delegation.responses.model, 'gpt-6-sol');
   });
 
-  test('standby is off unless idleTimeoutS is set: then wake_policy and idle_timeout_s go together, as Live takes them', () => {
-    // A wake policy without the timeout still holds inference until the
-    // caller speaks; neither is sent until standby is turned on.
-    const off = config({ settings: { voice: 'cedar', idleTimeoutS: 0 } });
-    assert.equal('wake_policy' in off, false);
-    assert.equal('idle_timeout_s' in off, false);
-    assert.equal(off.audio.output.voice, 'cedar');
-    const on = config();
-    assert.deepEqual(on.wake_policy, { type: 'speech' });
-    assert.equal(on.idle_timeout_s, 60);
+  test('the session wakes on speech and then stays active; idleTimeoutS 5–60 asks for pauses; 0 sends no wake policy', () => {
+    // Live: without idle_timeout_s, inference stays active after the first
+    // wake until the session ends, so a result is never appended into a
+    // paused session (Ivan's 0.70.2 call lost one that way).
+    const active = config({ settings: { voice: 'cedar', idleTimeoutS: null } });
+    assert.deepEqual(active.wake_policy, { type: 'speech' });
+    assert.equal('idle_timeout_s' in active, false);
+    assert.equal(active.audio.output.voice, 'cedar');
+    const pausing = config();
+    assert.deepEqual(pausing.wake_policy, { type: 'speech' });
+    assert.equal(pausing.idle_timeout_s, 60);
+    const none = config({ settings: { voice: 'cedar', idleTimeoutS: 0 } });
+    assert.equal('wake_policy' in none, false);
+    assert.equal('idle_timeout_s' in none, false);
   });
 
-  test('a chat with no standby setting gets a session that waits for speech, standby 60 s', () => {
+  test('a chat with no standby setting gets a session that waits for the first words and never pauses', () => {
     // With no wake policy a real WebRTC call heard nothing (Ivan, 0.63.1);
-    // the default the daemon resolves must give Live the shape that heard him.
+    // with a pause a result that finished during it was lost (0.70.2).
     const { resolveCallEngine } = require('../lib/voice-call/engine');
     const resolved = resolveCallEngine({ bot: {}, defaults: {}, chats: { 42: { voiceCallEngine: 'openai' } } }, '42');
     const session = config({ settings: resolved.openai });
     assert.deepEqual(session.wake_policy, { type: 'speech' });
-    assert.equal(session.idle_timeout_s, 60);
+    assert.equal('idle_timeout_s' in session, false);
   });
 
   test('the instructions carry the same call block: the role, the caller, Ivan\'s stress only for Ivan', () => {
