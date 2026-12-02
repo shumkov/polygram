@@ -601,7 +601,7 @@ describe('custom LLM: silence is answered without the model', () => {
     const still = await say(first);
     assert.equal(spoken(still), 'Всё ещё работаю над этим.');
     assert.equal(still.at(-1).choices[0].finish_reason, 'stop');
-    // Once per task: not again after the caller asked and was answered.
+    // Not again before 90 s, whatever the caller asked and was told.
     clock += 30_000;
     assert.ok(skipped(await say([...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: '...' }])));
     const asked = [...first, { role: 'assistant', content: 'Всё ещё работаю над этим.' }, { role: 'user', content: 'Ну что там?' }, { role: 'assistant', content: 'Ещё в процессе.' }, { role: 'user', content: '...' }];
@@ -619,6 +619,36 @@ describe('custom LLM: silence is answered without the model', () => {
     assert.ok(skipped(await say(first)));
     assert.equal(proxy.seen.length, 0);
     assert.ok(h.logs.some((l) => /quiet=still-working/.test(l)));
+  });
+
+  test('a long task gets "still working" at 30 s and once more at 90 s, two at most, the second at least a minute after the first', () => {
+    let clock = Date.UTC(2026, 12 - 1, 2, 9, 0, 0);
+    const task = { state: 'pending', submittedAt: clock };
+    const call = { taskCount: 1, tasks: new Map([['t1', task]]), callerName: 'Ivan' };
+    const messages = [...handedOver('Сколько заказов?', 'Секунду, уточню.'), { role: 'user', content: '...' }];
+    const turn = (at) => {
+      clock = task.submittedAt + at;
+      const quiet = shim.quietTurn({ messages, tools: [ASK_AGENT, SKIP_TURN], call, model: 'm', now: clock });
+      if (quiet.kind === 'still-working') shim.markStillWorking(quiet.tasks, clock);
+      return quiet;
+    };
+    assert.equal(turn(29_000).kind, 'skip');
+    const first = turn(30_000);
+    assert.equal(first.kind, 'still-working');
+    assert.equal(first.text, 'Всё ещё работаю над этим.');
+    assert.equal(turn(60_000).kind, 'skip');
+    const second = turn(90_000);
+    assert.equal(second.kind, 'still-working');
+    assert.equal(second.text, 'Всё ещё над этим, это занимает время.');
+    assert.equal(turn(150_000).kind, 'skip');
+    assert.equal(turn(400_000).kind, 'skip', 'two at most');
+    // A first line said late waits a minute for the second.
+    const late = { state: 'pending', submittedAt: clock };
+    call.tasks = new Map([['t2', late]]);
+    const at = (ms) => shim.quietTurn({ messages, tools: [ASK_AGENT, SKIP_TURN], call, model: 'm', now: late.submittedAt + ms });
+    shim.markStillWorking(at(85_000).tasks, late.submittedAt + 85_000);
+    assert.equal(at(120_000).kind, 'skip');
+    assert.equal(at(145_000).kind, 'still-working');
   });
 
   test('a stub task (POLYGRAM_TALK_STUB_TASKS, the probe) gets its "still working" too', () => {

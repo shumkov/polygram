@@ -649,3 +649,73 @@ describe('silence end: speech in progress', () => {
     assert.equal(f.heard.length, 0, 'speech-level audio is not words: it does not restart the ten minutes');
   });
 });
+
+describe('a rare "still on it" line during a long task', () => {
+  // Ivan, 2026-12-02: the voice should not stay silent through a long task,
+  // but not the repeated fillers he rejected either: one short line at about
+  // 30 s and once more at about 90 s, never more.
+  const lines = (f) => f.sent.filter((e) => e.type === 'session.commentary.append' && /still running/.test(e.content));
+  const ack = (f) => {
+    const last = f.sent.filter((e) => e.type === 'session.commentary.append').at(-1);
+    f.emit({ type: 'session.commentary.appended', client_event_id: last.event_id, start_ms: 1, end_ms: 1 });
+  };
+
+  test('at 30 s and again at 90 s of work, two at most, with the task and its current step', async () => {
+    const f = fixture();
+    f.functionCall({ task: 'Проверь заказы за неделю' });
+    await flush();
+    f.states.set('t1', { state: 'pending', progress: { label: 'Reading files', elapsedS: 20 } });
+    await f.clock.advance(29_000);
+    assert.equal(lines(f).length, 0, 'not before 30 s');
+    await f.clock.advance(1_500);
+    assert.equal(lines(f).length, 1);
+    assert.match(lines(f)[0].content, /«Проверь заказы за неделю»/);
+    assert.match(lines(f)[0].content, /«Reading files»/);
+    assert.match(lines(f)[0].content, /ONE short natural line/);
+    assert.equal(lines(f)[0].delegation_id, null);
+    ack(f);
+    await f.clock.advance(58_000);
+    assert.equal(lines(f).length, 1, 'not again before 90 s');
+    await f.clock.advance(2_000);
+    assert.equal(lines(f).length, 2);
+    ack(f);
+    await f.clock.advance(300_000);
+    assert.equal(lines(f).length, 2, 'two at most per task');
+    assert.ok(f.logs.some((m) => /openai still-working sent ref=AbCdEf id=t1 n=1 step=1/.test(m)), f.logs.join('\n'));
+  });
+
+  test('never within 10 s of the caller\'s speech, never in a paused session, never while a result waits to be spoken', async () => {
+    const f = fixture();
+    f.functionCall({ task: 'A' });
+    await flush();
+    await f.clock.advance(25_000);
+    f.emit({ type: 'session.input_transcript.delta', delta: 'ну что там', start_ms: 1, end_ms: 2 });
+    await f.clock.advance(9_000);
+    assert.equal(lines(f).length, 0, 'the caller spoke 9 s ago');
+    await f.clock.advance(2_000);
+    assert.equal(lines(f).length, 1);
+
+    const g = fixture();
+    g.functionCall({ task: 'A' });
+    await flush();
+    g.emit({ type: 'session.paused' });
+    await g.clock.advance(40_000);
+    assert.equal(lines(g).length, 0, 'nothing is appended into a paused session');
+
+    // A second task finishes just before the first one's line is due.
+    const h = fixture();
+    h.functionCall({ task: 'Long' }, { callId: 'call_1', delegationId: 'd1' });
+    await flush();
+    await h.clock.advance(27_000);
+    h.functionCall({ task: 'Short' }, { callId: 'call_2', delegationId: 'd2' });
+    await flush();
+    h.states.set('t2', { state: 'done', result: 'Twelve.' });
+    await h.clock.advance(5_000);
+    const results = () => h.sent.filter((e) => e.type === 'session.commentary.append' && /Result of the work/.test(e.content));
+    assert.equal(results().length, 1);
+    assert.equal(lines(h).length, 0, 'not while the result is being said');
+    ack(h);
+    await h.clock.advance(3_000);
+    assert.equal(lines(h).length, 1, 'once the result has been said');
+  });
+});

@@ -273,6 +273,27 @@ facts the code relies on (OpenAI's Live reference and guides, read
   `idle_timeout_s` 60) with a synthetic audio-only offer and closes the
   session at once (standby cannot be tried over WebSocket).
 
+## A rare "still on it" line (2026-12-02)
+
+Ivan: during a long task the voice should not stay silent the whole time,
+but not with the repeated fillers he rejected ("I'll be right back" every
+few seconds). The service queues one commentary for a task pending 30 s,
+and one more at 90 s, never more, and at least 30 s after any earlier
+line. The commentary names the task and its current progress label, if it
+has one, and asks the talker for ONE short natural line that it is still
+on it ("Ещё смотрю заказы" / "Still going through the orders"). A line is
+queued only when:
+
+- the caller (or, in a meeting, anyone) has been silent 10 s;
+- the talker is quiet;
+- no result or other commentary is queued or in flight;
+- the session is not paused.
+
+In a meeting it is said only in talk mode; chat and listen mode say and
+post nothing. A line whose task finished before it went out is dropped.
+The ElevenLabs path keeps its fixed sentence on the turn timeout at the
+same cadence (miniapp spec, step 3a).
+
 ## Dialogue about results (2026-12-02)
 
 Ivan, 2026-12-02: "there is no dialogue: I can only ask, and it dumps
