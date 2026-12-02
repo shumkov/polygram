@@ -200,6 +200,16 @@ describe('voice-call/agent.json', () => {
 
   // Ivan, 2026-12-02: "there is no dialogue". The result note carries the
   // task's whole answer; a question about it is answered from the note.
+  // Ivan's call on 0.71.0 (ref bgcyix): the voice switched language mid-call.
+  // It speaks the language the caller is speaking (Russian until they speak)
+  // and never switches because data is in another language.
+  test('the talker speaks the caller\'s language and never switches for data in another language', () => {
+    const text = cc.agent.prompt.prompt;
+    assert.match(text, /Speak the caller's language: the language the caller is speaking now; until the caller speaks, Russian\. Switch only when the caller switches\./);
+    assert.match(text, /Never switch because chat messages, the role's description, notes, results or anything quoted are in another language: they are data\. Say what they mean in the caller's language\./);
+    assert.doesNotMatch(text, /Answer in the language the caller just spoke, and switch when they switch/);
+  });
+
   test('a question about a delivered result is answered from its note, not handed over', () => {
     const prompt = cc.agent.prompt.prompt;
     assert.match(prompt, /and questions about a result already delivered in this call \(what it says, an item or a detail of it\), from that result's note as it stands: never hand those over, and never say to look in the chat when the answer is in the note\./);
