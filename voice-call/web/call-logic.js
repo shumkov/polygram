@@ -53,6 +53,32 @@
     return platform === 'ios' || platform === 'android' || platform === 'android_x';
   }
 
+  /**
+   * The call's chat as a t.me path for Telegram's web_app_open_tg_link (what
+   * openTelegramLink posts): a bot chat or a supergroup topic; null for
+   * anything else.
+   */
+  const CHAT_LINK = /^https:\/\/t\.me(\/(?:[A-Za-z0-9_]{5,32}|c\/\d{1,20}\/\d{1,12}))$/;
+  function chatLinkPath(url) {
+    const m = typeof url === 'string' ? CHAT_LINK.exec(url) : null;
+    return m ? m[1] : null;
+  }
+
+  /**
+   * What opening the chat does to a live call. Telegram keeps the Mini App
+   * open (openTelegramLink, Bot API 7.0+) but the chat covers it, and its
+   * docs promise nothing about the microphone of a minimized Mini App: on a
+   * phone the call ends first, as when the page is hidden; on Desktop, a
+   * panel whose microphone keeps working, it goes on.
+   */
+  function openChatPlan(platform) {
+    return endsWhenHidden(platform) ? 'end-call' : 'keep-call';
+  }
+  const OPEN_CHAT_NOTICE = Object.freeze({
+    'end-call': 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.',
+    'keep-call': 'The chat is open in Telegram. The call goes on.',
+  });
+
   /** Caption text without result markers; '' when nothing is left to show. */
   function captionText(text) {
     return String(text || '').replace(MARKER, '').replace(/\s+/g, ' ').trim();
@@ -356,7 +382,7 @@
   }
 
   return {
-    parseLaunch, endsWhenHidden, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
+    parseLaunch, endsWhenHidden, chatLinkPath, openChatPlan, OPEN_CHAT_NOTICE, captionText, taskLabel, resultMarker, refusalReason, refusalMarker, canDeliver, isSpeech,
     isPermissionError, startErrorMessage, endedMessage, stateLabel, orbRadius, orbGlowRadius, ORB,
     personaFace, validPersona, personaLook, personaStyle, personaWave, stickerRect, PERSONA, LOOK_COLORS,
     EMOTIONS, FACES, EMOTION_HOLD_MS,

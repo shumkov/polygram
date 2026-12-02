@@ -69,7 +69,7 @@ class FakeElement {
   }
 }
 
-const IDS = ['chat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'progressLabel', 'progressTime', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
+const IDS = ['chat', 'openChat', 'orbButton', 'orb', 'state', 'task', 'taskText', 'progress', 'progressLabel', 'progressTime', 'caps', 'notice', 'mute', 'captions', 'end', 'head', 'avatar', 'name', 'sticker'];
 
 const WALL0 = Date.UTC(2026, 10, 30, 12, 0, 0);
 
@@ -260,7 +260,10 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
     // With wallClock, Date.now follows the frames (16 ms each) from a fixed start.
     ...(wallClock ? { Date: class extends Date { static now() { return WALL0 + clock; } } } : {}),
     addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
+    // What the page posts to Telegram (a native client's bridge).
+    TelegramWebviewProxy: { postEvent: (type, data) => posted.push({ type, data: JSON.parse(data) }) },
   };
+  const posted = [];
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   sandbox.parent = sandbox;
@@ -271,7 +274,7 @@ function openPage({ hash = TELEGRAM_HASH, mic = ['ok'], audio = 'running', sessi
 
   return {
     el: (id) => elements.get(id),
-    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages,
+    requests, gets, micCalls, sessions, stoppedTracks, audioContexts, status, levels, intervals, userMessages, posted,
     peers, players, micTracks, net, audioPlay,
     // The GPT-Live peer's media connects (or fails).
     peerState: (value) => peers.at(-1).state(value),
@@ -1025,5 +1028,54 @@ describe('voice call page: the heartbeat says whether the caller is speaking', (
     await settle();
     const pings = page.requests.filter((r) => r.url === 'api/call/ping').map((r) => r.body.speaking);
     assert.deepEqual(pings, [false, true, false, false]);
+  });
+});
+
+// Ivan, 2026-12-02: a button on the call screen opens the call's chat to
+// read the answers there (Telegram's web_app_open_tg_link, as
+// openTelegramLink posts it). On Desktop the call goes on; on a phone it
+// ends first, since nothing in Telegram's docs says the microphone keeps
+// working behind the chat.
+describe('voice call page: the chat button', () => {
+  const LINK = 'https://t.me/c/3369922517/24';
+  const withLink = (platform, link = LINK) => openPage({
+    hash: `${TELEGRAM_HASH}&tgWebAppPlatform=${platform}`,
+    start: { status: 200, body: { conversationToken: 'conv-token', callId: 'call-1', callRef: 'ref-1', chatLabel: 'Team · Ads', ...(link ? { chatLink: link } : {}) } },
+  });
+  const opened = (page) => page.posted.filter((e) => e.type === 'web_app_open_tg_link').map((e) => e.data);
+
+  test('no link, no button', async () => {
+    const page = withLink('macos', null);
+    await settle();
+    assert.equal(page.el('openChat').hidden, true);
+  });
+
+  test('on Desktop the chat opens and the call goes on, and the screen says so', async () => {
+    const page = withLink('macos');
+    await settle();
+    assert.equal(page.el('openChat').hidden, false);
+    page.el('openChat').click();
+    await settle();
+    assert.deepEqual(opened(page), [{ path_full: '/c/3369922517/24' }]);
+    assert.deepEqual(page.ends(), []);
+    assert.equal(page.el('state').textContent, 'Listening');
+    assert.equal(page.el('notice').textContent, 'The chat is open in Telegram. The call goes on.');
+  });
+
+  test('on a phone the call ends first, then the chat opens, and the screen says why', async () => {
+    for (const platform of ['ios', 'android']) {
+      const page = withLink(platform);
+      await settle();
+      page.el('openChat').click();
+      await settle();
+      assert.deepEqual(page.ends(), [{ callId: 'call-1', trigger: 'open-chat' }], platform);
+      assert.deepEqual(opened(page), [{ path_full: '/c/3369922517/24' }], platform);
+      assert.equal(page.el('notice').textContent, 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.');
+      // After the call the button still opens the chat, with nothing to end.
+      page.el('openChat').click();
+      await settle();
+      assert.equal(opened(page).length, 2);
+      assert.equal(page.ends().length, 1);
+    }
   });
 });

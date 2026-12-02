@@ -140,6 +140,13 @@ describe('POST /api/call/start', () => {
     assert.equal(res.headers.get('set-cookie'), null);
   });
 
+  // Ivan, 2026-12-02: the call screen's chat button opens the call's chat.
+  test('the call\'s chat link reaches the page when the daemon gives one', async (t) => {
+    const h = await harness(t, { validateCall: () => ({ callId: CALL_ID, chatLabel: 'Team · Ads', callerName: 'Ivan', context: '', superseded: [], chatLink: 'https://t.me/c/3369922517/24' }) });
+    const res = await h.start();
+    assert.equal(res.body.chatLink, 'https://t.me/c/3369922517/24');
+  });
+
   test('a refused call mints no ElevenLabs token, and the page gets a coarse reason', async (t) => {
     const cases = [
       ['VOICE_CALL_TOKEN_EXPIRED', 403, 'expired'],

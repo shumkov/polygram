@@ -101,7 +101,9 @@ describe('call_validate', () => {
     const f = fixture(t);
     const startToken = f.token(DM);
     const out = f.service.validate({ initData: f.initData({ startParam: startToken }), startToken });
-    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'context', 'engine', 'maxDurationS', 'place', 'silenceEndS', 'superseded']);
+    assert.deepEqual(Object.keys(out).sort(), ['callId', 'callerName', 'chatLabel', 'chatLink', 'context', 'engine', 'maxDurationS', 'place', 'silenceEndS', 'superseded']);
+    // Ivan, 2026-12-02: the call screen opens the call's chat to read answers.
+    assert.equal(out.chatLink, 'https://t.me/shumobot');
     assert.deepEqual(out.place, { kind: 'private', label: 'Ivan DM', role: null });
     assert.equal(out.engine, 'elevenlabs');
     assert.match(out.callId, /^[A-Za-z0-9_-]{22}$/);
@@ -199,6 +201,8 @@ describe('call_validate', () => {
     assert.deepEqual([row.chat_id, row.thread_id, row.user_id], [FORUM, '24', '43']);
     assert.equal(out.callerName, 'Dina');
     assert.equal(out.chatLabel, 'Shumabit@HOME · Music');
+    // A supergroup topic's link: t.me/c/<id without -100>/<topic>.
+    assert.equal(out.chatLink, 'https://t.me/c/3369922517/24');
   });
 
   // The talker speaks for the place: a role's topic gets the role's name and
@@ -219,6 +223,9 @@ describe('call_validate', () => {
       const startToken = new URL(url).searchParams.get('startapp');
       const out = f.service.validate({ initData: f.initData({ userId: 43, startParam: startToken }), startToken });
       assert.equal(f.row(out.callId).thread_id, threadId);
+      // No link without a supergroup topic to point at: the screen then has
+      // no chat button.
+      assert.equal(out.chatLink, null);
     }
     // A topic that turns it off takes none; nor does a topic in a forum that
     // does not isolate topics (its topics share the forum's one session),

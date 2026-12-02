@@ -56,6 +56,23 @@ describe('talk daemon client', () => {
     assert.deepEqual(seen, [{ initData: 'i', startToken: 's' }]);
   });
 
+  // Ivan, 2026-12-02: the call screen's chat button. Only a t.me link to a
+  // bot chat or a supergroup topic passes; anything else is dropped.
+  test('the call\'s chat link passes only as a t.me link to a bot chat or a supergroup topic', async (t) => {
+    const options = fixture(t);
+    let link = null;
+    await startDaemon(t, options, () => ({ callId: 'AbCdEfGhIjKlMnOpQrStUv', chatLabel: 'L', callerName: 'I', context: '', superseded: [], chatLink: link }));
+    const client = createDaemonClient({ botName: BOT, ipcOptions: options });
+    for (const good of ['https://t.me/shumobot', 'https://t.me/c/3369922517/24']) {
+      link = good;
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).chatLink, good);
+    }
+    for (const bad of ['https://evil.example/c/1/2', 'http://t.me/shumobot', 'https://t.me/c/1/2?x=y', 'https://t.me/+invite', 'javascript:alert(1)', 7, null]) {
+      link = bad;
+      assert.equal((await client.validateCall({ initData: 'i', startToken: 's' })).chatLink, undefined, String(bad));
+    }
+  });
+
   // The talker speaks for the place; a daemon from before places sends
   // none, and its calls were all in private chats.
   // The daemon has recorded the call (and used its link) by the time the

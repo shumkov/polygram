@@ -418,3 +418,25 @@ describe('page files', () => {
     assert.match(app, /connectionType: 'webrtc'/);
   });
 });
+
+// Ivan, 2026-12-02: a button on the call screen opens the call's chat to
+// read the answers. Telegram's openTelegramLink keeps the Mini App open
+// (Bot API 7.0+), but nothing in Telegram's docs says the microphone keeps
+// working while the Mini App is minimized: on a phone the call ends when
+// the chat opens (as when the page is hidden), on Desktop it goes on.
+describe('the chat button', () => {
+  test('only a t.me link to a bot chat or a supergroup topic becomes a path to open', () => {
+    assert.equal(L.chatLinkPath('https://t.me/c/3369922517/24'), '/c/3369922517/24');
+    assert.equal(L.chatLinkPath('https://t.me/shumobot'), '/shumobot');
+    for (const bad of ['https://evil.example/c/1/2', 'https://t.me/c/1/2?start=x', 'https://t.me/+abc', 'tg://resolve', '', null, 7]) {
+      assert.equal(L.chatLinkPath(bad), null, String(bad));
+    }
+  });
+
+  test('on a phone opening the chat ends the call, on Desktop the call goes on, and the screen says which', () => {
+    for (const platform of ['ios', 'android', 'android_x']) assert.equal(L.openChatPlan(platform), 'end-call', platform);
+    for (const platform of ['macos', 'tdesktop', 'weba', 'webk', 'unigram', 'unknown']) assert.equal(L.openChatPlan(platform), 'keep-call', platform);
+    assert.equal(L.OPEN_CHAT_NOTICE['end-call'], 'The call ended to open the chat: on a phone it cannot go on behind the chat. The answers are there.');
+    assert.equal(L.OPEN_CHAT_NOTICE['keep-call'], 'The chat is open in Telegram. The call goes on.');
+  });
+});
