@@ -799,6 +799,19 @@ describe('queued tasks and the talker\'s task list', () => {
     assert.ok(f.logs.some((m) => /openai task list sent ref=AbCdEf tasks=2 chars=\d+/.test(m)), f.logs.join('\n'));
   });
 
+  // A task asked of another role (PR #206) is on the list with its role.
+  test('a role\'s task is on the list with its role', async () => {
+    const f = fixture({ roles: [{ name: 'ops', about: 'Operations', label: 'UMI management · ops' }] });
+    f.functionCall({ task: 'Проверь заказы' }, { delegationId: 'd1', callId: 'c1' });
+    f.functionCall({ task: 'План недели', role: 'ops', confirmed_by_voice: false }, { delegationId: 'd2', callId: 'c2' });
+    await flush();
+    f.states.set('t1', { state: 'pending', phase: 'running' });
+    f.states.set('t2', { state: 'pending', phase: 'queued', position: 1 });
+    await f.clock.advance(3_000);
+    const [list] = lists(f);
+    assert.match(list.content, /t1 «Проверь заказы»: running; t2 «План недели» \(the ops role\): queued, next in line\./);
+  });
+
   test('a long task list stays within the append limit: pending first, then the newest finished, then a count', async () => {
     const f = fixture();
     for (let n = 1; n <= 30; n += 1) f.functionCall({ task: `${'Очень длинная задача номер '.repeat(4)}${n}` }, { callId: `c${n}`, delegationId: `d${n}` });
