@@ -103,6 +103,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
     endCall: async (input) => { daemonCalls.end.push(input); return { duplicate: false, jobSubmitted: true }; },
   };
   const recallCalls = { create: [], leave: [], chat: [] };
+  const logs = [];
   const recall = {
     createBot: async (args) => { recallCalls.create.push(args); return { botId: BOT_ID }; },
     leave: async (botId) => { recallCalls.leave.push(botId); },
@@ -119,7 +120,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
       recall, publicBase: 'https://chat.umi.store/talk', webhookSecretFile: secretFile, stateDir: path.join(dir, 'state', 'meet-calls'),
       pollMs: 20, statusMs: { joining: 30, inCall: 1000 },
     },
-    logger: { log() {}, error() {} },
+    logger: { log: (line) => logs.push(line), error: (line) => logs.push(line) },
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => { await shutdown(500).catch(() => {}); await new Promise((resolve) => server.close(resolve)); });
@@ -129,7 +130,7 @@ async function harness(t, { mode = 'chat', chatRefuse = () => false } = {}) {
     const res = await fetch(`${base}${p}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw });
     return { status: res.status, body: await res.json().catch(() => null) };
   };
-  return { base, post, daemonCalls, recallCalls, sessions, sideband, shutdown, polls: () => polls, setPoll: (a) => { pollAnswer = a; }, setTask: (x) => { taskState = x; } };
+  return { base, post, logs, daemonCalls, recallCalls, sessions, sideband, shutdown, polls: () => polls, setPoll: (a) => { pollAnswer = a; }, setTask: (x) => { taskState = x; } };
 }
 
 const event = (name, inner) => JSON.stringify({ event: name, data: { data: inner, bot: { id: BOT_ID, metadata: {} } } });
@@ -342,4 +343,39 @@ test('a role asked in a meeting: the daemon gets the role, the session lists it,
   await waitFor(() => h.recallCalls.chat.some((c) => /^Ops: Запуск зимней коллекции/.test(c.text)), 8000);
   const line = h.recallCalls.chat.find((c) => /^Ops: /.test(c.text)).text;
   assert.match(line, /\(full answer in Telegram: UMI management · ops\)$/);
+});
+
+test('the bot page\'s error and policy reports reach the service log, without its key and bounded', async (t) => {
+  const h = await harness(t);
+  await waitFor(() => h.recallCalls.create.length === 1);
+  const token = h.recallCalls.create[0].pageUrl.split('#')[1];
+  const { pageKey } = (await h.post('/api/meet/token', { token })).body;
+  const sent = await h.post('/api/meet/report', {
+    pageKey,
+    events: [
+      {
+        type: 'error', name: 'SecurityError', code: 18,
+        message: `Failed to construct 'Worker': denied "${pageKey}"`,
+        stack: 'SecurityError: Failed to construct \'Worker\'\n    at MediaDevices.getUserMedia (<anonymous>:4:15)\n    at main (https://chat.umi.store/talk/meet/bot/meet-bot.js:86:52)',
+        ua: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0 Safari/537.36', at: 1,
+      },
+      { type: 'csp', directive: 'worker-src', blocked: 'blob', source: 'https://chat.umi.store/talk/meet/bot/meet-bot.js', line: 86, enforced: false, at: 2 },
+    ],
+  });
+  assert.equal(sent.status, 200);
+  const error = h.logs.find((l) => l.startsWith('[meet] page error'));
+  assert.ok(error, h.logs.join('\n'));
+  assert.match(error, /^\[meet\] page error ref=MeEtCa name=SecurityError code=18 /);
+  assert.match(error, /at MediaDevices\.getUserMedia \(<anonymous>:4:15\) \| at main \(https:\/\/chat\.umi\.store\/talk\/meet\/bot\/meet-bot\.js:86:52\)/);
+  assert.match(error, /Chrome\/131\.0\.0\.0/);
+  assert.ok(!error.includes(pageKey), 'the page key never reaches the log');
+  assert.ok(!/[\r\n]/.test(error), 'one line per report');
+  const csp = h.logs.find((l) => l.startsWith('[meet] page csp'));
+  assert.equal(csp, '[meet] page csp ref=MeEtCa worker-src blocked=blob source=https://chat.umi.store/talk/meet/bot/meet-bot.js:86 report-only');
+
+  // A page that keeps reporting fills the log only so far.
+  for (let i = 0; i < 4; i += 1) {
+    await h.post('/api/meet/report', { pageKey, events: Array.from({ length: 50 }, () => ({ type: 'csp', directive: 'connect-src', blocked: 'wss://x.example', enforced: true })) });
+  }
+  assert.equal(h.logs.filter((l) => /^\[meet\] page (error|csp) /.test(l)).length, 20);
 });

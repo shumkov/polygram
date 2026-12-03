@@ -11,7 +11,9 @@
  * memory, then: posts its WebRTC offer (api/meet/connect), long-polls for
  * gate commands (api/meet/next, which is also its heartbeat), and reports
  * what the gate did (api/meet/report). Any failure of that line shuts the
- * gate: it fails closed.
+ * gate: it fails closed. Through the same report it tells the service what
+ * stopped it and what a content-security policy refused (meet-report.js),
+ * so a failure in Recall's browser can be read from the service log.
  */
 (function () {
   'use strict';
@@ -23,6 +25,7 @@
   // stuck, and the gate shuts.
   const NEXT_TIMEOUT_MS = 30_000;
   const MAX_PENDING = 50;
+  const MAX_DIAGNOSTICS = 20;
   const stateLine = document.getElementById('state');
 
   const token = location.hash.slice(1);
@@ -44,9 +47,28 @@
 
   function show(text) { stateLine.textContent = text; }
 
+  let pageKey = null;
+  // The page's own failure reports, held until it has its key; each kind
+  // once, a bounded number in all.
+  const diagnostics = [];
+  const diagnosed = new Set();
+  function flushDiagnostics() {
+    if (!pageKey || !diagnostics.length) return;
+    post('report', { pageKey, events: diagnostics.splice(0) }).catch(() => {});
+  }
+  function diagnose(event) {
+    const kind = JSON.stringify([event.type, event.name, event.directive, event.blocked, event.enforced]);
+    if (diagnosed.has(kind) || diagnosed.size >= MAX_DIAGNOSTICS) return;
+    diagnosed.add(kind);
+    diagnostics.push({ ...event, at: Date.now() });
+    flushDiagnostics();
+  }
+  document.addEventListener('securitypolicyviolation', (e) => { diagnose(MeetReport.violationEvent(e)); });
+
   async function main() {
     if (!/^[A-Za-z0-9_-]{20,128}$/.test(token)) { show('no page token'); return; }
-    const { pageKey } = await post('token', { token });
+    pageKey = (await post('token', { token })).pageKey;
+    flushDiagnostics();
     let gate = null;
     let session = null;
     let ended = false;
@@ -131,5 +153,8 @@
     }
   }
 
-  main().catch((e) => { show(`error: ${e.code || e.message}`); });
+  main().catch((e) => {
+    show(`error: ${typeof e?.code === 'string' ? e.code : e?.name || 'unknown'}`);
+    diagnose(MeetReport.errorEvent(e, navigator.userAgent));
+  });
 }());
