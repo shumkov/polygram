@@ -46,6 +46,7 @@ const WEB_DIR = path.join(__dirname, '..', 'voice-call', 'web');
 const PAGE_FILES = new Map([
   ['', 'meet-bot.html'], ['meet-bot.css', 'meet-bot.css'], ['meet-bot.js', 'meet-bot.js'], ['meet-stage.js', 'meet-stage.js'],
   ['call-logic.js', 'call-logic.js'], ['meet-gate.js', 'meet-gate.js'], ['openai-engine.js', 'openai-engine.js'],
+  ['meet-report.js', 'meet-report.js'],
 ]);
 const POLL_HOLD_MS = 20_000;
 const MAX_BODY_BYTES = 64 * 1024;

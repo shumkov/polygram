@@ -9,6 +9,7 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 
 const TalkOpenAI = require('../voice-call/web/openai-engine');
+const MeetReport = require('../voice-call/web/meet-report');
 
 function env({ audio = true } = {}) {
   const gains = [];
@@ -85,5 +86,43 @@ describe('gated reply on the bot page', () => {
     assert.equal(e.players[0].muted, false);
     assert.equal(e.gains.length, 0);
     assert.equal(session.setGate(true), false);
+  });
+});
+
+// What the bot page tells the talk service when it fails: the next failure in
+// Recall's browser must be readable from the service log alone, and a URL's
+// path or query (where a token can sit) never leaves the page.
+describe('the bot page\'s failure reports', () => {
+  test('an error goes by name, code, message and stack; URLs in it lose their query', () => {
+    const err = Object.assign(new Error('Failed to construct \'Worker\': blob:https://chat.umi.store/3f2a?x=1 is denied'), { name: 'SecurityError', code: 18 });
+    err.stack = 'SecurityError: denied\n    at getUserMedia (https://bot.example/inject.js?token=secret#k:4:15)\n    at main (https://chat.umi.store/talk/meet/bot/meet-bot.js:86:52)';
+    const event = MeetReport.errorEvent(err, 'Mozilla/5.0 Chrome/131.0.0.0');
+    assert.equal(event.type, 'error');
+    assert.equal(event.name, 'SecurityError');
+    assert.equal(event.code, 18);
+    assert.equal(event.message, 'Failed to construct \'Worker\': blob:https://chat.umi.store/3f2a is denied');
+    assert.match(event.stack, /at getUserMedia \(https:\/\/bot\.example\/inject\.js:4:15\)/);
+    assert.match(event.stack, /at main \(https:\/\/chat\.umi\.store\/talk\/meet\/bot\/meet-bot\.js:86:52\)/);
+    assert.ok(!/secret|token=|#k/.test(JSON.stringify(event)));
+    assert.equal(event.ua, 'Mozilla/5.0 Chrome/131.0.0.0');
+  });
+
+  test('a thrown string or code-only error still reports something to read', () => {
+    assert.deepEqual(MeetReport.errorEvent('boom', ''), { type: 'error', name: 'string', code: null, message: 'boom', stack: '', ua: '' });
+    const fromService = Object.assign(new Error('voice-unavailable'), { code: 'voice-unavailable' });
+    assert.equal(MeetReport.errorEvent(fromService, '').code, 'voice-unavailable');
+    assert.ok(MeetReport.errorEvent(Object.assign(new Error('x'), { stack: 'y'.repeat(10_000) }), '').stack.length <= 2001);
+  });
+
+  test('a refused action goes by directive and the origin it pointed at, nothing more', () => {
+    const ws = MeetReport.violationEvent({
+      effectiveDirective: 'connect-src', blockedURI: 'wss://meeting-data.bot.recall.ai/api/v1/audio?token=secret',
+      sourceFile: 'https://chat.umi.store/talk/meet/bot/meet-bot.js?v=1', lineNumber: 86, disposition: 'report',
+    });
+    assert.deepEqual(ws, { type: 'csp', directive: 'connect-src', blocked: 'wss://meeting-data.bot.recall.ai', source: 'https://chat.umi.store/talk/meet/bot/meet-bot.js', line: 86, enforced: false });
+    const worker = MeetReport.violationEvent({ effectiveDirective: 'worker-src', blockedURI: 'blob', sourceFile: '', lineNumber: 0, disposition: 'enforce' });
+    assert.deepEqual(worker, { type: 'csp', directive: 'worker-src', blocked: 'blob', source: '', line: 0, enforced: true });
+    assert.equal(MeetReport.violationEvent({ effectiveDirective: 'worker-src', blockedURI: 'blob:https://chat.umi.store/3f2a' }).blocked, 'blob');
+    assert.equal(MeetReport.violationEvent({ violatedDirective: 'script-src', blockedURI: 'inline' }).blocked, 'inline');
   });
 });

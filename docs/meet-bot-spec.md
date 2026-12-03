@@ -379,6 +379,20 @@ signed-in bot needs its participant id: Stage 2).
   Thinking (armed, waiting for its reply), Speaking, Working on a task (the
   service sends `status:working` / `status:idle`). Without a persona, an
   orb.
+- **Content-security policy:** Recall supplies the page's microphone with
+  code of its own, and the call page's policy breaks it: on the first live
+  meeting (0.73.2) `getUserMedia` threw a SecurityError (code 18) and the
+  voice never connected, while the phase-0 probe served the same page
+  without a policy. Code 18 is what a worker refused by `worker-src` throws
+  in Chrome before 134 (reproduced in headless Chrome with that behaviour).
+  The bot page therefore enforces only `object-src`, `base-uri`,
+  `form-action` and `frame-ancestors 'none'` (it shows nothing it did not
+  ship) and sends the strict policy as report-only.
+- **Failure reports:** through `api/meet/report` the page sends what stopped
+  it (error name, code, message, stack, user agent) and each action a policy
+  refused or would refuse (directive, origin only); the service logs them as
+  `[meet] page error` / `[meet] page csp`, at most 20 lines per meeting,
+  never the page's token or key.
 
 ### 5. Modes and when the bot speaks
 
