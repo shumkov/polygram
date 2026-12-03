@@ -390,3 +390,16 @@ describe('GPT-Live is never cued to speak as another person', () => {
     assert.equal(sent.filter((e) => /Present in this call/.test(e.content || '')).length, 0);
   });
 });
+
+describe('talker instructions: one voice, Shumabit only', () => {
+  test('GPT-Live: never speak as, for or in the voice of anyone else; no one else\'s first person; other voices are real people', () => {
+    const text = PROMPTS.instructions;
+    assert.match(text, /one voice: your own/);
+    assert.match(text, /Never speak as, for or in the voice of anyone else/);
+    assert.match(text, /never use another person's first person/i);
+    assert.match(text, /Other voices you hear are real people you are listening to/);
+    assert.match(text, /in the third person/);
+    // The notes are labels, never lines to say.
+    assert.match(text, /Silent notes tell you who is present and whose voice you hear now/);
+  });
+});
