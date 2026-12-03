@@ -186,8 +186,8 @@ describe('bridge boundary — the exact answer reaches the wire', () => {
       assert.ok(answer, `no question_answer written: ${JSON.stringify(written)}`);
       assert.equal(answer.tool_call_id, 'tc-bridge');
       assert.deepEqual(answer.result.answers, [
-        { header: 'Creds', selected: [], other: SECRET_ANSWER },
-        { header: 'Next', selected: ['no'] },
+        { header: 'Creds', selected: [], other: SECRET_ANSWER, respondent: { id: 7 } },
+        { header: 'Next', selected: ['no'], respondent: { id: 7 } },
       ]);
       assert.equal(handlers.liveAnswerCount(), 0);
     } finally {

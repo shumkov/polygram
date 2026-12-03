@@ -80,16 +80,18 @@ function harness(opts = {}) {
     edits: () => tgCalls.filter((c) => c.method === 'editMessageText') };
 }
 
-function cbCtx(data, fromId = 7) {
+function cbCtx(data, fromId = 7, firstName) {
   const acks = [];
   return {
     callbackQuery: { data },
-    from: { id: fromId },
+    from: { id: fromId, ...(firstName != null && { first_name: firstName }) },
     answerCallbackQuery: async (o) => { acks.push(o || {}); },
     _acks: acks,
   };
 }
 
+// The default tapper in these tests; every recorded answer names who gave it.
+const ME = { id: 7 };
 const SINGLE = [{ header: 'Setup', question: 'Which engine?', options: [{ label: 'Cloud API' }, { label: 'Business app' }] }];
 const MULTI = [{ header: 'Features', question: 'Pick any', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }, { label: 'C' }] }];
 
@@ -113,7 +115,7 @@ describe('question handler — render + single-select round-trip', () => {
     await H.h.renderAsk({ sessionKey: 's:1', chatId: '100', toolCallId: 'tc1', questions: SINGLE });
     const row = H.store.getOpenForSession('s:1');
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:1`));
-    assert.deepEqual(H.answers, [{ sk: 's:1', tc: 'tc1', result: { answers: [{ header: 'Setup', selected: ['Business app'] }] } }]);
+    assert.deepEqual(H.answers, [{ sk: 's:1', tc: 'tc1', result: { answers: [{ header: 'Setup', selected: ['Business app'], respondent: ME }] } }]);
     assert.equal(H.store.getOpenForSession('s:1'), undefined, 'resolved');
   });
 
@@ -339,7 +341,7 @@ describe('question handler — multi-question sequencing + receipt (review)', ()
     assert.notEqual(secondMsg, firstMsg, 'message_ids advanced to the Q2 keyboard');
     assert.match(H.lastSend().params.text, /Question 2 of 2/);
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`));   // c
-    assert.deepEqual(H.answers[0].result.answers, [{ header: 'Q1', selected: ['b'] }, { header: 'Q2', selected: ['c'] }]);
+    assert.deepEqual(H.answers[0].result.answers, [{ header: 'Q1', selected: ['b'], respondent: ME }, { header: 'Q2', selected: ['c'], respondent: ME }]);
   });
 
   test('single-select tap posts a ✓ receipt (keyboard stripped, no double-submit)', async () => {
@@ -362,7 +364,7 @@ describe('question handler — multi-select + free-text', () => {
     await H.h.handleQuestionCallback(cbCtx(`${base}:opt:0`));   // A
     await H.h.handleQuestionCallback(cbCtx(`${base}:opt:2`));   // C
     await H.h.handleQuestionCallback(cbCtx(`${base}:submit`));
-    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Features', selected: ['A', 'C'] }] });
+    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Features', selected: ['A', 'C'], respondent: ME }] });
   });
 
   test('Other → typed reply consumed as free text + answers claude', async () => {
@@ -372,7 +374,7 @@ describe('question handler — multi-select + free-text', () => {
     assert.equal(H.store.getById(row.id).awaiting_other, 1);
     const r = await H.h.tryConsumeAsAnswer({ sessionKey: 's:1', fromId: 7, text: 'my own answer' });
     assert.equal(r.consumed, true);
-    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Setup', selected: [], other: 'my own answer' }] });
+    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Setup', selected: [], other: 'my own answer', respondent: ME }] });
   });
 
   // Prod (hire topic, 2026-06-09): a typed "Other" answer was delivered to claude but the
@@ -496,8 +498,8 @@ describe('question handler — photo questions', () => {
     assert.notEqual(m1, m2);
     assert.deepEqual(sendsOf('deleteMessage').map((d) => d.params.message_id), [m1, m2], 'each frame removed, in order');
     assert.deepEqual(H.answers[0].result, { answers: [
-      { header: 'Frame 1', selected: ['принять'] },
-      { header: 'Frame 2', selected: ['плохая тень'] },
+      { header: 'Frame 1', selected: ['принять'], respondent: ME },
+      { header: 'Frame 2', selected: ['плохая тень'], respondent: ME },
     ] });
   });
 
@@ -544,7 +546,7 @@ describe('question handler — photo questions', () => {
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:other`));
     assert.ok(sendsOf('editMessageCaption').some((c) => /Send your answer/.test(c.params.caption)));
     await H.h.tryConsumeAsAnswer({ sessionKey: 's:1', fromId: 7, text: 'перерисовать фон' });
-    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Frame 1', selected: [], other: 'перерисовать фон' }] });
+    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Frame 1', selected: [], other: 'перерисовать фон', respondent: ME }] });
   });
 
   test('a photo outside the allowed roots is refused before anything is sent', async () => {
@@ -593,7 +595,7 @@ describe('question handler — exact questions stay live-only', () => {
     const row = H.store.getOpenForSession('s:1');
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:1`));
     assert.equal(H.answers.length, 1);
-    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Creds', selected: ['no'] }] });
+    assert.deepEqual(H.answers[0].result, { answers: [{ header: 'Creds', selected: ['no'], respondent: ME }] });
   });
 
   test('every tap of a 1..N sequence leaves only sanitized question text durable', async () => {
@@ -671,7 +673,7 @@ describe('question handler — flagged answers held live', () => {
     const row = await typeAnswer(H, 's:1', 'tc-a', ONE_Q, SECRET_ANSWER);
     assert.equal(H.answers.length, 1);
     assert.deepEqual(H.answers[0].result,
-      { answers: [{ header: 'Creds', selected: [], other: SECRET_ANSWER }] });
+      { answers: [{ header: 'Creds', selected: [], other: SECRET_ANSWER, respondent: ME }] });
     assert.ok(!rawState(row.id).includes('hunter2-fake-value'), rawState(row.id));
     assert.equal(H.h.liveAnswerCount(), 0, 'the live copy is dropped after delivery');
   });
@@ -681,7 +683,7 @@ describe('question handler — flagged answers held live', () => {
     const pending = H.store.getById(row.id);
     assert.equal(pending.status, 'pending', 'still mid-prompt, so nothing has been masked yet');
     assert.deepEqual(JSON.parse(pending.state_json).answers[0],
-      { header: 'Creds', selected: [], secret_omitted: true });
+      { header: 'Creds', selected: [], secret_omitted: true, respondent: ME });
     assert.ok(!pending.state_json.includes('hunter2-fake-value'), pending.state_json);
     assert.equal(H.h.liveAnswerCount(), 1, 'held until the prompt completes');
   });
@@ -765,13 +767,13 @@ describe('question handler — flagged answers held live', () => {
     assert.equal(JSON.parse(live.state_json).answers[0].secret_omitted, true);
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${live.callback_token}:opt:0`));
     live = H.store.getById(row.id);
-    assert.deepEqual(JSON.parse(live.state_json).answers[1], { header: 'Model', selected: ['sonnet'] });
+    assert.deepEqual(JSON.parse(live.state_json).answers[1], { header: 'Model', selected: ['sonnet'], respondent: ME });
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${live.callback_token}:other`));
     await H.h.tryConsumeAsAnswer({ sessionKey: 's:1', fromId: 7, text: 'nothing sensitive' });
     assert.deepEqual(H.answers[0].result.answers, [
-      { header: 'Creds', selected: [], other: SECRET_ANSWER },
-      { header: 'Model', selected: ['sonnet'] },
-      { header: 'Creds', selected: [], other: 'nothing sensitive' },
+      { header: 'Creds', selected: [], other: SECRET_ANSWER, respondent: ME },
+      { header: 'Model', selected: ['sonnet'], respondent: ME },
+      { header: 'Creds', selected: [], other: 'nothing sensitive', respondent: ME },
     ]);
     assert.equal(H.h.liveAnswerCount(), 0);
   });
@@ -1590,5 +1592,67 @@ describe('question handler — live context lifecycle', () => {
     } finally {
       try { H2.db.close(); fs.rmSync(H2.dir, { recursive: true, force: true }); } catch {}
     }
+  });
+});
+
+// A review in a group topic is answered by whoever is looking at it (Ivan and
+// Nastya both tap the same photo set), and the bot acts on who said what. An
+// ask that ends early (a restart, a newer ask, the day-long wait running out)
+// must not lose the taps already made.
+const GROUP = '-1004462674958';
+const TWO = [
+  { header: '#1', question: 'Frame 1?', options: [{ label: 'ok' }, { label: 'wall' }] },
+  { header: '#2', question: 'Frame 2?', options: [{ label: 'ok' }, { label: 'wall' }] },
+  { header: '#3', question: 'Frame 3?', options: [{ label: 'ok' }, { label: 'wall' }] },
+];
+
+describe('question handler — anyone in a group answers, each answer names its respondent', () => {
+  let H;
+  beforeEach(() => { H = harness(); });
+  afterEach(() => { try { H.db.close(); fs.rmSync(H.dir, { recursive: true, force: true }); } catch {} });
+
+  test('a second member tapping after the first is accepted and recorded with their name', async () => {
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcG', questions: TWO.slice(0, 2) });
+    const row = H.store.getOpenForSession('g:576');
+    const base = `q:${row.id}:${row.callback_token}`;
+    await H.h.handleQuestionCallback(cbCtx(`${base}:opt:1`, 438846100, 'Nastya'));
+    const second = cbCtx(`${base}:opt:0`, 68861949, 'Ivan');
+    await H.h.handleQuestionCallback(second);
+    assert.doesNotMatch(second._acks[0]?.text || '', /someone else/i);
+    assert.deepEqual(H.answers[0].result, { answers: [
+      { header: '#1', selected: ['wall'], respondent: { id: 438846100, first_name: 'Nastya' } },
+      { header: '#2', selected: ['ok'], respondent: { id: 68861949, first_name: 'Ivan' } },
+    ] });
+  });
+
+  test('another member may type the answer someone else asked to type', async () => {
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcG', questions: SINGLE });
+    const row = H.store.getOpenForSession('g:576');
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:other`, 438846100, 'Nastya'));
+    assert.equal(H.h.isAwaitingOtherFrom('g:576', 68861949), true, 'the typed answer passes the mention gate');
+    const r = await H.h.tryConsumeAsAnswer({ sessionKey: 'g:576', fromId: 68861949, fromFirstName: 'Ivan', text: 'redraw' });
+    assert.equal(r.consumed, true);
+    assert.deepEqual(H.answers[0].result, { answers: [
+      { header: 'Setup', selected: [], other: 'redraw', respondent: { id: 68861949, first_name: 'Ivan' } },
+    ] });
+  });
+
+  test('a private chat still refuses a stranger', async () => {
+    await H.h.renderAsk({ sessionKey: 'p:1', chatId: '100', toolCallId: 'tcP', questions: TWO.slice(0, 2) });
+    const row = H.store.getOpenForSession('p:1');
+    const base = `q:${row.id}:${row.callback_token}`;
+    await H.h.handleQuestionCallback(cbCtx(`${base}:opt:0`, 100));
+    const stranger = cbCtx(`${base}:opt:0`, 99);
+    await H.h.handleQuestionCallback(stranger);
+    assert.match(stranger._acks[0].text, /someone else/i);
+    assert.equal(H.h.isAwaitingOtherFrom('p:1', 99), false);
+    assert.equal(H.answers.length, 0);
+  });
+
+  test('without a first name the respondent carries only the id', async () => {
+    await H.h.renderAsk({ sessionKey: 'p:1', chatId: '100', toolCallId: 'tcP', questions: SINGLE });
+    const row = H.store.getOpenForSession('p:1');
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`, 42));
+    assert.deepEqual(H.answers[0].result.answers[0].respondent, { id: 42 });
   });
 });

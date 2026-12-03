@@ -205,3 +205,13 @@ describe('questions — up to 8 options, short ones packed into rows', () => {
     assert.deepEqual(res.state.answers[0].selected, ['🔄 перегенерировать']);
   });
 });
+
+describe('questions — respondent', () => {
+  test('a tap records who answered; without one the answer is unchanged', () => {
+    const who = { id: 42, first_name: 'Nastya' };
+    assert.deepEqual(Q.applyTap(Q.initState(single()), Q.parseAction('opt:0'), who).state.answers,
+      [{ header: 'Setup', selected: ['Cloud API'], respondent: who }]);
+    assert.deepEqual(Q.applyTap(Q.initState(single()), Q.parseAction('opt:0')).state.answers,
+      [{ header: 'Setup', selected: ['Cloud API'] }]);
+  });
+});
