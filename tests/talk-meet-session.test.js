@@ -83,3 +83,18 @@ describe('meet session configuration', () => {
     assert.match(call.instructions, /## This call/);
   });
 });
+
+// Prod incident, /talk 2026-12-03: the GPT-Live talker spoke as another
+// person. The meeting talker hears many people and carries the same rule.
+describe('meeting talker instructions: one voice, Shumabit only', () => {
+  test('never speak as, for or in the voice of anyone else; the notes are labels, not lines to say', () => {
+    const text = meetPrompts.instructions;
+    assert.match(text, /one voice: your own/);
+    assert.match(text, /Never speak as, for or in the voice of anyone else/);
+    assert.match(text, /never use another person's first person/i);
+    assert.match(text, /Other voices you hear are real people you are listening to/);
+    assert.match(text, /in the third person/);
+    assert.doesNotMatch(text, /Now speaking/);
+    assert.match(text, /never lines for you to say/);
+  });
+});
