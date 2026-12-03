@@ -25,6 +25,7 @@ Speaker separation lives entirely in the talk service (`polygram-talk`); the dae
 ### 1. Utterance diarizer (`lib/talk/diarize-openai.js`)
 
 - Consumes mono PCM16LE chunks with RMS VAD (`SPEECH_RMS = 200`), silence close (`600 ms`), echo gating (`talkerSpeaking` with `600 ms` tail), and explicit `commit()` / `settle(3000 ms)` on task submission or naming.
+- Reports each utterance with when it was heard (`startAt`, `endAt`) and `echo`: it started within `ECHO_TAIL_MS = 1.5 s` of the last `talkerSpeaking` frame. The bot's voice returns through the microphone a little after the talk service sees it (network and playout delay, room echo), so such an utterance may be the bot itself.
 - Sends utterances to OpenAI `/v1/audio/transcriptions` with `model: "gpt-4o-transcribe-diarize"` and `response_format: "diarized_json"`.
 - Maintains up to `MAX_ENROLLED = 2` RAM-only voice reference clips (`2.0–2.5 s` WAV data URLs: caller `speaker_0` + active companion), keeping diarization cost within ~4–6% of a GPT-Live call. All audio and reference buffers are wiped on `close()`.
 - Rate caps (`20 req/min`, `300 req/call`) and circuit breaker (`3` consecutive failures or `429` → `60 s` cooldown). Controlled by `POLYGRAM_TALK_DIARIZER` (`auto` | `openai` | `off`).
@@ -38,7 +39,10 @@ Speaker separation lives entirely in the talk service (`polygram-talk`); the dae
 ### 3. Speaker label tracker (`lib/talk/speakers.js`)
 
 - First non-empty diarizer speaker defaults to the caller (`speaker_0`).
-- Any additional voice starts as `unknown`. Once persistent (`≥ 2` segments or `≥ 6` words within `20 s`), it triggers a one-time ask-who prompt (`onNewSpeaker` on GPT-Live; system-prompt note on ElevenLabs).
+- Any additional voice starts as `unknown`. Once persistent, it triggers a one-time ask-who prompt (`onNewSpeaker` on GPT-Live; system-prompt note on ElevenLabs). Persistent means **at least 2 utterances with real words** (2 or more words of two or more letters that are not fillers such as «ага», «угу», "mm" or «да») and **at least 5 s of speech in total, within 60 s**. One utterance, however long, never triggers it. Utterances marked `echo` never count toward a new voice; known voices are never gated.
+- The ask-who is said only within `ASK_WHO_MAX_AGE_MS = 5 s` of the end of the utterance that made the voice persistent. If no pause comes within that time (a result or a "still on it" line is playing, the caller keeps talking, the session is paused or on Pause), the prompt is dropped and never kept for later. The voice then has to persist again, with new utterances, before it is asked about. GPT-Live drops it from the commentary queue (`openai speaker prompt dropped … stale`), and on ElevenLabs `pendingAskWho()` stops returning it.
+- When a call with the diarizer on ends, one line records counts only: `[talk] speakers ref=… voices= prompts_sent= prompts_stale= echo_suppressed= persistence_suppressed=`. `echo_suppressed` counts utterances by a new voice that were ignored as likely echo. `persistence_suppressed` counts new voices heard outside playback that never persisted enough to be asked about.
+- No voice-similarity check: `gpt-4o-transcribe-diarize` returns no similarity score. The caller's reference clip is already sent as a known speaker, so OpenAI's own match maps the caller to `speaker_0`. A caller split into a second label in a later request is held back by persistence instead.
 - Naming works via two paths:
   - Explicit `name_speaker({ name, previous_name? })` tool call (GPT-Live Responses backend tool; ElevenLabs client tool intercepted server-side in `lib/talk/server.js`).
   - Deterministic RU/EN standalone self-introduction fallback (`extractIntroducedName`) for `unknown` speakers only (never rebinds an already-bound speaker).
@@ -83,6 +87,14 @@ Everything outside GPT-Live keeps its labels as before: the call transcript, `"�
 
 **Google Meet** (`lib/talk/meet/meeting.js`, `voice-call/meet-live.json`) feeds the same model Recall's active speakers and follows the same rule: on a speaker change, `You now hear "Dina" (a Meet name, a label only; a real person, not you).`, led by a presence note (the people heard so far, real and not the talker, Shumabit speaks only as itself) whenever someone new has spoken; the meeting talker's instructions carry the identity rule. Its Meet-chat task note still quotes what was asked in the chat (`In the Meet chat "Dina" asked: «…»`): reported speech in the third person, quoted as data, not a turn cue.
 
+### False «О, а кто это?» (0.73.1)
+
+Ivan heard the voice ask who was speaking when nobody new had spoken, typically while a task was running. Two days of logs had 5 `speaker prompt sent` events. One of them had `waited_ms=144976`: the prompt had waited about 2.5 minutes for a pause and was said out of context. The logs also had one `OPENAI_DIARIZE_TIMEOUT`. The likely causes, and the fixes above:
+
+- A prompt held and delivered much later. Fixed by the 5 s freshness window.
+- The bot's own voice (a result or a "still on it" line) coming back through the microphone and being labelled as a new speaker. Fixed by the echo window.
+- The diarizer splitting the caller into two speakers across separate requests. Held back by the stricter persistence rule.
+
 ---
 
 ## Privacy note
@@ -96,7 +108,8 @@ Everything outside GPT-Live keeps its labels as before: the call transcript, `"�
 
 - `tests/talk-speakers.test.js` — label state machine, persistence, ask-once, RU/EN intro extraction, `previousName` correction, `noteDiarizerError` fallback.
 - `tests/talk-diarize-openai.test.js` — VAD, echo gating, WAV encoding, dynamic reference enrollment, rate caps, circuit breaker, RAM cleanup.
+- `tests/talk-ask-who-stale.test.js` — persistence (one long utterance never asks, fillers do not count, 5 s in 60 s), echo-marked utterances never count, the prod trace `waited_ms=144976` (a prompt held while paused is dropped), no pause within 5 s drops it, the window counts from when the voice was heard, ElevenLabs `pendingAskWho()` goes stale, and the diarizer's echo mark and timing.
 - `tests/talk-elevenlabs-speakers.test.js` — `/api/call/audio` guards/rate limits, `submitTask` `"Name: "` prefixing with `confirmedByVoice` preserved, no-label fallback on timeout/outage, `llm-shim` dynamic labeling, `name_speaker` interception, delayed backfill.
 - `tests/talk-openai-speakers.test.js` — GPT-Live `name_speaker` tool, reflected audio ingress, ask-who commentary, `session.thinking.append`, per-speaker transcript; the incident sequence (no note carries anyone's words or a `"Name:"` line, every note naming another person says "not you"), switch markers, the presence note (sent once, again on a correction, counts unnamed voices, none for a meeting), and the GPT-Live identity rule.
-- `tests/talk-elevenlabs-speakers.test.js` — also the ElevenLabs identity rule.
+- `tests/talk-elevenlabs-speakers.test.js` — also the ElevenLabs identity rule, and the end-of-call ask-who counts line.
 - `tests/talk-page-mic-relay.test.js` — browser mic relay capture, chunking, mute, and cleanup.
