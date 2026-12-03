@@ -15,7 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const { createTalkServer } = require('../lib/talk/server');
+const { createTalkServer, PAGE_CSP } = require('../lib/talk/server');
 const { createOpenAIEngine } = require('../lib/talk/openai-engine');
 const { startFakeWsServer } = require('./_helpers/fake-ws-server');
 
@@ -343,6 +343,43 @@ test('a role asked in a meeting: the daemon gets the role, the session lists it,
   await waitFor(() => h.recallCalls.chat.some((c) => /^Ops: Запуск зимней коллекции/.test(c.text)), 8000);
   const line = h.recallCalls.chat.find((c) => /^Ops: /.test(c.text)).text;
   assert.match(line, /\(full answer in Telegram: UMI management · ops\)$/);
+});
+
+const directives = (policy) => new Map(String(policy || '').split(';').map((d) => d.trim()).filter(Boolean)
+  .map((d) => [d.split(/\s+/)[0], d.split(/\s+/).slice(1).join(' ')]));
+
+test('the bot page\'s policy leaves Recall\'s microphone code alone; the strict one only reports', async (t) => {
+  // Recall's browser supplies the page's microphone with code of its own.
+  // Under the call page's policy getUserMedia threw a SecurityError there
+  // (code 18: a worker its code builds from a blob: URL is refused by
+  // worker-src 'self', and Chrome before 134 throws for it), so the bot sat
+  // in the meeting with "error: 18" and never connected its voice.
+  const h = await harness(t);
+  const res = await fetch(`${h.base}/meet/bot/`);
+  assert.equal(res.status, 200);
+  const enforced = directives(res.headers.get('content-security-policy'));
+  for (const name of ['default-src', 'script-src', 'script-src-elem', 'worker-src', 'child-src', 'connect-src', 'media-src']) {
+    assert.equal(enforced.get(name), undefined, `${name} would limit what Recall adds to the page`);
+  }
+  // Nobody frames, re-bases or posts the page anywhere.
+  assert.equal(enforced.get('frame-ancestors'), "'none'");
+  assert.equal(enforced.get('object-src'), "'none'");
+  assert.equal(enforced.get('base-uri'), "'none'");
+  assert.equal(enforced.get('form-action'), "'none'");
+  // The strict policy still runs, report-only: the page reports what it
+  // would refuse, which says what Recall's code does.
+  const strict = directives(res.headers.get('content-security-policy-report-only'));
+  assert.equal(strict.get('worker-src'), "'self'");
+  assert.equal(strict.get('script-src'), "'self'");
+  assert.equal(strict.get('connect-src'), "'self'");
+
+  // The call page keeps its policy, also when asked for under the bot's path.
+  for (const p of ['/', '/meet/bot/index.html']) {
+    const page = await fetch(`${h.base}${p}`);
+    assert.equal(page.status, 200, p);
+    assert.equal(page.headers.get('content-security-policy'), PAGE_CSP, p);
+    assert.equal(page.headers.get('content-security-policy-report-only'), null, p);
+  }
 });
 
 test('the bot page\'s error and policy reports reach the service log, without its key and bounded', async (t) => {
