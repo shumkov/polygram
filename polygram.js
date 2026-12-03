@@ -151,6 +151,7 @@ const { createNotificationService } = require('./lib/external-jobs/notifications
 const { createExternalJobDispatch } = require('./lib/external-jobs/dispatch');
 const { createJobPresence } = require('./lib/external-jobs/presence');
 const { createMailboxService, humanTurn: mailboxHumanTurn } = require('./lib/mailbox/service');
+const { scheduleRestartWakes } = require('./lib/questions/restart-wake');
 const { createHistoryService } = require('./lib/history-scope');
 const { createVoiceCallService } = require('./lib/voice-call/service');
 const { createCommandMenu } = require('./lib/telegram/bot-commands');
@@ -6560,20 +6561,17 @@ async function main() {
   // An ask a restart cut off: the old process was killed, so the agent never
   // got the ask's result and the turn had already ended (the CLI backgrounds a
   // long ask). Wake each such session once with that result, after any clean
-  // resume of the same session has settled so the two never race a spawn.
+  // resume of the same session has settled so the two never race a spawn. A
+  // session with no saved Claude conversation is not woken: the spawn would
+  // be a blank session that knows nothing of the ask.
   try {
-    const fireRestartWake = async (sessionKey, text) => {
-      const entry = await pm.getOrSpawn(sessionKey, await buildSpawnContext(sessionKey));
-      return typeof entry?.fireUserMessage === 'function' && entry.fireUserMessage(text) === true;
-    };
-    for (const row of questionHandlers.listRestartWakes()) {
-      const wake = () => questionHandlers.deliverRestartWake(row, fireRestartWake);
-      const recoveryTasks = cleanRecoveryTasksBySession.get(row.session_key);
-      trackHandlerTask(
-        (recoveryTasks?.length ? Promise.allSettled(recoveryTasks).then(wake) : wake())
-          .catch((err) => console.error(`[question-restart-wake] ${row.session_key}: ${err.message}`)),
-      );
-    }
+    for (const task of scheduleRestartWakes({
+      handlers: questionHandlers,
+      spawn: async (sessionKey) => pm.getOrSpawn(sessionKey, await buildSpawnContext(sessionKey)),
+      hasSavedSession: (sessionKey) => Boolean(getClaudeSessionId(db, sessionKey)),
+      recoveryTasksFor: (sessionKey) => cleanRecoveryTasksBySession.get(sessionKey),
+      logger: console,
+    })) trackHandlerTask(task);
   } catch (err) {
     console.error(`[question-restart-wake] failed: ${err.message}`);
   }

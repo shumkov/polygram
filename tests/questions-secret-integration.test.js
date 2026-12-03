@@ -127,21 +127,12 @@ describe('shutdown — one bad row cannot strand the rest', () => {
 });
 
 // A restart kills the process an open ask belongs to. Both shutdown paths must
-// leave the session owed a wake, and the next boot must deliver it.
+// leave the session owed a wake (delivery at boot: questions-restart-wake.test.js).
 describe('restart — an open ask wakes the resumed session', () => {
   test('the answer-and-await stop path ends the ask as a restart and owes the wake', () => {
     const at = POLYGRAM_SRC.indexOf('await questionHandlers.expireQuestion(row, {');
     assert.notEqual(at, -1);
     assert.match(POLYGRAM_SRC.slice(at, at + 200), /reason: 'restart', wakeOwed: true/);
-  });
-
-  test('boot delivers every owed wake through the resumed session', () => {
-    const at = POLYGRAM_SRC.indexOf('questionHandlers.listRestartWakes()');
-    assert.notEqual(at, -1, 'boot never reads the owed wakes');
-    const block = POLYGRAM_SRC.slice(at - 600, at + 600);
-    assert.match(block, /deliverRestartWake\(row, fireRestartWake\)/);
-    assert.match(block, /fireUserMessage\(text\)/);
-    assert.ok(at < POLYGRAM_SRC.indexOf('pollBot(bot)'), 'wakes are scheduled before polling starts');
   });
 });
 
