@@ -108,7 +108,7 @@ describe('question handler — render + single-select round-trip', () => {
     assert.match(send.params.text, /Which engine\?/);
     assert.equal(send.params.parse_mode, undefined, 'plain text — no parse_mode for agent content');
     const cb = send.params.reply_markup.inline_keyboard[0][0].callback_data;
-    assert.equal(cb, `q:${row.id}:${row.callback_token}:opt:0`);
+    assert.equal(cb, `q:${row.id}:${row.callback_token}:0:opt:0`);
   });
 
   test('tap an option → answers claude + resolves the row', async () => {
@@ -455,7 +455,7 @@ describe('question handler — photo questions', () => {
     assert.equal(photo.params.parse_mode, undefined, 'caption stays plain text');
     assert.deepEqual(photo.params.reply_markup.inline_keyboard.map((r) => r[0].text), ['принять', 'плохая стена', 'плохая тень'],
       'allowOther:false leaves only the verdict buttons');
-    assert.equal(photo.params.reply_markup.inline_keyboard[0][0].callback_data, `q:${row.id}:${row.callback_token}:opt:0`);
+    assert.equal(photo.params.reply_markup.inline_keyboard[0][0].callback_data, `q:${row.id}:${row.callback_token}:0:opt:0`);
   });
 
   test('a caption never exceeds Telegram\'s 1024-character limit', async () => {
@@ -1615,8 +1615,9 @@ describe('question handler — anyone in a group answers, each answer names its 
     await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcG', questions: TWO.slice(0, 2) });
     const row = H.store.getOpenForSession('g:576');
     const base = `q:${row.id}:${row.callback_token}`;
-    await H.h.handleQuestionCallback(cbCtx(`${base}:opt:1`, 438846100, 'Nastya'));
-    const second = cbCtx(`${base}:opt:0`, 68861949, 'Ivan');
+    await H.h.handleQuestionCallback(cbCtx(`${base}:0:opt:1`, 438846100, 'Nastya'));
+    // Ivan answers question 2 on its own card.
+    const second = cbCtx(`${base}:1:opt:0`, 68861949, 'Ivan');
     await H.h.handleQuestionCallback(second);
     assert.doesNotMatch(second._acks[0]?.text || '', /someone else/i);
     assert.deepEqual(H.answers[0].result, { answers: [
@@ -1654,6 +1655,43 @@ describe('question handler — anyone in a group answers, each answer names its 
     const row = H.store.getOpenForSession('p:1');
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`, 42));
     assert.deepEqual(H.answers[0].result.answers[0].respondent, { id: 42 });
+  });
+});
+
+describe('question handler — a tap counts only for the card it was made on', () => {
+  let H;
+  beforeEach(() => { H = harness(); });
+  afterEach(() => { try { H.db.close(); fs.rmSync(H.dir, { recursive: true, force: true }); } catch {} });
+
+  test('two people tap the same card: the second is told it is already answered and nothing advances', async () => {
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcR', questions: TWO });
+    const row = H.store.getOpenForSession('g:576');
+    const base = `q:${row.id}:${row.callback_token}`;
+    const sendsBefore = H.tgCalls.filter((c) => c.method === 'sendMessage').length;
+    await H.h.handleQuestionCallback(cbCtx(`${base}:0:opt:1`, 438846100, 'Nastya'));
+    const late = cbCtx(`${base}:0:opt:0`, 68861949, 'Ivan');
+    await H.h.handleQuestionCallback(late);
+    assert.equal(late._acks[0]?.text, 'Already answered.');
+    const state = JSON.parse(H.store.getById(row.id).state_json);
+    assert.equal(state.qIndex, 1, 'still on question 2');
+    assert.deepEqual(state.answers.map((a) => a.selected), [['wall']], 'question 2 was not answered by the late tap');
+    assert.equal(H.tgCalls.filter((c) => c.method === 'sendMessage').length - sendsBefore, 1,
+      'only question 2 was posted, not question 3');
+    assert.equal(H.answers.length, 0);
+  });
+
+  test('a card of an earlier question stays dead for every action', async () => {
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcR', questions: TWO });
+    const row = H.store.getOpenForSession('g:576');
+    const base = `q:${row.id}:${row.callback_token}`;
+    await H.h.handleQuestionCallback(cbCtx(`${base}:0:opt:0`, 1, 'A'));
+    for (const action of ['0:other', '0:submit', '0:opt:1']) {
+      const ctx = cbCtx(`${base}:${action}`, 2, 'B');
+      await H.h.handleQuestionCallback(ctx);
+      assert.equal(ctx._acks[0]?.text, 'Already answered.', action);
+    }
+    assert.equal(H.store.getById(row.id).awaiting_other, 0);
+    assert.equal(JSON.parse(H.store.getById(row.id).state_json).qIndex, 1);
   });
 });
 
