@@ -172,3 +172,36 @@ describe('questions — robustness', () => {
     assert.match(r.text, /is _this_ ok\?/, 'agent text passes through verbatim (caller sends with NO parse_mode)');
   });
 });
+
+// A review question can offer a frame's earlier versions as «1» … «N» plus
+// «🔄 перегенерировать» — up to 8 options. Short labels share rows so the
+// keyboard stays a compact block under the photo instead of a tall column.
+describe('questions — up to 8 options, short ones packed into rows', () => {
+  const versions = (n) => [{ header: '#5', question: 'Which version?', photo: '/tmp/x.jpg', options: [
+    ...Array.from({ length: n }, (_, i) => ({ label: String(i + 1) })),
+    { label: '🔄 перегенерировать' },
+  ] }];
+  const rowsOf = (kb) => kb.map((row) => row.map((b) => b.text));
+
+  test('seven versions + regenerate: two rows of numbers, then regenerate, then Type my own', () => {
+    const kb = Q.renderCurrent(Q.initState(versions(7)), BASE).reply_markup.inline_keyboard;
+    assert.deepEqual(rowsOf(kb), [
+      ['1', '2', '3', '4'], ['5', '6', '7'], ['🔄 перегенерировать'], ['✏️ Type my own'],
+    ]);
+    assert.deepEqual(kb.flat().slice(0, 8).map((b) => b.callback_data),
+      Array.from({ length: 8 }, (_, i) => `q:7:tok:opt:${i}`), 'every option keeps its own index');
+  });
+
+  test('four short options fit one row; long labels keep a row each', () => {
+    const kb = Q.renderCurrent(Q.initState(versions(4)), BASE).reply_markup.inline_keyboard;
+    assert.deepEqual(rowsOf(kb).slice(0, 2), [['1', '2', '3', '4'], ['🔄 перегенерировать']]);
+    const long = Q.renderCurrent(Q.initState(single()), BASE).reply_markup.inline_keyboard;
+    assert.deepEqual(rowsOf(long).slice(0, 2), [['Cloud API'], ['Business app']]);
+  });
+
+  test('the eighth option is answerable', () => {
+    const res = Q.applyTap(Q.initState(versions(7)), Q.parseAction('opt:7'));
+    assert.equal(res.kind, 'advanced');
+    assert.deepEqual(res.state.answers[0].selected, ['🔄 перегенерировать']);
+  });
+});
