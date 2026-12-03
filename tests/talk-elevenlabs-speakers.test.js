@@ -26,7 +26,7 @@ function sseStream(chunks) {
   return new Response(text, { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
-async function startServer(t, { engine = 'elevenlabs', diarizerFactory = null, llmFetch = null, daemonOverrides = {} } = {}) {
+async function startServer(t, { engine = 'elevenlabs', diarizerFactory = null, llmFetch = null, daemonOverrides = {}, logs = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'talk-el-spk-'));
   const secretFile = path.join(dir, 'llm.secret');
   const proxyFile = path.join(dir, 'proxy.json');
@@ -72,7 +72,7 @@ async function startServer(t, { engine = 'elevenlabs', diarizerFactory = null, l
       fetchImpl: llmFetch || (async () => sseStream([{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Ок.' }, finish_reason: 'stop' }] }])),
     },
     now: () => clock,
-    logger: { log() {}, error() {} },
+    logger: { log: (m) => logs?.push(m), error() {} },
   });
   await new Promise((resolve) => talk.server.listen(0, '127.0.0.1', resolve));
   const { port } = talk.server.address();
@@ -350,7 +350,9 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     assert.equal(upstreamBodies[0].messages.at(-1).content, 'Привет');
     assert.equal(commits, 1);
 
-    // Turn 2: persistent unknown speaker -> prefixed & ask-who note in system prompt.
+    // Turn 2: persistent unknown speaker (two utterances with real words, 5 s
+    // of speech) -> prefixed & ask-who note in system prompt.
+    onUtterance([{ speakerId: 'speaker_1', text: 'Слушай, у меня вопрос', durationSec: 2.5 }]);
     onUtterance([{ speakerId: 'speaker_1', text: 'Подскажи пожалуйста сколько вчера было продаж в магазине', durationSec: 2.5 }]);
     assert.equal((await llmPost([
       { role: 'user', content: 'Привет' },
@@ -505,5 +507,33 @@ describe('ElevenLabs talker instructions: one voice, Shumabit only', () => {
     assert.match(prompt, /never use another person's first person/i);
     assert.match(prompt, /Other voices you hear are real people you are listening to/);
     assert.match(prompt, /Never start a reply with a name or a "Name:" label/);
+  });
+});
+
+// A false «О, а кто это?» on 0.73.1 left only "speaker prompt sent" lines;
+// the call's end now logs the ask-who counts (no names, no words).
+describe('ask-who counts at the end of a call', () => {
+  test('logs prompts sent and stale, utterances ignored as echo, and voices that never persisted', async (t) => {
+    const logs = [];
+    let onUtterance = null;
+    const h = await startServer(t, {
+      logs,
+      diarizerFactory: (opts) => {
+        onUtterance = opts.onUtterance;
+        return { feed: () => {}, commit: () => {}, settle: async () => {}, close: () => {} };
+      },
+    });
+    await h.start();
+    onUtterance([{ speakerId: 'speaker_0', text: 'Привет, слушай', durationSec: 1.5 }], { echo: false, endAt: h.now() });
+    // The bot's own voice back through the microphone: a "new" voice, twice.
+    onUtterance([{ speakerId: 'speaker_1', text: 'Нашёл пять заказов за сегодня', durationSec: 3.0 }], { echo: true, endAt: h.now() });
+    onUtterance([{ speakerId: 'speaker_1', text: 'Подробности уже в чате', durationSec: 3.0 }], { echo: true, endAt: h.now() });
+    // Someone else says one short thing.
+    onUtterance([{ speakerId: 'speaker_2', text: 'Ага, понятно', durationSec: 1.0 }], { echo: false, endAt: h.now() });
+    await h.post('/api/call/end', { callId: CALL_ID });
+    const line = logs.find((m) => m.startsWith('[talk] speakers '));
+    assert.ok(line, logs.join('\n'));
+    assert.match(line, /voices=3 prompts_sent=0 prompts_stale=0 echo_suppressed=2 persistence_suppressed=1$/);
+    assert.doesNotMatch(line, /Ivan|заказ|Ага/);
   });
 });

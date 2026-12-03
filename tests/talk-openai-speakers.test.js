@@ -118,7 +118,8 @@ describe('GPT-Live call controller with speakers and diarizer', () => {
     });
 
     speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
-    // New voice crosses persistence -> queues ask-who commentary.
+    // New voice crosses persistence (two utterances, 5 s) -> queues ask-who commentary.
+    speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Слушай, у меня вопрос', durationSec: 2.5 }]);
     speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Сколько заказов пришло сегодня в магазин за утро?', durationSec: 2.5 }]);
     t.advance(1000);
     const commentary = sent.find((e) => e.type === 'session.commentary.append');
@@ -363,6 +364,7 @@ describe('GPT-Live is never cued to speak as another person', () => {
   test('a new unnamed voice: the presence note counts them, and the ask-who says they are a real person, not the talker', () => {
     const f = multiSpeakerCall();
     f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Слушай, у меня вопрос', durationSec: 2.5 }]);
     f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Сколько заказов пришло сегодня в магазин за утро?', durationSec: 2.5 }]);
     const presence = f.sent.find((e) => e.type === 'session.thinking.append' && /Present in this call/.test(e.content));
     assert.ok(presence, 'the talker learns at once that someone else is in the room');

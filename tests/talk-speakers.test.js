@@ -90,13 +90,14 @@ describe('createSpeakerTracker', () => {
     });
     tracker.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
     clock = 3000;
-    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Отправь прайс', durationSec: 1.1 }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Отправь прайс', durationSec: 2.5 }]);
     assert.deepEqual(asked, []);
     assert.equal(tracker.taskSpeakerLabel(), UNKNOWN_LABEL);
-    // Second segment within 20 s crosses persistence -> ask-who fires ONCE.
+    // A second utterance with real words, 5 s of speech in all, within a
+    // minute crosses persistence -> ask-who fires ONCE.
     clock = 6000;
-    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Да отправляй', durationSec: 1.0 }]);
-    assert.deepEqual(asked, [{ speakerId: 'speaker_1' }]);
+    tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'Да, отправляй клиенту', durationSec: 2.5 }]);
+    assert.deepEqual(asked, [{ speakerId: 'speaker_1', at: 6000 }]);
     // Third segment does NOT fire ask-who a second time.
     clock = 9000;
     tracker.observeUtterance([{ speakerId: 'speaker_1', text: 'А ещё проверь остатки на складе', durationSec: 2.0 }]);
