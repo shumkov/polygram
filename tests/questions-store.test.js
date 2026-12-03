@@ -103,3 +103,21 @@ describe('pending_questions store', () => {
     assert.ok(swept.some((r) => r.tool_call_id === 'tc2'));
   });
 });
+
+describe('questions store — end reason and the restart wake', () => {
+  test('a restart-cancelled row owes one wake, claimed once', () => {
+    const db = new Database(':memory:');
+    const migDir = path.join(__dirname, '..', 'migrations');
+    for (const f of fs.readdirSync(migDir).filter((x) => x.endsWith('.sql')).sort()) db.exec(fs.readFileSync(path.join(migDir, f), 'utf8'));
+    const store = createQuestionStore(db);
+    const a = store.issue({ bot_name: 'b', session_key: 's1', chat_id: '-1', tool_call_id: 't1', questions: [], state: {} });
+    const b = store.issue({ bot_name: 'b', session_key: 's2', chat_id: '-1', tool_call_id: 't2', questions: [], state: {} });
+    store.resolve(a.id, 'cancelled', { endReason: 'restart', wakeOwed: true });
+    store.resolve(b.id, 'cancelled', { endReason: 'replaced' });
+    assert.equal(store.getById(b.id).end_reason, 'replaced');
+    assert.deepEqual(store.listOwedWakes('b').map((r) => r.id), [a.id]);
+    assert.equal(store.claimWake(a.id), true);
+    assert.equal(store.claimWake(a.id), false);
+    assert.deepEqual(store.listOwedWakes('b'), []);
+  });
+});

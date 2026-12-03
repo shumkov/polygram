@@ -25,9 +25,9 @@ describe('questions — single-select', () => {
     assert.match(r.text, /Which engine\?/);
     assert.match(r.text, /Cloud API — bot\/automation/);     // description in body
     const kb = r.reply_markup.inline_keyboard;
-    assert.equal(kb[0][0].callback_data, 'q:7:tok:opt:0');
+    assert.equal(kb[0][0].callback_data, 'q:7:tok:0:opt:0');
     assert.equal(kb[1][0].text, 'Business app');
-    assert.equal(kb[kb.length - 1][0].callback_data, 'q:7:tok:other');
+    assert.equal(kb[kb.length - 1][0].callback_data, 'q:7:tok:0:other');
     assert.ok(!r.text.includes('Question 1 of'), 'no progress line for a single question');
   });
 
@@ -170,5 +170,82 @@ describe('questions — robustness', () => {
     const st = Q.initState([{ header: 'H*x', question: 'is _this_ ok?', options: [{ label: 'a' }] }]);
     const r = Q.renderCurrent(st, BASE);
     assert.match(r.text, /is _this_ ok\?/, 'agent text passes through verbatim (caller sends with NO parse_mode)');
+  });
+});
+
+// A review question can offer a frame's earlier versions as «1» … «N» plus
+// «🔄 перегенерировать» — up to 8 options. Short labels share rows so the
+// keyboard stays a compact block under the photo instead of a tall column.
+describe('questions — up to 8 options, short ones packed into rows', () => {
+  const versions = (n) => [{ header: '#5', question: 'Which version?', photo: '/tmp/x.jpg', options: [
+    ...Array.from({ length: n }, (_, i) => ({ label: String(i + 1) })),
+    { label: '🔄 перегенерировать' },
+  ] }];
+  const rowsOf = (kb) => kb.map((row) => row.map((b) => b.text));
+
+  test('seven versions + regenerate: two rows of numbers, then regenerate, then Type my own', () => {
+    const kb = Q.renderCurrent(Q.initState(versions(7)), BASE).reply_markup.inline_keyboard;
+    assert.deepEqual(rowsOf(kb), [
+      ['1', '2', '3', '4'], ['5', '6', '7'], ['🔄 перегенерировать'], ['✏️ Type my own'],
+    ]);
+    assert.deepEqual(kb.flat().slice(0, 8).map((b) => b.callback_data),
+      Array.from({ length: 8 }, (_, i) => `q:7:tok:0:opt:${i}`), 'every option keeps its own index');
+  });
+
+  test('four short options fit one row; long labels keep a row each', () => {
+    const kb = Q.renderCurrent(Q.initState(versions(4)), BASE).reply_markup.inline_keyboard;
+    assert.deepEqual(rowsOf(kb).slice(0, 2), [['1', '2', '3', '4'], ['🔄 перегенерировать']]);
+    const long = Q.renderCurrent(Q.initState(single()), BASE).reply_markup.inline_keyboard;
+    assert.deepEqual(rowsOf(long).slice(0, 2), [['Cloud API'], ['Business app']]);
+  });
+
+  test('the eighth option is answerable', () => {
+    const res = Q.applyTap(Q.initState(versions(7)), Q.parseAction('opt:7'));
+    assert.equal(res.kind, 'advanced');
+    assert.deepEqual(res.state.answers[0].selected, ['🔄 перегенерировать']);
+  });
+});
+
+describe('questions — respondent', () => {
+  test('a tap records who answered; without one the answer is unchanged', () => {
+    const who = { id: 42, first_name: 'Nastya' };
+    assert.deepEqual(Q.applyTap(Q.initState(single()), Q.parseAction('opt:0'), who).state.answers,
+      [{ header: 'Setup', selected: ['Cloud API'], respondent: who }]);
+    assert.deepEqual(Q.applyTap(Q.initState(single()), Q.parseAction('opt:0')).state.answers,
+      [{ header: 'Setup', selected: ['Cloud API'] }]);
+  });
+});
+
+describe('questions — early results', () => {
+  test('an early result says why and carries the answers so far', () => {
+    const answers = [{ header: '#1', selected: ['ok'] }];
+    assert.deepEqual(Q.earlyResult('restart', answers), { cancelled: true, reason: 'restart', answers });
+    assert.deepEqual(Q.earlyResult('timeout', answers), { timedout: true, reason: 'timeout', answers });
+    assert.deepEqual(Q.earlyResult('cancelled', [], { error: 'x' }), { cancelled: true, reason: 'cancelled', answers: [], error: 'x' });
+  });
+});
+
+// A card's buttons say which question they belong to. Without that, a tap on
+// a card that was just answered (two people tapping at once) lands on the
+// next question, which the tapper never saw.
+describe('questions — a button names its question', () => {
+  test('the callback data carries the question number, well under 64 bytes', () => {
+    const qs = [single()[0], { ...multi()[0] }];
+    const st = { ...Q.initState(qs), qIndex: 1, answers: [{ header: 'Setup', selected: ['Cloud API'] }] };
+    const kb = Q.renderCurrent(st, 'q:123456:AAAAAAAAAAAAAAAAAAAAAA').reply_markup.inline_keyboard;
+    const data = kb.flat().map((b) => b.callback_data);
+    assert.ok(data.includes('q:123456:AAAAAAAAAAAAAAAAAAAAAA:1:opt:2'));
+    assert.ok(data.includes('q:123456:AAAAAAAAAAAAAAAAAAAAAA:1:submit'));
+    assert.ok(data.includes('q:123456:AAAAAAAAAAAAAAAAAAAAAA:1:other'));
+    assert.ok(data.every((d) => Buffer.byteLength(d) <= 64), data.join(' '));
+  });
+
+  test('parseAction reads the question number, and old data without one still parses', () => {
+    assert.deepEqual(Q.parseAction('3:opt:1'), { type: 'opt', i: 1, q: 3 });
+    assert.deepEqual(Q.parseAction('0:submit'), { type: 'submit', q: 0 });
+    assert.deepEqual(Q.parseAction('2:other'), { type: 'other', q: 2 });
+    assert.deepEqual(Q.parseAction('opt:1'), { type: 'opt', i: 1 });
+    assert.deepEqual(Q.parseAction('submit'), { type: 'submit' });
+    assert.deepEqual(Q.parseAction('x:opt:1'), { type: 'unknown' });
   });
 });

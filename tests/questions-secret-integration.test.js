@@ -126,6 +126,16 @@ describe('shutdown — one bad row cannot strand the rest', () => {
   });
 });
 
+// A restart kills the process an open ask belongs to. Both shutdown paths must
+// leave the session owed a wake (delivery at boot: questions-restart-wake.test.js).
+describe('restart — an open ask wakes the resumed session', () => {
+  test('the answer-and-await stop path ends the ask as a restart and owes the wake', () => {
+    const at = POLYGRAM_SRC.indexOf('await questionHandlers.expireQuestion(row, {');
+    assert.notEqual(at, -1);
+    assert.match(POLYGRAM_SRC.slice(at, at + 200), /reason: 'restart', wakeOwed: true/);
+  });
+});
+
 describe('bridge boundary — the exact answer reaches the wire', () => {
   test('a held answer travels through CliProcess into the question_answer message', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qsi-'));
@@ -186,8 +196,8 @@ describe('bridge boundary — the exact answer reaches the wire', () => {
       assert.ok(answer, `no question_answer written: ${JSON.stringify(written)}`);
       assert.equal(answer.tool_call_id, 'tc-bridge');
       assert.deepEqual(answer.result.answers, [
-        { header: 'Creds', selected: [], other: SECRET_ANSWER },
-        { header: 'Next', selected: ['no'] },
+        { header: 'Creds', selected: [], other: SECRET_ANSWER, respondent: { id: 7 } },
+        { header: 'Next', selected: ['no'], respondent: { id: 7 } },
       ]);
       assert.equal(handlers.liveAnswerCount(), 0);
     } finally {

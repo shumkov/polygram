@@ -151,6 +151,7 @@ const { createNotificationService } = require('./lib/external-jobs/notifications
 const { createExternalJobDispatch } = require('./lib/external-jobs/dispatch');
 const { createJobPresence } = require('./lib/external-jobs/presence');
 const { createMailboxService, humanTurn: mailboxHumanTurn } = require('./lib/mailbox/service');
+const { scheduleRestartWakes } = require('./lib/questions/restart-wake');
 const { createHistoryService } = require('./lib/history-scope');
 const { createVoiceCallService } = require('./lib/voice-call/service');
 const { createCommandMenu } = require('./lib/telegram/bot-commands');
@@ -5590,7 +5591,9 @@ async function main() {
             questionHandlers.beginShutdownDisposition(row, { message: shutdownNotice });
           } else {
             // eslint-disable-next-line no-await-in-loop
-            await questionHandlers.expireQuestion(row, { status: 'cancelled', message: shutdownNotice });
+            await questionHandlers.expireQuestion(row, {
+              status: 'cancelled', reason: 'restart', wakeOwed: true, message: shutdownNotice,
+            });
           }
         } catch (err) {
           console.error(`[shutdown] question ${row.id} disposition failed: ${err.message}`);
@@ -6553,6 +6556,24 @@ async function main() {
     }
   } catch (err) {
     console.error(`[compact-orphan-handler] failed: ${err.message}`);
+  }
+
+  // An ask a restart cut off: the old process was killed, so the agent never
+  // got the ask's result and the turn had already ended (the CLI backgrounds a
+  // long ask). Wake each such session once with that result, after any clean
+  // resume of the same session has settled so the two never race a spawn. A
+  // session with no saved Claude conversation is not woken: the spawn would
+  // be a blank session that knows nothing of the ask.
+  try {
+    for (const task of scheduleRestartWakes({
+      handlers: questionHandlers,
+      spawn: async (sessionKey) => pm.getOrSpawn(sessionKey, await buildSpawnContext(sessionKey)),
+      hasSavedSession: (sessionKey) => Boolean(getClaudeSessionId(db, sessionKey)),
+      recoveryTasksFor: (sessionKey) => cleanRecoveryTasksBySession.get(sessionKey),
+      logger: console,
+    })) trackHandlerTask(task);
+  } catch (err) {
+    console.error(`[question-restart-wake] failed: ${err.message}`);
   }
 
   externalJobService.start();
