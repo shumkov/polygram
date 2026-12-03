@@ -450,8 +450,10 @@ The talk service decides; the page only obeys. Three modes (Ivan,
 ### 6. Session configuration
 
 `voice-call/meet-live.json` (English): the instructions say Shumabit, UMI's assistant, in a Google Meet with several
-people; "Now speaking" notes name the speaker and are labels, not
-identities; reply only when someone addresses you by name or follows up
+people; Shumabit has one voice, its own, and never speaks as, for or in
+the voice of anyone in the meeting; silent notes name who is present and
+whose voice it hears, as labels, not identities and never lines to say;
+reply only when someone addresses you by name or follows up
 right after you spoke, otherwise stay silent; short answers in the
 speaker's language; delegate anything that needs data, tools or an action;
 answer follow-ups from results you hold; read an outward-facing, paid or
@@ -472,10 +474,16 @@ messages out; backend tools `ask_agent` only
   `lib/talk/speakers.js` (active label, task label), so `openai-call.js`
   labels transcript turns and task text unchanged. No diarizer, no ask-who,
   no enrolment: Meet names everyone.
-- On a speaker change GPT-Live gets the call's existing note,
-  `thinking.append("Now speaking: Dina.")`, the name quoted as data, at most
-  one note per 2 s and none within 1.5 s after a delegation starts (an
-  append cancels pending acknowledgements).
+- On a speaker change GPT-Live gets one `thinking.append` note, the name
+  quoted as data, at most one note per 2 s and none within 1.5 s after a
+  delegation starts (an append cancels pending acknowledgements):
+  `You now hear "Dina" (a Meet name, a label only; a real person, not you).`
+  When someone new has spoken, a presence note leads it: the people heard
+  so far (the first 8, then a count), that they are real people and not the
+  talker, and that Shumabit speaks only as itself. It replaced
+  `Now speaking: "Dina" …` after the 2026-12-03 `/talk` incident, where
+  that cue likely made GPT-Live speak as another person
+  (`docs/voice-call-speakers-spec.md`).
 - The asker of a task is the speaker recorded when the name was detected
   (not when the task is submitted a second or two later): "Dina (Meet): …"
   in the task's untrusted block.

@@ -80,7 +80,8 @@ Everything outside GPT-Live keeps its labels as before: the call transcript, `"�
 - *ElevenLabs user turns keep their `"Дина: …"` prefixes.* That talker is a text LLM with role-separated user and assistant turns and a fixed TTS voice; a prefix marks who spoke a user turn, not a transcript it continues. The identity rule covers its own replies.
 - *No output guard.* Ivan decided against muting the talker when its output transcript turns to another person's first person.
 - *Diarizer default.* It stays as configured; the VPS drop-in is removed after this ships, if Ivan agrees.
-- *Google Meet.* The meeting brain still sends `Now speaking: "Name" (a Meet name, a label only).` to the same model and its prompt has no identity rule; it is a separate follow-up.
+
+**Google Meet** (`lib/talk/meet/meeting.js`, `voice-call/meet-live.json`) feeds the same model Recall's active speakers and follows the same rule: on a speaker change, `You now hear "Dina" (a Meet name, a label only; a real person, not you).`, led by a presence note (the people heard so far, real and not the talker, Shumabit speaks only as itself) whenever someone new has spoken; the meeting talker's instructions carry the identity rule. Its Meet-chat task note still quotes what was asked in the chat (`In the Meet chat "Dina" asked: «…»`): reported speech in the third person, quoted as data, not a turn cue.
 
 ---
 
