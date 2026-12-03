@@ -493,3 +493,17 @@ describe('ElevenLabs llm-shim speaker labelling, ask-who note, name_speaker inte
     assert.match(renderTranscript(call), /Ivan: Привет\nShumabit: Ок\.\nДина: Это Дина, сколько заказов\?/);
   });
 });
+
+// Prod incident, /talk 2026-12-03: the GPT-Live talker spoke as another
+// person in the room. Both talkers carry the same identity rule.
+describe('ElevenLabs talker instructions: one voice, Shumabit only', () => {
+  test('never speak as, for or in the voice of anyone else; no name label on its own replies', () => {
+    const agent = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice-call', 'agent.json'), 'utf8'));
+    const prompt = agent.conversation_config.agent.prompt.prompt;
+    assert.match(prompt, /one voice: your own/);
+    assert.match(prompt, /Never speak as, for or in the voice of anyone else/);
+    assert.match(prompt, /never use another person's first person/i);
+    assert.match(prompt, /Other voices you hear are real people you are listening to/);
+    assert.match(prompt, /Never start a reply with a name or a "Name:" label/);
+  });
+});

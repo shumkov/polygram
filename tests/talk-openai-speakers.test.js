@@ -256,3 +256,150 @@ describe('GPT-Live call controller with speakers and diarizer', () => {
     assert.equal(transcript, 'Ivan: Привет\nДина: Это Дина\nShumabit: Привет, Дина!');
   });
 });
+
+// Prod incident, /talk 2026-12-03 (GPT-Live): after the diarizer named a
+// second person (Дина) and the talker asked who it was, the talker went on
+// speaking AS Дина: feminine first person in its own output, in a female
+// voice, then claimed "Дина and Shumabit" were talking. A speech-to-speech
+// model continues whatever its context reads like; a bare "Now speaking:
+// Дина." in its own thinking reads like a script cue for its next line.
+// What GPT-Live gets about other people must say they are real people it
+// listens to, never be anyone's words, and remind it that it is Shumabit.
+describe('GPT-Live is never cued to speak as another person', () => {
+  function multiSpeakerCall() {
+    const t = fakeTimers(10_000);
+    const sent = [];
+    const call = { callId: 'call1', callerName: 'Ivan', turns: [] };
+    let controller;
+    const speakers = createSpeakerTracker({
+      callerName: 'Ivan',
+      now: t.now,
+      onNewSpeaker: ({ speakerId }) => controller.notifyNewSpeaker(speakerId),
+      onSpeakerSwitch: (info) => controller.notifySpeakerSwitch(info),
+      onSpeakerNamed: (info) => controller.notifySpeakerNamed(info),
+    });
+    controller = createLiveCall({
+      call,
+      sideband: { send: (e) => { sent.push(e); return true; }, isOpen: () => true },
+      tasks: { submit: async () => ({ taskId: 't1' }), refresh: async () => ({ state: 'pending' }) },
+      speakers,
+      now: t.now, setTimer: t.setTimer, clearTimer: t.clearTimer, logger: { log() {}, error() {} },
+    });
+    const notes = () => sent.filter((e) => typeof e.content === 'string').map((e) => ({ type: e.type, content: e.content }));
+    return { t, sent, call, speakers, controller, notes };
+  }
+
+  const DINA_SAID = 'Я бы остановилась на этом варианте';
+
+  test('the incident sequence: no note carries what Дина said, and every note naming her says she is a real person, not the talker', () => {
+    const f = multiSpeakerCall();
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет, слушай', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'мне кажется, что идея продолжения мне лично важна', durationSec: 2.5 }]);
+    f.t.advance(1000); // the ask-who goes out at the pause
+    f.speakers.nameSpeaker('Дина', { targetId: 'speaker_1', source: 'tool' });
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Ну вот, это Дина', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: DINA_SAID, durationSec: 2.0 }]);
+    f.t.advance(1000);
+
+    const notes = f.notes();
+    assert.ok(notes.length >= 3, JSON.stringify(notes));
+    for (const note of notes) {
+      assert.ok(!note.content.includes(DINA_SAID) && !note.content.includes('идея продолжения'), `a note carries her words: ${note.content}`);
+      // No "Name: …" dialogue line, the shape a model continues.
+      assert.doesNotMatch(note.content, /(^|\n)\s*(Дина|Ivan|Unknown speaker)\s*:/u, note.content);
+    }
+    const aboutDina = notes.filter((n) => n.content.includes('Дина'));
+    for (const note of aboutDina) assert.match(note.content, /not you/, `a note about Дина must say she is not the talker: ${note.content}`);
+    assert.ok(aboutDina.length >= 2, 'the talker still learns who is present and who it hears now');
+  });
+
+  test('a switch to a named person is a short silent marker that the voice is a real person, not the talker', () => {
+    const f = multiSpeakerCall();
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Привет, это Дина.', durationSec: 1.5 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Да, она со мной', durationSec: 1.0 }]);
+    const before = f.sent.length;
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: DINA_SAID, durationSec: 2.0 }]);
+    const marker = f.sent.slice(before).filter((e) => e.type === 'session.thinking.append');
+    assert.equal(marker.length, 1, JSON.stringify(f.sent.slice(before)));
+    assert.match(marker[0].content, /Дина/);
+    assert.match(marker[0].content, /real person/);
+    assert.match(marker[0].content, /not you/);
+    // A switch back to the caller says the same of the caller.
+    const mark = f.sent.length;
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Окей', durationSec: 1.0 }]);
+    const back = f.sent.slice(mark).filter((e) => e.type === 'session.thinking.append');
+    assert.equal(back.length, 1);
+    assert.match(back[0].content, /Ivan/);
+    assert.match(back[0].content, /not you/);
+  });
+
+  test('a name, from the backend tool or a self-introduction, sends a presence note once with the identity rule', () => {
+    const f = multiSpeakerCall();
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Сколько заказов пришло сегодня в магазин за утро?', durationSec: 2.5 }]);
+    const before = f.sent.length;
+    f.speakers.nameSpeaker('Дина', { targetId: 'speaker_1', source: 'tool' });
+    const presence = f.sent.slice(before).filter((e) => e.type === 'session.thinking.append');
+    assert.equal(presence.length, 1, 'the backend tool path tells the talker too');
+    assert.match(presence[0].content, /Ivan \(the caller\)/);
+    assert.match(presence[0].content, /Дина/);
+    assert.match(presence[0].content, /real people/);
+    assert.match(presence[0].content, /You are Shumabit/);
+    assert.match(presence[0].content, /never as, for, or in the voice of any of them/);
+
+    // The same people again: no repeat on later switches.
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Ага', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Да', durationSec: 1.0 }]);
+    assert.equal(f.sent.slice(before).filter((e) => /Present in this call/.test(e.content || '')).length, 1);
+
+    // A correction changes who is present: a fresh note.
+    f.speakers.nameSpeaker('Саша', { previousName: 'Дина', source: 'tool' });
+    const latest = f.sent.filter((e) => /Present in this call/.test(e.content || '')).at(-1);
+    assert.match(latest.content, /Саша/);
+    assert.doesNotMatch(latest.content, /Дина/);
+  });
+
+  test('a new unnamed voice: the presence note counts them, and the ask-who says they are a real person, not the talker', () => {
+    const f = multiSpeakerCall();
+    f.speakers.observeUtterance([{ speakerId: 'speaker_0', text: 'Привет', durationSec: 1.0 }]);
+    f.speakers.observeUtterance([{ speakerId: 'speaker_1', text: 'Сколько заказов пришло сегодня в магазин за утро?', durationSec: 2.5 }]);
+    const presence = f.sent.find((e) => e.type === 'session.thinking.append' && /Present in this call/.test(e.content));
+    assert.ok(presence, 'the talker learns at once that someone else is in the room');
+    assert.match(presence.content, /1 more person not yet named/);
+    f.t.advance(1000);
+    const ask = f.sent.find((e) => e.type === 'session.commentary.append');
+    assert.ok(ask);
+    assert.match(ask.content, /ask/i);
+    assert.match(ask.content, /real person/);
+    assert.match(ask.content, /not you/);
+    assert.ok(!ask.content.includes('Сколько заказов'), 'never their words');
+  });
+
+  test('a meeting\'s speakers (no tracker snapshot) send no presence note', () => {
+    const t = fakeTimers(10_000);
+    const sent = [];
+    const controller = createLiveCall({
+      call: { callId: 'm1', callerName: 'Ivan', turns: [] },
+      sideband: { send: (e) => { sent.push(e); return true; }, isOpen: () => true },
+      tasks: { submit: async () => ({ taskId: 't1' }), refresh: async () => ({ state: 'pending' }) },
+      speakers: { activeSpeakerId: () => 'Ann', activeLabel: () => 'Ann', taskSpeakerLabel: () => 'Ann' },
+      now: t.now, setTimer: t.setTimer, clearTimer: t.clearTimer, logger: { log() {}, error() {} },
+    });
+    controller.notifySpeakerNamed({ speakerId: 'x', kind: 'named', name: 'Ann', source: 'tool' });
+    assert.equal(sent.filter((e) => /Present in this call/.test(e.content || '')).length, 0);
+  });
+});
+
+describe('talker instructions: one voice, Shumabit only', () => {
+  test('GPT-Live: never speak as, for or in the voice of anyone else; no one else\'s first person; other voices are real people', () => {
+    const text = PROMPTS.instructions;
+    assert.match(text, /one voice: your own/);
+    assert.match(text, /Never speak as, for or in the voice of anyone else/);
+    assert.match(text, /never use another person's first person/i);
+    assert.match(text, /Other voices you hear are real people you are listening to/);
+    assert.match(text, /in the third person/);
+    // The notes are labels, never lines to say.
+    assert.match(text, /Silent notes tell you who is present and whose voice you hear now/);
+  });
+});
