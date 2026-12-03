@@ -215,3 +215,12 @@ describe('questions — respondent', () => {
       [{ header: 'Setup', selected: ['Cloud API'] }]);
   });
 });
+
+describe('questions — early results', () => {
+  test('an early result says why and carries the answers so far', () => {
+    const answers = [{ header: '#1', selected: ['ok'] }];
+    assert.deepEqual(Q.earlyResult('restart', answers), { cancelled: true, reason: 'restart', answers });
+    assert.deepEqual(Q.earlyResult('timeout', answers), { timedout: true, reason: 'timeout', answers });
+    assert.deepEqual(Q.earlyResult('cancelled', [], { error: 'x' }), { cancelled: true, reason: 'cancelled', answers: [], error: 'x' });
+  });
+});

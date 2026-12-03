@@ -5590,7 +5590,9 @@ async function main() {
             questionHandlers.beginShutdownDisposition(row, { message: shutdownNotice });
           } else {
             // eslint-disable-next-line no-await-in-loop
-            await questionHandlers.expireQuestion(row, { status: 'cancelled', message: shutdownNotice });
+            await questionHandlers.expireQuestion(row, {
+              status: 'cancelled', reason: 'restart', wakeOwed: true, message: shutdownNotice,
+            });
           }
         } catch (err) {
           console.error(`[shutdown] question ${row.id} disposition failed: ${err.message}`);
@@ -6553,6 +6555,27 @@ async function main() {
     }
   } catch (err) {
     console.error(`[compact-orphan-handler] failed: ${err.message}`);
+  }
+
+  // An ask a restart cut off: the old process was killed, so the agent never
+  // got the ask's result and the turn had already ended (the CLI backgrounds a
+  // long ask). Wake each such session once with that result, after any clean
+  // resume of the same session has settled so the two never race a spawn.
+  try {
+    const fireRestartWake = async (sessionKey, text) => {
+      const entry = await pm.getOrSpawn(sessionKey, await buildSpawnContext(sessionKey));
+      return typeof entry?.fireUserMessage === 'function' && entry.fireUserMessage(text) === true;
+    };
+    for (const row of questionHandlers.listRestartWakes()) {
+      const wake = () => questionHandlers.deliverRestartWake(row, fireRestartWake);
+      const recoveryTasks = cleanRecoveryTasksBySession.get(row.session_key);
+      trackHandlerTask(
+        (recoveryTasks?.length ? Promise.allSettled(recoveryTasks).then(wake) : wake())
+          .catch((err) => console.error(`[question-restart-wake] ${row.session_key}: ${err.message}`)),
+      );
+    }
+  } catch (err) {
+    console.error(`[question-restart-wake] failed: ${err.message}`);
   }
 
   externalJobService.start();

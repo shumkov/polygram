@@ -1017,7 +1017,7 @@ describe('question handler — failure and staleness are never silent', () => {
 
   test('a state-write failure unblocks the agent with one content-free cancellation', async () => {
     // Sealing locally is not enough: the ask is still blocking the provider,
-    // so exactly one {cancelled:true} goes out — carrying no state at all.
+    // so exactly one {cancelled:true} goes out — carrying no answer it could not store.
     const brokenStore = {
       ...H.store,
       updateState: (id, state, awaitingOther) => {
@@ -1037,7 +1037,7 @@ describe('question handler — failure and staleness are never silent', () => {
     await h2.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:other`));
     const outcome = await h2.tryConsumeAsAnswer({ sessionKey: 's:6', fromId: 7, text: SECRET_ANSWER });
 
-    assert.deepEqual(delivered, [{ cancelled: true }], `delivered: ${JSON.stringify(delivered)}`);
+    assert.deepEqual(delivered, [{ cancelled: true, reason: 'cancelled', answers: [] }], `delivered: ${JSON.stringify(delivered)}`);
     assert.ok(!JSON.stringify(delivered).includes('hunter2-fake-value'));
     assert.equal(outcome.consumed, true);
     assert.equal(h2.liveAnswerCount(), 0);
@@ -1654,5 +1654,79 @@ describe('question handler — anyone in a group answers, each answer names its 
     const row = H.store.getOpenForSession('p:1');
     await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`, 42));
     assert.deepEqual(H.answers[0].result.answers[0].respondent, { id: 42 });
+  });
+});
+
+describe('question handler — an ask that ends early says why and keeps the answers so far', () => {
+  let H;
+  beforeEach(() => { H = harness(); });
+  afterEach(() => { try { H.db.close(); fs.rmSync(H.dir, { recursive: true, force: true }); } catch {} });
+
+  async function askAndTapFirst(toolCallId = 'tcE') {
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId, questions: TWO });
+    const row = H.store.getOpenForSession('g:576');
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:1`, 438846100, 'Nastya'));
+    return H.store.getById(row.id);
+  }
+  const FIRST = { header: '#1', selected: ['wall'], respondent: { id: 438846100, first_name: 'Nastya' } };
+
+  test('a newer ask replaces the open one: reason "replaced" with the taps already made', async () => {
+    await askAndTapFirst('tcOLD');
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcNEW', questions: SINGLE });
+    const old = H.answers.find((a) => a.tc === 'tcOLD');
+    assert.deepEqual(old.result, { cancelled: true, reason: 'replaced', answers: [FIRST] });
+  });
+
+  test('the day-long wait running out: reason "timeout" with the taps already made', async () => {
+    const row = await askAndTapFirst();
+    await H.h.expireQuestion(row);
+    assert.deepEqual(H.answers[0].result, { timedout: true, reason: 'timeout', answers: [FIRST] });
+    assert.equal(H.store.getById(row.id).end_reason, 'timeout');
+  });
+
+  test('a stop that answers the retiring provider says "restart" and owes the agent a wake', async () => {
+    const row = await askAndTapFirst();
+    await H.h.expireQuestion(row, { status: 'cancelled', reason: 'restart', wakeOwed: true, message: 'Bot is restarting' });
+    assert.deepEqual(H.answers[0].result, { cancelled: true, reason: 'restart', answers: [FIRST] });
+    assert.equal(H.h.listRestartWakes().length, 1);
+  });
+
+  test('a failed send of the next question: reason "cancelled" with the answers so far', async () => {
+    const H2 = harness({ failSendAfter: 1 });
+    try {
+      await H2.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, toolCallId: 'tcF', questions: TWO });
+      const row = H2.store.getOpenForSession('g:576');
+      await H2.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:1`, 438846100, 'Nastya'));
+      assert.equal(H2.answers[0].result.cancelled, true);
+      assert.equal(H2.answers[0].result.reason, 'cancelled');
+      assert.deepEqual(H2.answers[0].result.answers, [FIRST]);
+    } finally { H2.db.close(); fs.rmSync(H2.dir, { recursive: true, force: true }); }
+  });
+
+  test('a deploy restart owes one wake whose text carries {cancelled, reason: "restart", answers}', async () => {
+    const row = await askAndTapFirst();
+    await H.h.beginShutdownDisposition(row, { message: 'Bot is restarting' });
+    assert.deepEqual(H.answers, [], 'the retiring provider is not answered');
+
+    // The next daemon: the wake goes to the resumed session, once.
+    const fired = [];
+    const fire = async (sessionKey, text) => { fired.push({ sessionKey, text }); return true; };
+    const wakes = H.h.listRestartWakes();
+    assert.equal(wakes.length, 1);
+    assert.equal(await H.h.deliverRestartWake(wakes[0], fire), true);
+    assert.equal(await H.h.deliverRestartWake(wakes[0], fire), false, 'a wake is delivered at most once');
+    assert.equal(H.h.listRestartWakes().length, 0);
+    assert.equal(fired.length, 1);
+    assert.equal(fired[0].sessionKey, 'g:576');
+    const json = fired[0].text.match(/\{.*\}/s)[0];
+    assert.deepEqual(JSON.parse(json), { cancelled: true, reason: 'restart', answers: [FIRST] });
+  });
+
+  test('an answered or replaced ask owes no wake', async () => {
+    await askAndTapFirst('tcOLD');
+    await H.h.renderAsk({ sessionKey: 'g:576', chatId: GROUP, threadId: '576', toolCallId: 'tcNEW', questions: SINGLE });
+    const row = H.store.getOpenForSession('g:576');
+    await H.h.handleQuestionCallback(cbCtx(`q:${row.id}:${row.callback_token}:opt:0`, 68861949, 'Ivan'));
+    assert.equal(H.h.listRestartWakes().length, 0);
   });
 });
