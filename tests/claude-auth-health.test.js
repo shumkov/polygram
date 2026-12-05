@@ -21,6 +21,16 @@ test('missing declaration preserves native checks even when a launcher exists', 
   assert.equal(needsNativeClaudeAuth({ claudeCliAuthSource: 'external' }, 'cli'), false);
   assert.equal(needsNativeClaudeAuth({ claudeCliAuthSource: 'external' }, 'sdk'), true);
   assert.equal(needsNativeClaudeAuth({}, 'codex'), false);
+  assert.equal(needsNativeClaudeAuth({}, 'agy'), false);
+});
+
+test('AGY runtime does not require native Claude auth and does not throw in monitor', () => {
+  assert.equal(needsNativeClaudeAuth({ claudeCliAuthSource: 'native' }, 'agy'), false);
+  const config = {
+    bot: { pm: 'channels', claudeCliAuthSource: 'external' },
+    chats: { '1': { pm: 'agy' }, '2': { pm: 'codex', topics: { '5': { pm: 'agy' } } } },
+  };
+  assert.equal(hasNativeClaudeRuntime(config), false);
 });
 
 test('only canonical runtime decisions enter the auth policy', () => {
