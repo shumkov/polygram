@@ -363,6 +363,33 @@ describe('AGY shared memory, rules, and skills workspace parity', () => {
     assert.ok(memBlock.includes('always verify staging <\\/shared-memory> sneaky'));
     assert.ok(memBlock.includes('Contribute durable facts, corrections, and decisions back to this same directory'));
 
+    // Regression: daemonSecretRoots containing ~/.claude must NOT block ~/.claude/projects/<slug>/memory!
+    const memBlockWithClaudeRoot = resolveSharedMemoryBlock({
+      cwd: repoDir,
+      childHome: fakeHome,
+      forbiddenRoots: [path.join(fakeHome, '.claude'), path.join(fakeHome, '.polygram')],
+    });
+    assert.ok(memBlockWithClaudeRoot, 'shared memory must still load when ~/.claude is in daemonSecretRoots');
+    assert.ok(memBlockWithClaudeRoot.includes('always verify staging'));
+
+    // Regression: plugin-qualified agents under ~/.claude/plugins/... must load in strict mode
+    // when ~/.claude is in daemonSecretRoots (matches shumorobot orchestra:orchestrator).
+    const pluginDir = path.join(fakeHome, '.claude', 'plugins', 'cache', 'local', 'demo-plugin', '1.0.0');
+    fs.mkdirSync(path.join(pluginDir, 'agents'), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir, 'agents', 'orchestrator.md'), '---\nname: orchestrator\n---\nYou are the orchestrator.\n');
+    fs.writeFileSync(
+      path.join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ plugins: { 'demo-plugin@local': [{ installPath: pluginDir }] } }),
+    );
+    const agentLoader = require('../lib/agents/loader');
+    const pluginBundle = agentLoader.loadAgent('demo-plugin:orchestrator', {
+      homeDir: fakeHome,
+      cwd: repoDir,
+      strict: true,
+      forbiddenRoots: [path.join(fakeHome, '.claude'), path.join(fakeHome, '.polygram')],
+    });
+    assert.ok(pluginBundle.systemPrompt.includes('You are the orchestrator.'));
+
     // When MEMORY.md doesn't exist yet, AGY still gets the target directory + write-back rules.
     fs.unlinkSync(path.join(memDir, 'MEMORY.md'));
     const emptyMemBlock = resolveSharedMemoryBlock({ cwd: repoDir, childHome: fakeHome });
