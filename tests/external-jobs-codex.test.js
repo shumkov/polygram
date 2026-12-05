@@ -39,12 +39,13 @@ function fixture(overrides = {}) {
   return { runtime, deps, entry, calls, events };
 }
 
-test('Codex and the Claude CLI are the external-job backends; SDK is not', () => {
-  assert.deepEqual([...JOB_BACKENDS], ['cli', 'codex']);
+test('Codex, AGY, and the Claude CLI are the external-job backends; SDK is not', () => {
+  assert.deepEqual([...JOB_BACKENDS], ['cli', 'codex', 'agy']);
   const config = { chats: { '-1001': { isolateTopics: true, topics: { 5: {} } } } };
   const resolve = (backend) => createExternalJobTargetResolver({ config, getSessionKey, resolveBackend: () => backend })(route);
   assert.deepEqual(resolve('codex'), target, 'a Codex session is a valid job destination');
-  assert.throws(() => resolve('sdk'), /Claude CLI or Codex/);
+  assert.deepEqual(resolve('agy'), target, 'an AGY session is a valid job destination');
+  assert.throws(() => resolve('sdk'), /Claude CLI or Codex or AGY/);
 });
 
 test('an idle Codex session takes one job turn with no Telegram source, and the attempt is settled before anything else', async () => {

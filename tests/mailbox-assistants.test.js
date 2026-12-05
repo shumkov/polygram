@@ -154,7 +154,7 @@ test('config: an assistant names a configured direct chat that is not a role, on
 });
 
 test('an assistant chat on a backend the mailbox does not know fails boot', async (t) => {
-  await assert.rejects(fixture(t, { resolveBackend: ({ chatId }) => (String(chatId) === MAI ? 'sdk' : 'cli') }), /mai must run on the Claude CLI or Codex/);
+  await assert.rejects(fixture(t, { resolveBackend: ({ chatId }) => (String(chatId) === MAI ? 'sdk' : 'cli') }), /mai must run on the Claude CLI, Codex, or AGY/);
 });
 
 test('assistants get a grant, a Codex one too, while every other chat of a roles bot stays unaddressed', async (t) => {

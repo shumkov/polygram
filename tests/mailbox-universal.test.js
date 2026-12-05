@@ -229,7 +229,7 @@ test('roles bot: a role on an SDK session still fails boot', () => {
   config.bot.externalJobs.routes.ops = { chatId: GROUP };
   const resolveTarget = createExternalJobTargetResolver({ config, getSessionKey, resolveBackend: sdkGroupBackendOf });
   assert.throws(() => createMailboxService({ config, db: null, botName: 'shumorobot', jobs: {}, resolveTarget, resolveBackend: sdkGroupBackendOf, getSessionKey }),
-    /Mailbox role ops: External jobs require the Claude CLI or Codex backend/);
+    /Mailbox role ops: External jobs require the Claude CLI or Codex or AGY backend/);
 });
 
 test('roles bot: other sessions get no grant, and roles cannot reach them', (t) => {

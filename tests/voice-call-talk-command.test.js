@@ -123,7 +123,7 @@ describe('/talk', () => {
   test('a voiceCall chat that cannot take calls says why', async (t) => {
     const h = harness(t);
     assert.equal(await h.run('/talk', { chatId: '77' }), true);
-    assert.match(h.replies[0].text, /^Voice calls are unavailable here: External jobs require the Claude CLI or Codex backend/);
+    assert.match(h.replies[0].text, /^Voice calls are unavailable here: External jobs require the Claude CLI or Codex or AGY backend/);
     assert.equal(h.replies[0].meta, undefined);
   });
 

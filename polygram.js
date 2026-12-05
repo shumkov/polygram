@@ -102,8 +102,15 @@ const {
   buildCodexSpawnContext,
 } = require('./lib/codex/spawn-context');
 const {
+  createAgyRuntimeController,
+} = require('./lib/agy/runtime-controller');
+const {
+  buildAgySpawnContext,
+} = require('./lib/agy/spawn-context');
+const {
   processMatchesRuntime,
   requireCodexDispatchEnabled,
+  resolveAgyRuntimeCandidate,
   resolveCodexRuntimeCandidate,
   resolveRuntimeDescriptor,
 } = require('./lib/runtime-config');
@@ -621,7 +628,9 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
   if (sessionKey && db) {
     const hasTargetSession = effectiveProvider === 'codex'
       ? Boolean(db.getProviderSession?.(sessionKey, 'codex:app-server')?.provider_session_id)
-      : Boolean(getClaudeSessionId(db, sessionKey));
+      : effectiveProvider === 'agy'
+        ? Boolean(db.getProviderSession?.(sessionKey, 'agy:acp')?.provider_session_id)
+        : Boolean(getClaudeSessionId(db, sessionKey));
     const fbState = typeof db.getSessionFallbackState === 'function'
       ? db.getSessionFallbackState(sessionKey)
       : null;
@@ -656,7 +665,9 @@ function formatPrompt(msg, sessionCtx, attachments = [], { sessionKey = null, vo
       try {
         const lastTargetTs = effectiveProvider === 'codex'
           ? fbState.last_codex_turn_ts
-          : fbState.last_claude_turn_ts;
+          : effectiveProvider === 'agy'
+            ? fbState.last_agy_turn_ts
+            : fbState.last_claude_turn_ts;
         polygramHistory = buildHistoryBlock({
           db,
           chatId,
@@ -744,12 +755,17 @@ async function clearAutosteeredReactions(sessionKey) {
 // is available.
 let buildSdkOptions = null;
 let codexRuntimeController = null;
+let agyRuntimeController = null;
 let fallbackController = null;
 const activeTurnRuntimeBySession = new Map();
 
 function resolveClaudeFallbackBackend() {
   const botPm = config?.bot?.pm ?? config?.defaults?.pm ?? 'sdk';
   return ['cli', 'channels', 'tmux'].includes(botPm) ? 'cli' : 'sdk';
+}
+
+function isAgyControllerAvailable() {
+  return Boolean(agyRuntimeController?.isAvailable?.());
 }
 
 function buildPinnedEffectiveRuntime({ chatId, threadId = null, targetProvider }) {
@@ -773,7 +789,9 @@ function buildPinnedEffectiveRuntime({ chatId, threadId = null, targetProvider }
   }
   const runtimeOverride = targetProvider === 'codex'
     ? 'codex'
-    : resolveClaudeFallbackBackend();
+    : targetProvider === 'agy'
+      ? 'agy'
+      : resolveClaudeFallbackBackend();
   const effective = resolveRuntimeDescriptor({
     config,
     chatId,
@@ -801,10 +819,20 @@ function mapCodexModelToClaudeFallback(codexModel) {
   return null;
 }
 
+function mapAgyModelToClaudeFallback(agyModel) {
+  if (typeof agyModel !== 'string') return null;
+  const lower = agyModel.trim().toLowerCase();
+  if (lower.includes('opus') || lower.includes('neon') || lower.includes('orchestrator')) return 'opus';
+  if (lower.includes('sonnet') || lower.includes('carbon')) return 'sonnet';
+  if (lower.includes('hydrogen')) return 'haiku';
+  return null;
+}
+
 function resolveEffectiveRuntime({
   chatId,
   threadId = null,
   allowHalfOpenCanary = false,
+  allowedProviders = null,
 } = {}) {
   const configured = resolveRuntimeDescriptor({
     config,
@@ -823,8 +851,14 @@ function resolveEffectiveRuntime({
       reason: null,
     };
   }
+  const agyAvail = isAgyControllerAvailable();
   const decision = fallbackController.resolveEffectiveProvider(configured.provider, {
     allowHalfOpenCanary,
+    chatId,
+    threadId: threadId || null,
+    hasCodexController: Boolean(codexRuntimeController),
+    isAgyAvailable: agyAvail,
+    ...(allowedProviders ? { allowedProviders } : {}),
   });
   if (!decision.isFallback) {
     return {
@@ -839,6 +873,7 @@ function resolveEffectiveRuntime({
   const elig = fallbackController.isFallbackEligible(chatId, threadId || null, {
     targetProvider: decision.provider,
     hasCodexController: Boolean(codexRuntimeController),
+    isAgyAvailable: agyAvail,
   });
   if (!elig.eligible) {
     logEvent('provider-fallback-ineligible', {
@@ -859,7 +894,9 @@ function resolveEffectiveRuntime({
   }
   const runtimeOverride = decision.provider === 'codex'
     ? 'codex'
-    : resolveClaudeFallbackBackend();
+    : decision.provider === 'agy'
+      ? 'agy'
+      : resolveClaudeFallbackBackend();
   const effective = resolveRuntimeDescriptor({
     config,
     chatId,
@@ -887,11 +924,29 @@ async function maybeSendFallbackChatNotice({
   botInstance = null,
 }) {
   if (!db || typeof db.getSessionFallbackState !== 'function' || !botInstance || !tg) return;
-  if (effectiveRuntime.isHalfOpenCanary || effectiveRuntime.reason === 'both-degraded') return;
+  if (effectiveRuntime.isHalfOpenCanary || effectiveRuntime.reason === 'both-degraded' || effectiveRuntime.reason === 'all-degraded') return;
   const existing = db.getSessionFallbackState(sessionKey);
   const currentMode = existing?.notified_mode ?? 'primary';
+  const currentActiveFallback = existing?.active_fallback_provider ?? null;
   const targetMode = effectiveRuntime.isFallback ? 'fallback' : 'primary';
-  if (currentMode === targetMode) return;
+  const toProvider = effectiveRuntime.effective.provider;
+  const targetActiveFallback = targetMode === 'fallback' ? toProvider : null;
+
+  if (currentMode === targetMode) {
+    if (targetMode === 'primary') return;
+    if (currentActiveFallback === targetActiveFallback) return;
+    // Migrated row already in fallback mode with NULL active_fallback_provider:
+    // backfill silently without emitting a duplicate notice.
+    if (currentActiveFallback == null) {
+      dbWrite(() => db.upsertSessionFallbackState({
+        session_key: sessionKey,
+        notified_mode: 'fallback',
+        active_fallback_provider: targetActiveFallback,
+        updated_ts: Date.now(),
+      }), 'backfill active_fallback_provider');
+      return;
+    }
+  }
 
   const silentResetReasons = new Set([
     'manual-disabled',
@@ -903,15 +958,20 @@ async function maybeSendFallbackChatNotice({
     dbWrite(() => db.upsertSessionFallbackState({
       session_key: sessionKey,
       notified_mode: 'primary',
+      active_fallback_provider: null,
       updated_ts: Date.now(),
     }), 'silently reset fallback notified_mode');
     return;
   }
 
-  const toProvider = effectiveRuntime.effective.provider;
   const fromProvider = effectiveRuntime.isFallback
-    ? effectiveRuntime.configured.provider
-    : (toProvider === 'claude' ? 'codex' : 'claude');
+    ? (currentMode === 'fallback' && currentActiveFallback && currentActiveFallback !== toProvider
+      ? currentActiveFallback
+      : effectiveRuntime.configured.provider)
+    : (
+      [currentActiveFallback, existing?.last_completed_provider].find((p) => p && p !== toProvider)
+      || (toProvider === 'claude' ? 'codex' : 'claude')
+    );
   const text = effectiveRuntime.isFallback
     ? formatFallbackSwitchNotice({
       fromProvider,
@@ -927,6 +987,7 @@ async function maybeSendFallbackChatNotice({
   dbWrite(() => db.upsertSessionFallbackState({
     session_key: sessionKey,
     notified_mode: targetMode,
+    active_fallback_provider: targetActiveFallback,
     updated_ts: Date.now(),
   }), `set fallback notified_mode=${targetMode}`);
   logEvent('provider-fallback-session-switched', {
@@ -985,6 +1046,7 @@ function buildUnavailableCodexRuntimeView({
     configuredPm: runtimeSelection.configuredPm,
     selectionSource: runtimeSelection.source,
     codexEnabled: runtimeSelection.codexEnabled,
+    agyEnabled: runtimeSelection.agyEnabled,
     model,
     effort,
     models: runtimeView?.models ?? Object.freeze([]),
@@ -996,6 +1058,53 @@ function buildUnavailableCodexRuntimeView({
     processStatus: 'unavailable',
     unavailableReason:
       error?.code || error?.name || 'CODEX_RUNTIME_UNAVAILABLE',
+  });
+}
+
+function buildUnavailableAgyRuntimeView({
+  runtimeSelection,
+  chatId,
+  threadId,
+  error,
+  runtimeView = null,
+}) {
+  let candidate = null;
+  if (runtimeSelection.agyEnabled) {
+    try {
+      candidate = resolveAgyRuntimeCandidate({
+        config,
+        chatId,
+        threadId,
+      });
+    } catch {
+      // Runtime button stays visible even when saved AGY model/cwd is incomplete.
+    }
+  }
+  const model = runtimeView?.model ?? candidate?.model ?? null;
+  const effort = runtimeView?.effort ?? candidate?.effort ?? null;
+  const desiredSettings = typeof model === 'string'
+    ? Object.freeze({ model, effort: effort ?? null })
+    : null;
+  return Object.freeze({
+    ...runtimeView,
+    runtime: 'agy',
+    backend: runtimeSelection.backend,
+    configuredPm: runtimeSelection.configuredPm,
+    selectionSource: runtimeSelection.source,
+    codexEnabled: runtimeSelection.codexEnabled,
+    agyEnabled: runtimeSelection.agyEnabled,
+    model,
+    effort,
+    models: runtimeView?.models ?? Object.freeze([]),
+    efforts: runtimeView?.efforts ?? Object.freeze([]),
+    tier: runtimeView?.tier ?? null,
+    desiredSettings: runtimeView?.desiredSettings ?? desiredSettings,
+    nextTurnSettings: runtimeView?.nextTurnSettings ?? null,
+    observedThreadSettings: runtimeView?.observedThreadSettings ?? null,
+    activeTurnSettings: runtimeView?.activeTurnSettings ?? null,
+    processStatus: 'unavailable',
+    unavailableReason:
+      error?.code || error?.name || 'AGY_RUNTIME_UNAVAILABLE',
   });
 }
 
@@ -1020,10 +1129,86 @@ async function resolveSessionRuntimeView({
     configuredPm: runtimeSelection.configuredPm,
     selectionSource: runtimeSelection.source,
     codexEnabled: runtimeSelection.codexEnabled,
+    agyEnabled: runtimeSelection.agyEnabled,
     isFallbackActive: effectiveRuntime.isFallback,
     effectiveProvider: effectiveRuntime.effective.provider,
     configuredProvider: effectiveRuntime.configured.provider,
   };
+  if (runtimeSelection.runtime === 'agy') {
+    if (!runtimeSelection.agyEnabled) {
+      return buildUnavailableAgyRuntimeView({
+        runtimeSelection,
+        chatId,
+        threadId,
+        error: { code: 'AGY_SCOPE_DISABLED' },
+      });
+    }
+    if (!agyRuntimeController) {
+      return buildUnavailableAgyRuntimeView({
+        runtimeSelection,
+        chatId,
+        threadId,
+        error: { code: 'AGY_RUNTIME_UNAVAILABLE' },
+      });
+    }
+    let agyView;
+    try {
+      agyView = await agyRuntimeController.resolveRuntimeView({
+        sessionKey,
+        chatId,
+        threadId,
+      });
+    } catch (error) {
+      return buildUnavailableAgyRuntimeView({
+        runtimeSelection,
+        chatId,
+        threadId,
+        error,
+      });
+    }
+    if (!isAgyRuntimeView(agyView)) {
+      return buildUnavailableAgyRuntimeView({
+        runtimeSelection,
+        chatId,
+        threadId,
+        error: { code: 'AGY_RUNTIME_VIEW_MISMATCH' },
+        runtimeView: agyView,
+      });
+    }
+    agyView = Object.freeze({
+      ...agyView,
+      ...runtimeMetadata,
+    });
+    if (typeof pm?.getModelSettingsStatus !== 'function') {
+      return agyView;
+    }
+    let settingsStatus = null;
+    try {
+      settingsStatus = await pm.getModelSettingsStatus(sessionKey, { runtime: 'agy' });
+    } catch {
+      return agyView;
+    }
+    const copyAgySettings = (settings) => (
+      settings && typeof settings.model === 'string'
+        ? Object.freeze({
+          model: settings.model,
+          effort: typeof settings.effort === 'string' ? settings.effort : null,
+        })
+        : null
+    );
+    return Object.freeze({
+      ...agyView,
+      desiredSettings: Object.freeze({
+        model: agyView.model,
+        effort: agyView.effort ?? null,
+      }),
+      nextTurnSettings: copyAgySettings(settingsStatus?.nextTurn),
+      observedThreadSettings: copyAgySettings(settingsStatus?.observedThread),
+      activeTurnSettings: copyAgySettings(settingsStatus?.currentTurn),
+      processStatus: settingsStatus?.outcome ?? 'not-loaded',
+      unavailableReason: settingsStatus?.reason ?? null,
+    });
+  }
   if (runtimeSelection.runtime !== 'codex') {
     return Object.freeze({
       ...runtimeMetadata,
@@ -1157,7 +1342,7 @@ async function buildSpawnContext(
   const resolvedEff = strictResume || typeof resolveEffectiveRuntime !== 'function'
     ? (() => {
       const backend = resolvePromptBackend({ config, chatId, threadId: threadId || null });
-      const desc = { backend, provider: backend === 'codex' ? 'codex' : 'claude' };
+      const desc = { backend, provider: backend === 'codex' ? 'codex' : (backend === 'agy' ? 'agy' : 'claude') };
       return { configured: desc, effective: desc, runtimeOverride: null, isFallback: false };
     })()
     : (
@@ -1169,6 +1354,87 @@ async function buildSpawnContext(
   let runtimeOverride = resolvedEff.runtimeOverride;
   let isFallback = resolvedEff.isFallback;
 
+  if (promptBackend === 'agy') {
+    const agyDisplayHint = typeof sessionDisplayHint === 'function'
+      ? sessionDisplayHint(chatId, threadId || null)
+      : null;
+    if (!agyRuntimeController) {
+      if (isFallback && !resolvedEff.pinned) {
+        logEvent('provider-fallback-ineligible', {
+          chat_id: chatId,
+          thread_id: threadId || null,
+          session_key: sessionKey,
+          from_provider: resolvedEff.configured.provider,
+          to_provider: 'agy',
+          reason: 'agy-controller-unavailable',
+          code: 'AGY_RUNTIME_UNAVAILABLE',
+        });
+        promptBackend = resolvedEff.configured.backend;
+        runtimeOverride = null;
+        isFallback = false;
+      } else {
+        const error = new Error('AGY runtime controller is not initialized');
+        error.code = 'AGY_RUNTIME_UNAVAILABLE';
+        throw error;
+      }
+    } else {
+      const mergedSecretRoots = [
+        ...(typeof DATA_DIR === 'string' ? [DATA_DIR] : []),
+        ...(typeof ipcRuntimeDir === 'string' ? [ipcRuntimeDir] : []),
+        ...(typeof CONFIG_PATH === 'string' ? [path.dirname(CONFIG_PATH)] : []),
+        ...(Array.isArray(config.agy?.daemonSecretRoots) ? config.agy.daemonSecretRoots : []),
+      ];
+      try {
+        return await buildAgySpawnContext({
+          sessionKey,
+          chatId,
+          threadId: threadId || null,
+          config,
+          chatConfig,
+          db,
+          pm,
+          runtimeController: agyRuntimeController,
+          getSessionLabel,
+          logEvent,
+          mutateSessionOnDrift,
+          runtimeOverride,
+          defaultsPermissionMode: config.defaults?.permissionMode ?? null,
+          childHome: typeof process !== 'undefined' ? (process.env?.HOME || null) : null,
+          daemonSecretRoots: mergedSecretRoots,
+          displayHint: agyDisplayHint,
+        });
+      } catch (agyErr) {
+        const ineligibleFallbackCodes = new Set([
+          'AGY_RUNTIME_ROOT_OVERLAP',
+          'AGY_AGENT_PROMPT_UNAVAILABLE',
+          'AGY_APPROVAL_POSTURE_INCOMPATIBLE',
+          'AGY_RUNTIME_SELECTION_INCOMPLETE',
+          'AGY_SCOPE_DISABLED',
+          'AGY_RUNTIME_UNAVAILABLE',
+          'AGY_BACKEND_NOT_CONFIGURED',
+          'AGY_BINARY_NOT_FOUND',
+          'AGY_BINARY_INVALID',
+        ]);
+        if (isFallback && !resolvedEff.pinned && ineligibleFallbackCodes.has(agyErr?.code)) {
+          logEvent('provider-fallback-ineligible', {
+            chat_id: chatId,
+            thread_id: threadId || null,
+            session_key: sessionKey,
+            from_provider: resolvedEff.configured.provider,
+            to_provider: 'agy',
+            reason: 'agy-spawn-ineligible',
+            code: agyErr.code,
+          });
+          promptBackend = resolvedEff.configured.backend;
+          runtimeOverride = null;
+          isFallback = false;
+        } else {
+          throw agyErr;
+        }
+      }
+    }
+  }
+
   if (promptBackend === 'codex') {
     const codexDisplayHint = typeof sessionDisplayHint === 'function'
       ? sessionDisplayHint(chatId, threadId || null)
@@ -1179,11 +1445,23 @@ async function buildSpawnContext(
           chat_id: chatId,
           thread_id: threadId || null,
           session_key: sessionKey,
-          from_provider: 'claude',
+          from_provider: resolvedEff.configured.provider,
           to_provider: 'codex',
           reason: 'codex-controller-unavailable',
           code: 'CODEX_RUNTIME_UNAVAILABLE',
         });
+        if (resolvedEff.configured.backend === 'agy') {
+          return await buildSpawnContext(sessionKey, {
+            mutateSessionOnDrift,
+            strictResume,
+            effectiveRuntime: {
+              ...resolvedEff,
+              effective: resolvedEff.configured,
+              runtimeOverride: null,
+              isFallback: false,
+            },
+          });
+        }
         promptBackend = resolvedEff.configured.backend;
         runtimeOverride = null;
         isFallback = false;
@@ -1237,11 +1515,23 @@ async function buildSpawnContext(
             chat_id: chatId,
             thread_id: threadId || null,
             session_key: sessionKey,
-            from_provider: 'claude',
+            from_provider: resolvedEff.configured.provider,
             to_provider: 'codex',
             reason: 'codex-spawn-ineligible',
             code: codexErr.code,
           });
+          if (resolvedEff.configured.backend === 'agy') {
+            return await buildSpawnContext(sessionKey, {
+              mutateSessionOnDrift,
+              strictResume,
+              effectiveRuntime: {
+                ...resolvedEff,
+                effective: resolvedEff.configured,
+                runtimeOverride: null,
+                isFallback: false,
+              },
+            });
+          }
           promptBackend = resolvedEff.configured.backend;
           runtimeOverride = null;
           isFallback = false;
@@ -1325,6 +1615,11 @@ async function buildSpawnContext(
     if (!topicCfg.model && !chatConfig.model) {
       mappedFallbackModel = mapCodexModelToClaudeFallback(topicCfg.codexModel || chatConfig.codexModel);
     }
+  } else if (isFallback && resolvedEff.configured.provider === 'agy') {
+    const topicCfg = getTopicConfig(chatConfig, threadId || null);
+    if (!topicCfg.model && !chatConfig.model) {
+      mappedFallbackModel = mapAgyModelToClaudeFallback(topicCfg.agyModel || chatConfig.agyModel);
+    }
   }
 
   return {
@@ -1394,6 +1689,8 @@ async function sendToProcess(
   if (
     entry.runtime === 'codex'
     || entry.backend === 'codex'
+    || entry.runtime === 'agy'
+    || entry.backend === 'agy'
   ) {
     if (
       context.codexDispatchGenerationId
@@ -1589,6 +1886,7 @@ const {
   MODEL_OPTIONS,
   EFFORT_OPTIONS,
   MODEL_VERSIONS_DESC,
+  isAgyRuntimeView,
   isCodexRuntimeView,
 } = require('./lib/handlers/config-ui');
 let formatConfigInfoText = null;
@@ -1697,7 +1995,9 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   const selectedBackend = effectiveRuntime.effective.backend;
   const selectedInboundProvider = selectedBackend === 'codex'
     ? 'codex'
-    : 'claude';
+    : selectedBackend === 'agy'
+      ? 'agy'
+      : 'claude';
   let canarySettled = false;
   const releaseActiveTurnRuntime = () => {
     if (activeTurnRuntimeBySession.get(sessionKey) === effectiveRuntime) {
@@ -1989,6 +2289,12 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
   if (selectedInboundProvider === 'codex') {
     try {
       fallbackNoticeModel = resolveCodexRuntimeCandidate({ config, chatId, threadId: threadIdStr })?.model ?? null;
+    } catch {
+      fallbackNoticeModel = null;
+    }
+  } else if (selectedInboundProvider === 'agy') {
+    try {
+      fallbackNoticeModel = resolveAgyRuntimeCandidate({ config, chatId, threadId: threadIdStr })?.model ?? null;
     } catch {
       fallbackNoticeModel = null;
     }
@@ -3133,7 +3439,9 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
           last_completed_provider: selectedInboundProvider,
           ...(selectedInboundProvider === 'codex'
             ? { last_codex_turn_ts: completedTs }
-            : { last_claude_turn_ts: completedTs }),
+            : selectedInboundProvider === 'agy'
+              ? { last_agy_turn_ts: completedTs }
+              : { last_claude_turn_ts: completedTs }),
           updated_ts: completedTs,
         }), 'upsert session_fallback_state');
       }
@@ -3678,6 +3986,12 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
     // fresh bubble with the full answer below.
     const abortedByUser = isSessionRecentlyAborted(sessionKey);
     const quietFinalize = abortedByUser || isShuttingDown;
+    if (
+      selectedInboundProvider === 'agy'
+      && (err?.code === 'AGY_AUTH_REQUIRED' || err?.code === 'AGY_KEYRING_UNAVAILABLE' || err?.code === 'AGY_NON_SUBSCRIPTION_AUTH')
+    ) {
+      agyRuntimeController?.invalidateCache?.(err);
+    }
     const willAttemptFallbackReplay = Boolean(
       !quietFinalize
       && !msg._isReplay
@@ -3690,6 +4004,7 @@ async function handleMessage(sessionKey, chatId, msg, bot, dispatchContext = nul
         chatId,
         threadId: threadIdStr,
         hasCodexController: Boolean(codexRuntimeController),
+        isAgyAvailable: isAgyControllerAvailable(),
       }),
     );
     if (err && typeof err === 'object') {
@@ -4387,6 +4702,34 @@ async function main() {
         );
       }
     }
+    if (config.agy && typeof config.agy === 'object') {
+      try {
+        agyRuntimeController = createAgyRuntimeController({
+          config,
+          defaultDaemonSecretRoots: [
+            DATA_DIR,
+            ipcRuntimeDir,
+            path.dirname(CONFIG_PATH),
+          ],
+          logger: console,
+        });
+        const agyBoot = await agyRuntimeController.initialize();
+        if (agyBoot.ok) {
+          console.log(
+            `[agy] runtime ready: v${agyBoot.receipt.version}, tier=${agyBoot.receipt.tier.name} (${agyBoot.receipt.tier.id}), models=${agyBoot.receipt.models.length}`,
+          );
+        } else {
+          console.warn(
+            `[agy] runtime unavailable at boot (${agyBoot.error?.code || agyBoot.reason || 'unknown'}); other runtimes remain enabled`,
+          );
+        }
+      } catch (error) {
+        agyRuntimeController = null;
+        console.warn(
+          `[agy] runtime unavailable; other runtimes remain enabled: ${error.message}`,
+        );
+      }
+    }
     deliveryBarrier = createDeliveryBarrier();
     tg = createSender(db, console, config, deliveryBarrier);
     richMediaFileIdCache = createMediaFileIdCache();
@@ -4585,6 +4928,8 @@ async function main() {
     config,
     db,
     logEvent,
+    ...(agyRuntimeController ? { agyProbeAuth: (opts) => agyRuntimeController.probeAuth(opts) } : {}),
+    isAgyAvailableFn: () => isAgyControllerAvailable(),
     notifyAdmin: (text) => {
       const adminChatId = config.bot?.adminChatId ?? config.bot?.approvals?.adminChatId;
       if (!adminChatId || !bot || !tg) return;
@@ -5095,6 +5440,17 @@ async function main() {
         expectedProviderGenerationId:
           spawnContext.expectedProviderGenerationId ?? null,
       });
+    } else if (proc?.runtime === 'agy') {
+      proc.on('agy-permission-denied', (info) => {
+        logEvent('agy-permission-request-denied', {
+          session_key: sessionKey,
+          chat_id: spawnContext.chatId ? String(spawnContext.chatId) : null,
+          thread_id: spawnContext.threadId ?? null,
+          request_id: info?.id ?? null,
+          tool_call_id: info?.toolCallId ?? null,
+          outcome: info?.outcome ?? 'cancelled',
+        });
+      });
     }
     return proc;
   };
@@ -5168,6 +5524,9 @@ async function main() {
     maxCodexSessions: Number.isSafeInteger(config.codex?.maxSessions) && config.codex.maxSessions >= 1
       ? config.codex.maxSessions
       : 4,
+    maxAgySessions: Number.isSafeInteger(config.agy?.maxSessions) && config.agy.maxSessions >= 1
+      ? config.agy.maxSessions
+      : 4,
     ...codexManagerOptions,
   });
   // formatConfigInfoText MUST be wired BEFORE createHandleConfigCallback
@@ -5181,12 +5540,53 @@ async function main() {
     config, db, dbWrite, pm, intentLock, getSessionKey,
     formatConfigInfoText, buildConfigKeyboard, saveConfig,
     resolveRuntimeView: resolveSessionRuntimeView,
-    prepareRuntimeSelection: ({
+    prepareRuntimeSelection: async ({
       sessionKey,
       chatId,
       threadId,
       runtime,
     }) => {
+      if (runtime === 'agy') {
+        if (!agyRuntimeController) {
+          const error = new Error('AGY runtime preflight is unavailable');
+          error.code = 'AGY_RUNTIME_UNAVAILABLE';
+          throw error;
+        }
+        const candidateView = await agyRuntimeController.resolveCandidateRuntimeView({
+          sessionKey,
+          chatId,
+          threadId,
+        });
+        // Validate approval posture, root separation, and role prompt before
+        // persisting the runtime switch to config.json.
+        const chatConfig = config.chats[String(chatId)];
+        await buildAgySpawnContext({
+          sessionKey,
+          chatId: String(chatId),
+          threadId: threadId || null,
+          config,
+          chatConfig,
+          db,
+          pm,
+          runtimeController: agyRuntimeController,
+          getSessionLabel,
+          logEvent,
+          mutateSessionOnDrift: false,
+          runtimeOverride: 'agy',
+          defaultsPermissionMode: config.defaults?.permissionMode ?? null,
+          childHome: typeof process !== 'undefined' ? (process.env?.HOME || null) : null,
+          daemonSecretRoots: [
+            ...(typeof DATA_DIR === 'string' ? [DATA_DIR] : []),
+            ...(typeof ipcRuntimeDir === 'string' ? [ipcRuntimeDir] : []),
+            ...(typeof CONFIG_PATH === 'string' ? [path.dirname(CONFIG_PATH)] : []),
+            ...(Array.isArray(config.agy?.daemonSecretRoots) ? config.agy.daemonSecretRoots : []),
+          ],
+          displayHint: typeof sessionDisplayHint === 'function'
+            ? sessionDisplayHint(chatId, threadId || null)
+            : null,
+        });
+        return candidateView;
+      }
       if (runtime !== 'codex' || !codexRuntimeController) {
         const error = new Error('Codex runtime preflight is unavailable');
         error.code = 'CODEX_RUNTIME_UNAVAILABLE';
@@ -5208,6 +5608,7 @@ async function main() {
         dbWrite(() => db.upsertSessionFallbackState({
           session_key: sessionKey,
           notified_mode: 'primary',
+          active_fallback_provider: null,
           updated_ts: Date.now(),
         }), 'reset fallback notified_mode on manual switch');
       }
@@ -5285,6 +5686,7 @@ async function main() {
     authDisabledGate,
     fallbackController,
     hasCodexController: () => Boolean(codexRuntimeController),
+    isAgyAvailable: () => isAgyControllerAvailable(),
     logger: console,
   }));
   const resolveExternalTarget = createExternalJobTargetResolver({
@@ -5296,7 +5698,12 @@ async function main() {
     config, pm, intentLock, getSessionKey,
     resolveBackend: ({ chatId, threadId }) => {
       const eff = resolveEffectiveRuntime({ chatId, threadId });
-      if (eff.isFallback && eff.effective.backend !== 'cli' && eff.effective.backend !== 'codex') {
+      if (
+        eff.isFallback
+        && eff.effective.backend !== 'cli'
+        && eff.effective.backend !== 'codex'
+        && eff.effective.backend !== 'agy'
+      ) {
         return eff.configured.backend;
       }
       return eff.effective.backend;
@@ -5321,7 +5728,11 @@ async function main() {
         dbWrite(() => db.upsertSessionFallbackState({
           session_key: sessionKey,
           last_completed_provider: provider,
-          ...(provider === 'codex' ? { last_codex_turn_ts: ts } : { last_claude_turn_ts: ts }),
+          ...(provider === 'codex'
+            ? { last_codex_turn_ts: ts }
+            : provider === 'agy'
+              ? { last_agy_turn_ts: ts }
+              : { last_claude_turn_ts: ts }),
           updated_ts: ts,
         }), 'upsert session_fallback_state (external job)');
       }
@@ -5339,15 +5750,26 @@ async function main() {
         defaultPm: 'sdk',
         logger: console,
       });
-      const eff = fallbackController.resolveEffectiveProvider(configured.provider);
+      const agyAvail = isAgyControllerAvailable();
+      const eff = fallbackController.resolveEffectiveProvider(configured.provider, {
+        chatId,
+        threadId: threadId || null,
+        hasCodexController: Boolean(codexRuntimeController),
+        isAgyAvailable: agyAvail,
+      });
       if (eff.provider === provider) return { shouldRetryOnFallback: false };
-      const targetBackend = eff.provider === 'codex' ? 'codex' : resolveClaudeFallbackBackend();
-      if (targetBackend !== 'cli' && targetBackend !== 'codex') {
+      const targetBackend = eff.provider === 'codex'
+        ? 'codex'
+        : eff.provider === 'agy'
+          ? 'agy'
+          : resolveClaudeFallbackBackend();
+      if (targetBackend !== 'cli' && targetBackend !== 'codex' && targetBackend !== 'agy') {
         return { shouldRetryOnFallback: false };
       }
       const elig = fallbackController.isFallbackEligible(chatId, threadId || null, {
         targetProvider: eff.provider,
         hasCodexController: Boolean(codexRuntimeController),
+        isAgyAvailable: agyAvail,
       });
       if (!elig.eligible) {
         logEvent('provider-fallback-ineligible', {
@@ -6356,16 +6778,20 @@ async function main() {
           recover: async (row) => {
             const chatConfig = config.chats[row.chat_id];
             if (!chatConfig) return { ok: false };
-            const selected = resolvePromptBackend({
+            const backend = resolvePromptBackend({
               config,
               chatId: row.chat_id,
               threadId: row.thread_id == null ? null : String(row.thread_id),
-            }) === 'codex'
+            });
+            const selected = backend === 'codex'
               ? 'codex'
-              : 'claude';
-            if (selected !== 'claude') return { ok: false };
+              : backend === 'agy'
+                ? 'agy'
+                : 'claude';
+            const recorded = providerRecoveries.get(recoveryKey(row))?.provider || 'claude';
+            if (selected !== recorded || selected === 'codex') return { ok: false };
             const msg = reconstruct(row);
-            msg._requiredProvider = 'claude';
+            msg._requiredProvider = selected;
             return redeliverAsFreshTurn({
               chatId: row.chat_id, msg,
               source: 'boot-replay', preMark: 'replay-attempted',

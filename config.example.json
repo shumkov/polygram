@@ -145,9 +145,27 @@
     ]
   },
 
+  "agy": {
+    "_comment": "Optional Google Antigravity (agy) subscription-backed ACP runtime. Runs `agy acp` with an isolated 0700 `--gemini-dir` (`home`) and separate `--app-data-dir` so personal CLI history and host GUI MCP servers (`~/.gemini/settings.json`) are never loaded. By default (`shareUserConfig: true`, `shareMemory: true`), Polygram symlinks user rules (`GEMINI.md`) and user skills (`config/skills`) into `home` and injects Claude's shared per-repo learned memory (`~/.claude/projects/<slug>/memory/MEMORY.md`) with write-back instructions so Claude, Codex, and AGY share the same knowledge space. Requires `permissionMode: 'bypassPermissions'` and empty `bot.approvals.gatedTools`. On macOS, auth uses Apple Keychain (`agy acp --login`); on headless Linux, run inside a user D-Bus session with an unlocked Secret Service keyring (`DBUS_SESSION_BUS_ADDRESS`).",
+    "binary": "/Users/you/.local/bin/agy",
+    "home": "/Users/you/.agy-polygram",
+    "appDataDir": "polygram-agy",
+    "maxSessions": 4,
+    "disableTelemetry": true,
+    "shareUserConfig": true,
+    "shareMemory": true,
+    "commandPath": "/Users/you/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+    "daemonSecretRoots": [
+      "/Users/you/.polygram",
+      "/Users/you/.claude",
+      "/Users/you/.codex"
+    ]
+  },
+
   "fallback": {
-    "_comment": "Optional daemon-wide bidirectional provider fallback (Claude <-> Codex). Enabled by default whenever top-level `codex` is configured. Idle chats never wake; active chats switch lazily on their next turn and return automatically after recovery probing succeeds. Operator-only `/fallback [status|force codex|force claude|auto|off|probe]` works independently of allowConfigCommands.",
+    "_comment": "Optional daemon-wide multi-provider fallback across Claude, Codex, and AGY. Enabled by default whenever top-level `codex` or `agy` is configured. `order` defines the priority chain (e.g. ['claude', 'codex', 'agy']); omit `order` to use legacy `direction`. Idle chats never wake; active chats switch lazily on their next turn and return automatically after recovery probing succeeds. Operator-only `/fallback [status|force claude|force codex|force agy|auto|off|probe [provider]]` works independently of allowConfigCommands.",
     "enabled": true,
+    "order": ["claude", "codex", "agy"],
     "direction": "both",
     "claudeProxyConfigFile": "/etc/polygram/admin-bot-claude-proxy.json",
     "claudeProbeModel": "claude-haiku-4-5",
@@ -163,6 +181,11 @@
       "opus": { "model": "gpt-5.6-sol", "effort": "high" },
       "sonnet": { "model": "gpt-5.6-luna", "effort": "medium" },
       "haiku": { "model": "gpt-5.6-luna", "effort": "low" }
+    },
+    "toAgyModelMap": {
+      "opus": { "model": "claude-opus-5-5", "effort": "high" },
+      "sonnet": { "model": "claude-sonnet-5-5", "effort": "medium" },
+      "haiku": { "model": "gemini-4-hydrogen", "effort": "low" }
     }
   },
 

@@ -31,6 +31,9 @@ const {
   collectCodexDoctorChecks,
 } = require('../lib/codex/diagnostics');
 const {
+  inspectAgyDeployment,
+} = require('../lib/agy/diagnostics');
+const {
   call, tell, socketPathFor, readSecret,
 } = require('../lib/ipc/client');
 
@@ -286,6 +289,17 @@ async function checkCodex(cfg, db) {
   }
 }
 
+async function checkAgy(cfg) {
+  if (!cfg?.agy) return;
+  const agyReport = await inspectAgyDeployment({
+    config: cfg,
+    liveProbe: hasFlag(argv, '--live-agy'),
+  });
+  for (const item of agyReport.checks) {
+    push(item.name, item.status, item.detail, item.extra);
+  }
+}
+
 async function checkRoundtrip() {
   if (!doRoundtrip) return;
   const marker = `polygram-doctor:${Date.now()}`;
@@ -329,6 +343,7 @@ async function main() {
   const cfg = checkConfig();
   const db = checkDb();
   await checkCodex(cfg, db);
+  await checkAgy(cfg);
   await checkIpc();
   await checkTelegram(cfg);
   checkRecentErrors(db);

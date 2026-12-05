@@ -11,7 +11,7 @@ const lockfile = require('../package-lock.json');
 const orchestra = require('@shumkov/orchestra');
 const orchestraPackage = require('@shumkov/orchestra/package.json');
 
-const REQUIRED_ORCHESTRA_VERSION = '0.16.1';
+const REQUIRED_ORCHESTRA_VERSION = '0.17.0';
 
 test('installed Orchestra exactly matches the reviewed Codex contract', () => {
   assert.equal(
@@ -33,6 +33,9 @@ test('installed Orchestra exactly matches the reviewed Codex contract', () => {
     'CodexAppServerClient',
     'preflightCodexRuntime',
     'createCodexSpawnProfile',
+    'AgyProcess',
+    'AgyAcpClient',
+    'preflightAgyRuntime',
     'assertCodexSpawnProfile',
     'attestPinnedCodexHome',
     'buildCodexAppServerEnv',

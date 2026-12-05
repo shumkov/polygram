@@ -26,12 +26,13 @@ const scopeKey = (scope) => {
   return scope.chat_id != null ? `${scope.type}:${scope.chat_id}` : scope.type;
 };
 
-function config({ commands = true, chats = {}, bot = {}, defaults = {}, codex = undefined, fallback = undefined } = {}) {
+function config({ commands = true, chats = {}, bot = {}, defaults = {}, codex = undefined, agy = undefined, fallback = undefined } = {}) {
   return {
     bot: { allowConfigCommands: commands, ...bot },
     defaults,
     chats,
     ...(codex !== undefined ? { codex } : {}),
+    ...(agy !== undefined ? { agy } : {}),
     ...(fallback !== undefined ? { fallback } : {}),
   };
 }
@@ -158,6 +159,15 @@ describe('command lists', () => {
     const dmScopes = merged.filter((s) => s.scope.type === 'chat' && s.scope.chat_id === 777);
     assert.equal(dmScopes.length, 1);
     assert.deepEqual(names(dmScopes[0].want), ['talk', ...FULL, 'fallback']);
+
+    // Top-level `agy` alone also enables operator /fallback command menu
+    const agyPlan = plan(config({
+      bot: { adminChatId: '777' },
+      agy: { binary: '/usr/local/bin/agy', home: '/agy-polygram' },
+      chats: { 5: {}, '-200': {} },
+    }));
+    assert.deepEqual(agyPlan['chat:777'], [...FULL, 'fallback']);
+    assert.deepEqual(agyPlan['chat_member:-200:777'], [...FULL, 'fallback']);
 
     // Even with allowConfigCommands=false, operator still gets /fallback
     const noCfg = plan(config({
